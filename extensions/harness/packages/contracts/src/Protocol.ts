@@ -37,6 +37,7 @@ import type {
     TargetSpec,
     ThreadLifecycle,
     ThreadOrigin,
+    ThreadPendingHandoff,
     ThreadPlanStep,
     ThreadRecord,
     ThreadToolSurfaceStats,
@@ -179,6 +180,7 @@ export interface ThreadDetailSnapshot {
     readonly hasMoreItems?: boolean;
     readonly oldestItemSeq?: number;
     readonly preparedCompactionReady?: boolean;
+    readonly pendingHandoff?: ThreadPendingHandoff;
 }
 
 export type HarnessCommand =

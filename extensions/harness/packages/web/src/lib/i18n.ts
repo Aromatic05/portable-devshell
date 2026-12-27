@@ -1035,21 +1035,36 @@ const ZH: Record<string, string> = {
         "当上下文窗口使用率超过该比例时自动触发压缩。",
     "Compaction, Titles & Power": "压缩、标题与电源管理",
     "Idle Compaction Mode": "空闲自动压缩模式",
-    "Prepare or run context compaction while a session sits idle.":
-        "在会话空闲期间预处理或执行上下文压缩。",
+    "Run in-session compaction while a session sits idle before prompt cache expires.":
+        "在会话空闲且提示词缓存过期前执行会话内压缩。",
     "Before cache expiry": "缓存过期前",
-    "On return": "返回会话时",
     "Idle Compaction Min Tokens": "空闲压缩最小 Token 数",
     "Minimum token count before idle compaction activates.": "触发空闲压缩所需的最低 Token 数量。",
     "Background Compaction": "后台预压缩",
-    "Pre-compute compaction summaries in the background for instant handoff.":
-        "在后台预先生成压缩摘要以实现即时衔接。",
+    "Pre-compute in-session compaction summaries in the background.":
+        "在后台预先生成会话内压缩摘要。",
     "Refresh Prompt Cache TTL on Read Hits": "缓存命中读取时刷新提示词缓存 TTL",
     "Reset the tracked prompt cache expiry countdown on cache read hits (enable for providers whose cache TTL refreshes on reads).":
         "在提示词缓存命中读取时重置缓存过期倒计时（适用于支持读取刷新缓存 TTL 的模型服务商）。",
+    "Context Handoff": "上下文交接",
+    "Auto Handoff on Cache Expiry": "缓存过期自动交接",
+    "Start a fresh session with a portable context handoff when returning after prompt cache expiry.":
+        "当提示词缓存过期后返回会话时，自动以精简上下文交接开启新会话。",
+    "Handoff Min Tokens": "交接最小 Token 数",
+    "Minimum context token count before automatic cache-expiry handoff activates.":
+        "触发缓存过期自动交接所需的最低上下文 Token 数量。",
     "Handoff Token Cap": "交接摘要 Token 上限",
-    "Maximum token budget reserved for cross-turn or fork handoff summaries.":
-        "跨轮次或分叉交接摘要可使用的最大 Token 预算。",
+    "Maximum token budget reserved for portable context handoff packets.":
+        "精简上下文交接包可使用的最大 Token 预算。",
+    "Context handoff pending": "上下文交接待处理",
+    "Context handed off": "上下文已交接",
+    "Click to preview handoff context": "点击预览交接上下文",
+    "Reason: {reason}": "原因：{reason}",
+    "Prompt cache expired": "提示词缓存已过期",
+    "Model or provider switched": "模型或提供方已切换",
+    "Context window overflow": "上下文窗口溢出",
+    "Conversation forked": "对话分叉",
+    "Manual handoff": "手动交接",
     "Keep System Awake While Running": "运行时保持系统唤醒",
     "Prevent system sleep while any Harness thread has an active run.":
         "有活跃会话运行时阻止系统休眠。",

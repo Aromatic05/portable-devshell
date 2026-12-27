@@ -21,6 +21,7 @@ import {
     VcsService,
     buildPortableHandoff,
     computeIdleCompactionDelayMs,
+    evaluateCacheExpiryHandoff,
     formatRestartNote,
     generateLightweightText,
     isBinaryFormat,
@@ -229,6 +230,112 @@ describe("Harness Daemon Enhancements: ContextLifecycle, Ops, VCS, FTS5, UI Rend
             ],
         ] as const)
             eq(res, undefined, `guard failed: ${label}`);
+
+        // evaluateCacheExpiryHandoff: strictly decoupled handoff evaluation
+        const expThread = {
+            ...baseTh,
+            driverKind: "acp" as const,
+            driverInstanceId: "agy-acp",
+            model: "gemini-4-neon",
+            latestInputTokens: 120_000,
+            promptCacheExpiresAt: new Date(nowMs - 5_000).toISOString(),
+        };
+        const hPending = evaluateCacheExpiryHandoff(expThread, turns, items, gs, nowMs);
+        eq(hPending?.reason, "cache_expired");
+        eq(hPending?.fromDriverInstanceId, "agy-acp");
+        eq(hPending?.fromModel, "gemini-4-neon");
+        eq(hPending?.sourceSeq, items.at(-1)!.seq);
+
+        // Disabled, below threshold, warm cache, or latest item already a handoff notice => undefined
+        eq(
+            evaluateCacheExpiryHandoff(
+                expThread,
+                turns,
+                items,
+                { ...gs, autoHandoffOnCacheExpiry: false },
+                nowMs,
+            ),
+            undefined,
+        );
+        eq(
+            evaluateCacheExpiryHandoff(
+                { ...expThread, latestInputTokens: 50_000 },
+                turns,
+                items,
+                gs,
+                nowMs,
+            ),
+            undefined,
+        );
+        eq(
+            evaluateCacheExpiryHandoff(
+                { ...expThread, promptCacheExpiresAt: new Date(nowMs + 60_000).toISOString() },
+                turns,
+                items,
+                gs,
+                nowMs,
+            ),
+            undefined,
+        );
+        eq(
+            evaluateCacheExpiryHandoff(
+                expThread,
+                turns,
+                [
+                    ...items,
+                    {
+                        kind: "system_notice",
+                        id: "notice:handoff:already",
+                        threadId: expThread.id,
+                        seq: 99,
+                        level: "info",
+                        text: "already handed off",
+                        createdAt: now,
+                    },
+                ],
+                gs,
+                nowMs,
+            ),
+            undefined,
+        );
+
+        // Legacy row without promptCacheExpiresAt: 15m fallback for ACP/Codex/Native, 60m for Claude
+        const legacyTurns: TurnRecord[] = [
+            {
+                ...turns[0]!,
+                finishedAt: new Date(nowMs - 20 * 60_000).toISOString(),
+            },
+        ];
+        eq(
+            evaluateCacheExpiryHandoff(
+                { ...expThread, promptCacheExpiresAt: undefined },
+                legacyTurns,
+                items,
+                gs,
+                nowMs,
+            )?.reason,
+            "cache_expired",
+        );
+        eq(
+            evaluateCacheExpiryHandoff(
+                { ...expThread, driverKind: "claude", promptCacheExpiresAt: undefined },
+                legacyTurns,
+                items,
+                gs,
+                nowMs,
+            ),
+            undefined,
+        );
+        eq(
+            evaluateCacheExpiryHandoff(
+                { ...expThread, driverKind: "claude", promptCacheExpiresAt: undefined },
+                [{ ...turns[0]!, finishedAt: new Date(nowMs - 65 * 60_000).toISOString() }],
+                items,
+                gs,
+                nowMs,
+            )?.reason,
+            "cache_expired",
+        );
 
         const cache = new BackgroundCompactionCache();
         const thCtx = {
@@ -621,11 +728,25 @@ describe("Harness Daemon Enhancements: ContextLifecycle, Ops, VCS, FTS5, UI Rend
             threadId: mainId,
             driverInstanceId: "claude-cli",
         });
-        ok((h.th(mainId)?.compactionSummary ?? "").includes("Turn one goal"));
+        eq(h.th(mainId)?.compactionSummary, undefined);
+        eq(h.th(mainId)?.pendingHandoff?.reason, "driver_switch");
+        eq(h.th(mainId)?.pendingHandoff?.fromDriverInstanceId, "native-default");
+        const detailBeforeSend = await orch.getThreadDetail(mainId);
+        eq(detailBeforeSend?.pendingHandoff?.reason, "driver_switch");
         const cTurn = await h.sendWait(mainId, "Continue with claude");
+        ok(claudePrompt.includes("[Context Handoff]") && claudePrompt.includes("Turn one goal"));
+        eq(h.th(mainId)?.pendingHandoff, undefined);
+        eq(h.th(mainId)?.compactionSummary, undefined);
         ok(
-            claudePrompt.includes("[Prior Conversation Context]") &&
-                claudePrompt.includes("Turn one goal"),
+            store
+                .listItems(mainId)
+                .some(
+                    (i) =>
+                        i.kind === "system_notice" &&
+                        i.id.startsWith("notice:handoff:") &&
+                        i.handoff?.reason === "driver_switch" &&
+                        i.handoff?.toDriverInstanceId === "claude-cli",
+                ),
         );
 
         await h.sendWait(mainId, "Bad turn to rewind");
@@ -645,6 +766,8 @@ describe("Harness Daemon Enhancements: ContextLifecycle, Ops, VCS, FTS5, UI Rend
         await h.drain(mainId);
         ok(
             h.th(mainId)?.externalSessionId === undefined &&
+                h.th(mainId)?.pendingHandoff?.reason === "overflow" &&
+                h.th(mainId)?.compactionSummary === undefined &&
                 store
                     .listItems(mainId)
                     .some((i) => i.kind === "system_notice" && i.text.includes("Portable Handoff")),

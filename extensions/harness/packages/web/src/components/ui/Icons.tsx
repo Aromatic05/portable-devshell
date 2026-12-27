@@ -214,6 +214,7 @@ ShieldAlertIcon=15:M12 2.8L19.5 5.6V11.6C19.5 16.4 16.3 19.8 12 21.3C7.7 19.8 4.
 SparklesIcon=14:M12 3L14.1 9.1L20.2 11.2L14.1 13.3L12 19.4L9.9 13.3L3.8 11.2L9.9 9.1L12 3ZM19 3.5V6.5M17.5 5H20.5
 SendIcon=14:M21 3L11 13M21 3L14.5 21L11 13L3 9.5L21 3Z
 ArrowLeftIcon=14:M19 12H5M11 6L5 12L11 18
+ArrowLeftRightIcon=14:M20 8H4M16 4L20 8L16 12M4 16H20M8 12L4 16L8 20
 ArrowUpIcon=15:M12 19V5M6 11L12 5L18 11
 ArrowDownIcon=14:M12 5V19M6 13L12 19L18 13
 StopIcon=13:r:5.5,5.5,13,13,2,currentColor
@@ -286,6 +287,7 @@ export const {
     SparklesIcon,
     SendIcon,
     ArrowLeftIcon,
+    ArrowLeftRightIcon,
     ArrowUpIcon,
     ArrowDownIcon,
     StopIcon,

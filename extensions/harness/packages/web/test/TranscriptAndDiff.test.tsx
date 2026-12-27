@@ -1,7 +1,8 @@
 import type { HarnessClient } from "@portable-devshell/harness-client-runtime";
-import type { ThreadPlanStep } from "@portable-devshell/harness-contracts";
+import { DEFAULT_GLOBAL_SETTINGS, type ThreadPlanStep } from "@portable-devshell/harness-contracts";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { ChatView } from "../src/components/chat/ChatView.js";
 import { MarkdownView, parseWorkspaceFileRef } from "../src/components/chat/MarkdownView.js";
 import {
     StepItemView,
@@ -17,6 +18,7 @@ import {
     groupTranscriptBlocks,
     parseUnifiedPatch,
 } from "../src/lib/format.js";
+import { setLocale } from "../src/lib/i18n.js";
 import * as T from "./WebTestSupport.js";
 
 const T0 = "2026-12-26T06:00:00.000Z";
@@ -994,5 +996,159 @@ describe("WorkspaceSheet Diff/Files, TerminalDrawer, BranchToolbar & ThreadDetai
         await waitFor(() =>
             expect(terminateThread).toHaveBeenCalledWith("t-sub", "Terminated from WebUI"),
         );
+    });
+
+    it("renders compact inline handoff divider with toggleable preview in StepItemView", () => {
+        const agyDriver = T.makeDriver({
+            config: {
+                id: "agy-acp",
+                name: "Antigravity (agy)",
+                driver: "acp",
+                enabled: true,
+                command: "agy",
+                accountTag: "AN",
+                model: "gemini-4-neon",
+            },
+            models: [{ id: "gemini-4-neon", label: "Gemini Neon", contextWindow: 512_000 }],
+        });
+        const handoffItem = {
+            kind: "system_notice" as const,
+            id: "notice:handoff:h-1",
+            threadId: "t-1",
+            seq: 5,
+            level: "info" as const,
+            text: "Portable Handoff (Demo)\n\nOriginal Goal:\nShip decoupled handoff",
+            handoff: {
+                reason: "cache_expired" as const,
+                fromDriverInstanceId: "agy-acp",
+                fromDriverKind: "acp" as const,
+                fromModel: "gemini-4-neon",
+                toDriverInstanceId: "agy-acp",
+                toDriverKind: "acp" as const,
+                toModel: "gemini-4-neon",
+                sourceSeq: 4,
+            },
+            createdAt: T0,
+        };
+        render(<StepItemView {...STEP_CB} item={handoffItem} drivers={[agyDriver]} />);
+        const row = T.byId("handoff-completed-row");
+        expect(row).toHaveTextContent("Context handed off");
+        expect(row).toHaveTextContent("Neon");
+        expect(row).toHaveTextContent("AN");
+        T.noId("handoff-preview-panel");
+        fireEvent.click(within(row).getByRole("button"));
+        const panel = T.byId("handoff-preview-panel");
+        expect(panel).toHaveTextContent("Prompt cache expired");
+        expect(panel).toHaveTextContent("Ship decoupled handoff");
+    });
+
+    it("renders pending handoff row in ChatView (zh-CN) and exempts handoff notices from Zen filtering", () => {
+        const agyDriver = T.makeDriver({
+            config: {
+                id: "agy-acp",
+                name: "Antigravity (agy)",
+                driver: "acp",
+                enabled: true,
+                command: "agy",
+                accountTag: "AN",
+                model: "gemini-4-neon",
+            },
+            models: [{ id: "gemini-4-neon", label: "Gemini Neon", contextWindow: 512_000 }],
+        });
+        const claudeDriver = T.makeDriver({
+            config: {
+                id: "claude-cli",
+                name: "Claude Code CLI",
+                driver: "claude",
+                enabled: true,
+                command: "claude",
+                model: "claude-opus-4-6",
+            },
+            models: [{ id: "claude-opus-4-6", label: "Claude Opus 4.6", contextWindow: 200_000 }],
+        });
+        const thread = T.makeThread({
+            id: "t-ho",
+            driverInstanceId: "claude-cli",
+            driverKind: "claude",
+            model: "claude-opus-4-6",
+            runState: "idle",
+            pendingHandoff: {
+                reason: "driver_switch",
+                fromDriverInstanceId: "agy-acp",
+                fromDriverKind: "acp",
+                fromModel: "gemini-4-neon",
+                sourceSeq: 3,
+                createdAt: T0,
+            },
+        });
+        const items = [
+            T.msgStep("user_message", "u-ho-1", "Hello", 1, T0),
+            {
+                kind: "system_notice" as const,
+                id: "notice:regular-info",
+                threadId: "t-ho",
+                seq: 2,
+                level: "info" as const,
+                text: "Hidden in zen mode",
+                createdAt: T0,
+            },
+            {
+                kind: "system_notice" as const,
+                id: "notice:handoff:zen-keep",
+                threadId: "t-ho",
+                seq: 3,
+                level: "info" as const,
+                text: "Portable Handoff summary",
+                handoff: {
+                    reason: "cache_expired" as const,
+                    fromDriverInstanceId: "agy-acp",
+                    fromDriverKind: "acp" as const,
+                    fromModel: "gemini-4-neon",
+                    toDriverInstanceId: "agy-acp",
+                    toDriverKind: "acp" as const,
+                    toModel: "gemini-4-neon",
+                    sourceSeq: 1,
+                },
+                createdAt: T0,
+            },
+        ];
+        setLocale("zh-CN");
+        try {
+            render(
+                <ChatView
+                    {...T.makeChatViewProps({
+                        activeThread: thread,
+                        drivers: [agyDriver, claudeDriver],
+                        globalSettings: {
+                            ...DEFAULT_GLOBAL_SETTINGS,
+                            toolCallVisibility: "zen",
+                        },
+                        threadDetail: {
+                            seq: 3,
+                            eventLogId: "log-ho",
+                            turns: [],
+                            queuedTurns: [],
+                            items,
+                            diff: [],
+                            diffComments: [],
+                            permissionRules: [],
+                            availableCommands: [],
+                            pendingQuestions: [],
+                            triggers: [],
+                            channelBindings: [],
+                            planSteps: [],
+                        },
+                    })}
+                />,
+            );
+            const pendingRow = T.byId("handoff-pending-row");
+            expect(pendingRow).toHaveTextContent("上下文交接待处理");
+            expect(pendingRow).toHaveTextContent("Neon");
+            expect(pendingRow).toHaveTextContent("Opus 4.6");
+            expect(T.byId("handoff-completed-row")).toHaveTextContent("上下文已交接");
+            expect(screen.queryByText("Hidden in zen mode")).not.toBeInTheDocument();
+        } finally {
+            setLocale("en");
+        }
     });
 });

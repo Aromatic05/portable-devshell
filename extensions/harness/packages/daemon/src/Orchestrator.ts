@@ -65,6 +65,7 @@ import {
     BackgroundCompactionCache,
     buildPortableHandoff,
     computeIdleCompactionDelayMs,
+    evaluateCacheExpiryHandoff,
 } from "./ContextLifecycle.js";
 import { EffectWorker } from "./EffectWorker.js";
 import {
@@ -363,6 +364,10 @@ interface TurnInboundChannelContext {
     readonly chatId?: string;
     readonly replyMode: C.ChannelReplyMode;
 }
+interface TurnHandoffBootstrap {
+    readonly packet: string;
+    readonly sourceSeq: number;
+}
 interface QueuedTurnEntry {
     turn: C.TurnRecord;
     readonly abortEpoch: number;
@@ -370,6 +375,7 @@ interface QueuedTurnEntry {
     readonly attachments?: readonly (C.AttachmentRecord | C.AttachmentRef)[];
     readonly suppressUserItem?: boolean;
     readonly inboundChannelContext?: TurnInboundChannelContext;
+    readonly handoffBootstrap?: TurnHandoffBootstrap;
 }
 
 export class ApprovalQueue {
@@ -1044,32 +1050,87 @@ export class HarnessOrchestrator {
             sourceLabel: opts?.sourceLabel ?? thread.title,
         });
     }
-    #applyPortableHandoff(
+    #setPendingHandoff(
         thread: C.ThreadRecord,
+        reason: C.HandoffReason,
         items: readonly C.StepItem[],
-        opts: {
-            resetExternal?: boolean;
-            clearIdle?: boolean;
-            sourceThreadId?: string;
-            sourceLabel?: string;
-            priorSummary?: string;
-            fallbackSummary?: string;
-            extra?: Partial<C.ThreadRecord>;
-        } = {},
+        extra: Partial<C.ThreadRecord> = {},
     ): C.ThreadRecord {
-        const handoff = this.#buildHandoff(thread, items, opts) || opts.fallbackSummary;
-        const maxSeq =
-            items.at(-1)?.seq ?? (opts.fallbackSummary ? thread.compactedUpToSeq : undefined);
-        if (opts.clearIdle !== false) {
-            this.#bgCompaction.invalidate(thread.id);
-            this.#clearTimer(`idle-compact:${thread.id}`);
-        }
+        const now = new Date().toISOString();
+        const sourceSeq = items.at(-1)?.seq ?? 0;
+        const pendingHandoff: C.ThreadPendingHandoff =
+            reason === "driver_switch" && thread.pendingHandoff
+                ? thread.pendingHandoff
+                : (compactObj({
+                      reason,
+                      fromDriverInstanceId: thread.driverInstanceId,
+                      fromDriverKind: thread.driverKind,
+                      fromModel: thread.model,
+                      sourceSeq,
+                      createdAt: now,
+                  }) as C.ThreadPendingHandoff);
+        this.#bgCompaction.invalidate(thread.id);
+        this.#clearTimer(`idle-compact:${thread.id}`);
         return this.#patchThread(thread, {
-            ...opts.extra,
-            ...(opts.resetExternal ? { externalSessionId: undefined } : {}),
-            compactionSummary: handoff || undefined,
-            compactedUpToSeq: handoff ? maxSeq : undefined,
+            ...extra,
+            externalSessionId: undefined,
+            promptCacheExpiresAt: undefined,
+            pendingHandoff,
+            updatedAt: extra.updatedAt ?? now,
         })!;
+    }
+    #consumePendingHandoff(
+        thread: C.ThreadRecord,
+        targetDrvCfg: C.DriverInstanceConfig,
+        targetModel?: string,
+    ): { thread: C.ThreadRecord; bootstrap?: TurnHandoffBootstrap } {
+        const items = this.store.listItems(thread.id);
+        const turns = this.store.listTurns(thread.id);
+        const gs = this.store.getGlobalSettings();
+        const pending =
+            thread.pendingHandoff ??
+            evaluateCacheExpiryHandoff(thread, turns, items, gs, Date.now());
+        if (!pending) return { thread };
+        const handoffPacket = buildPortableHandoff(items, {
+            tokenCap: gs.handoffTokenCap,
+            priorSummary: thread.compactionSummary,
+            diffComments: this.store.listDiffComments(thread.id),
+            sourceLabel: thread.title,
+        });
+        const now = new Date().toISOString();
+        const updated = this.#patchThread(thread, {
+            externalSessionId: undefined,
+            promptCacheExpiresAt: undefined,
+            pendingHandoff: undefined,
+            updatedAt: now,
+        })!;
+        if (!handoffPacket) return { thread: updated };
+        const toModel = targetModel ?? updated.model ?? targetDrvCfg.model;
+        const handoffMeta = compactObj({
+            reason: pending.reason,
+            fromDriverInstanceId: pending.fromDriverInstanceId,
+            fromDriverKind: pending.fromDriverKind,
+            fromModel: pending.fromModel,
+            toDriverInstanceId: targetDrvCfg.id,
+            toDriverKind: targetDrvCfg.driver,
+            toModel,
+            sourceSeq: pending.sourceSeq,
+        }) as C.HandoffNoticeMeta;
+        this.#emitItem(
+            updated,
+            {
+                kind: "system_notice",
+                id: `notice:handoff:${randomUUID()}`,
+                level: "info",
+                text: handoffPacket,
+                handoff: handoffMeta,
+            },
+            now,
+        );
+        return {
+            thread: updated,
+            bootstrap: { packet: handoffPacket, sourceSeq: pending.sourceSeq },
+        };
     }
     #setTimer(key: string, delayMs: number, fn: () => void): void {
         this.#clearTimer(key);
@@ -1333,11 +1394,28 @@ export class HarnessOrchestrator {
         if (!cached || Date.now() - cached.fetchedAt >= DIFF_CACHE_TTL_MS) {
             this.#refreshDiffInBackground(thread);
         }
+        const busy =
+            this.#busyThreads.has(threadId) ||
+            this.#activeTurnControllers.has(threadId) ||
+            (this.#pendingDriverTurns.get(threadId) ?? 0) > 0 ||
+            ACTIVE_CHECKOUT_STATES.has(thread.runState);
+        const effectivePendingHandoff =
+            thread.pendingHandoff ??
+            (!busy
+                ? evaluateCacheExpiryHandoff(
+                      thread,
+                      this.store.listTurns(threadId),
+                      this.store.listItems(threadId),
+                      this.store.getGlobalSettings(),
+                      Date.now(),
+                  )
+                : undefined);
         const base = this.store.getThreadDetail(threadId, diff, {
             availableCommands:
                 this.#threadAvailableCommands.get(threadId) ??
                 this.store.getThreadAvailableCommands(threadId),
             preparedCompactionReady: this.#bgCompaction.hasValid(thread),
+            pendingHandoff: effectivePendingHandoff,
         });
         if (!base) return undefined;
         const policy = this.getEffectivePermissionPolicy(thread);
@@ -2427,16 +2505,17 @@ export class HarnessOrchestrator {
                 };
                 const updated =
                     (kindChanged || cfg.id !== th.driverInstanceId) && items.length
-                        ? this.#applyPortableHandoff(th, items, {
-                              resetExternal: true,
-                              priorSummary: th.compactionSummary,
-                              extra: basePatch,
-                          })
+                        ? this.#setPendingHandoff(th, "driver_switch", items, basePatch)
                         : (this.#bgCompaction.invalidate(th.id),
                           this.#clearTimer(`idle-compact:${th.id}`),
                           this.#patchThread(th, {
                               ...basePatch,
-                              ...(kindChanged ? { externalSessionId: undefined } : {}),
+                              ...(kindChanged
+                                  ? {
+                                        externalSessionId: undefined,
+                                        promptCacheExpiresAt: undefined,
+                                    }
+                                  : {}),
                           })!);
                 this.#threadAvailableCommands.delete(updated.id);
                 this.#threadToolSurfaceStats.delete(updated.id);
@@ -3354,13 +3433,15 @@ export class HarnessOrchestrator {
                 updatedAt: now,
             });
         } else if (cloned.length || src.compactionSummary?.trim()) {
-            this.#applyPortableHandoff(this.store.getThread(forked.id) ?? forked, cloned, {
-                clearIdle: false,
-                sourceThreadId: src.id,
-                sourceLabel: src.title,
-                priorSummary: src.compactionSummary,
-                extra: { updatedAt: now },
-            });
+            const pendingHandoff = compactObj({
+                reason: "fork" as const,
+                fromDriverInstanceId: src.driverInstanceId,
+                fromDriverKind: src.driverKind,
+                fromModel: src.model,
+                sourceSeq: cloned.at(-1)?.seq ?? 0,
+                createdAt: now,
+            }) as C.ThreadPendingHandoff;
+            this.#patchThread(forked.id, { pendingHandoff, updatedAt: now });
         }
         return compactObj({
             threadId: forked.id,
@@ -3529,6 +3610,7 @@ export class HarnessOrchestrator {
             lastTurnId: undefined,
             compactionSummary: undefined,
             compactedUpToSeq: undefined,
+            pendingHandoff: undefined,
             promptCacheExpiresAt: undefined,
             usageLimitResetAt: undefined,
             restartNote: undefined,
@@ -3616,10 +3698,7 @@ export class HarnessOrchestrator {
         const prepared = this.#bgCompaction.takeIfValid(thread);
         let driverCompacted = false;
         let driverSummary: string | undefined;
-        if (prepared) {
-            driverCompacted = true;
-            driverSummary = prepared.summary;
-        } else if (drv?.compactConversation) {
+        if (drv?.compactConversation && (drvCfg.driver !== "native" || !prepared)) {
             const raw = await drv
                 .compactConversation(drvCfg, thread, undefined, recent)
                 .catch(() => false as const);
@@ -3631,6 +3710,7 @@ export class HarnessOrchestrator {
         }
         const summaryText =
             (driverCompacted && driverSummary) ||
+            prepared?.summary ||
             summarizeItems(recent, thread.compactionSummary, {
                 header: `Context compacted (${turns.length} turns, ${allItems.length} items, ${recent.filter((i) => i.kind === "tool_call").length} recent tool calls)${driverCompacted ? " [driver compacted]" : ""}.`,
                 userLabel: "Recent user goals",
@@ -3699,6 +3779,7 @@ export class HarnessOrchestrator {
         attachments?: readonly (C.AttachmentRecord | C.AttachmentRef)[],
         suppressUserItem = false,
         inboundChannelContext?: TurnInboundChannelContext,
+        handoffBootstrap?: TurnHandoffBootstrap,
     ): void {
         this.#markDriverTurnScheduled(thread.id);
         if (inboundChannelContext)
@@ -3725,6 +3806,7 @@ export class HarnessOrchestrator {
                     turn.mode,
                     epoch,
                     attachments,
+                    handoffBootstrap,
                 ),
             )
             .catch(() => undefined);
@@ -3734,6 +3816,7 @@ export class HarnessOrchestrator {
         isAutoWakeup: boolean,
         suppressUserItem = false,
         inboundChannelContext?: TurnInboundChannelContext,
+        preConsumedHandoff?: TurnHandoffBootstrap,
     ): Promise<C.JsonValue> {
         if (cmd.idempotencyKey) {
             const cached = this.store.getIdempotentResult(cmd.idempotencyKey);
@@ -3817,6 +3900,7 @@ export class HarnessOrchestrator {
                     attachments: cmd.attachments,
                     suppressUserItem: suppressUserItem ? true : undefined,
                     inboundChannelContext,
+                    handoffBootstrap: preConsumedHandoff,
                 }) as QueuedTurnEntry,
             );
             this.#queuedTurnsByThread.set(thread.id, queue);
@@ -3832,6 +3916,13 @@ export class HarnessOrchestrator {
             thread = refreshed;
         }
         if (overrides) thread = this.#applyThreadSendOverrides(thread, overrides);
+        let handoffBootstrap = preConsumedHandoff;
+        if (!handoffBootstrap) {
+            const effDrvCfg = this.#resolveDriverConfig(thread.driverInstanceId);
+            const consumed = this.#consumePendingHandoff(thread, effDrvCfg, thread.model);
+            thread = consumed.thread;
+            handoffBootstrap = consumed.bootstrap;
+        }
         const turn = compactObj({
             id: turnId,
             threadId: thread.id,
@@ -3849,6 +3940,7 @@ export class HarnessOrchestrator {
             cmd.attachments,
             suppressUserItem,
             inboundChannelContext,
+            handoffBootstrap,
         );
         return ret({ threadId: thread.id, turnId, acceptedMode: mode, status: "queued" });
     }
@@ -3956,11 +4048,16 @@ export class HarnessOrchestrator {
         this.#clearTimer(`idle-compact:${threadId}`);
         const refreshed = this.store.getThread(threadId);
         if (refreshed) {
-            if (isSoftRewind)
-                this.#applyPortableHandoff(refreshed, this.store.listItems(threadId), {
-                    resetExternal: true,
-                });
-            else this.#emitThread(refreshed);
+            if (isSoftRewind) {
+                const remaining = this.store.listItems(threadId);
+                if (remaining.length) this.#setPendingHandoff(refreshed, "manual", remaining);
+                else
+                    this.#patchThread(refreshed, {
+                        externalSessionId: undefined,
+                        promptCacheExpiresAt: undefined,
+                        pendingHandoff: undefined,
+                    });
+            } else this.#emitThread(refreshed);
         }
         if (workPath) this.#emitDiff(th, await this.getThreadDiff(threadId).catch(() => []));
         this.#emitItem(th, {
@@ -4026,20 +4123,26 @@ export class HarnessOrchestrator {
     }
     #applyThreadSendOverrides(thread: C.ThreadRecord, ov: QueuedTurnOverrides): C.ThreadRecord {
         const nextDrv = this.#resolveDriverConfig(ov.driverInstanceId ?? thread.driverInstanceId);
-        const switched = nextDrv.driver !== thread.driverKind;
-        const updated = compactObj({
-            ...thread,
+        const switchedKind = nextDrv.driver !== thread.driverKind;
+        const switchedInst = nextDrv.id !== thread.driverInstanceId;
+        const items = switchedInst ? this.store.listItems(thread.id) : [];
+        const basePatch: Partial<C.ThreadRecord> = {
             driverInstanceId: nextDrv.id,
             driverKind: nextDrv.driver,
-            model: ov.model ?? (switched ? nextDrv.model : thread.model),
+            model: ov.model ?? (switchedKind ? nextDrv.model : thread.model),
             executionMode: ov.executionMode ?? thread.executionMode,
-            ...(switched ? { externalSessionId: undefined } : {}),
-            updatedAt: new Date().toISOString(),
             reasoningEffort: ov.reasoningEffort ?? thread.reasoningEffort,
             approvalProfile: ov.approvalProfile ?? thread.approvalProfile,
-        }) as C.ThreadRecord;
-        this.#emitThread(updated);
-        return updated;
+        };
+        if (switchedInst && items.length) {
+            return this.#setPendingHandoff(thread, "driver_switch", items, basePatch);
+        }
+        return this.#patchThread(thread, {
+            ...basePatch,
+            ...(switchedKind
+                ? { externalSessionId: undefined, promptCacheExpiresAt: undefined }
+                : {}),
+        })!;
     }
     #resolveModelContextWindow(thread: C.ThreadRecord): number | undefined {
         if (thread.contextWindow !== undefined) return thread.contextWindow;
@@ -4467,6 +4570,7 @@ export class HarnessOrchestrator {
         mode: C.InteractMode,
         epoch: number,
         attachments?: readonly (C.AttachmentRecord | C.AttachmentRef)[],
+        handoffBootstrap?: TurnHandoffBootstrap,
     ): Promise<void> {
         if (this.#getAbortEpoch(threadId) !== epoch)
             return this.#drainNextQueuedTurnOrIdle(
@@ -4576,33 +4680,69 @@ export class HarnessOrchestrator {
                         }
                       : undefined;
             const rawHist = this.store.listItems(threadId);
-            const cut = thread.compactedUpToSeq;
-            const history: C.StepItem[] =
-                cut && cut > 0
-                    ? [
-                          ...(thread.compactionSummary
-                              ? [
-                                    {
-                                        kind: "system_notice" as const,
-                                        id: `compacted:${thread.id}:${cut}`,
-                                        threadId: thread.id,
-                                        seq: cut,
-                                        level: "info" as const,
-                                        text: `[Compacted Conversation Summary]\n${thread.compactionSummary}`,
-                                        createdAt: thread.updatedAt,
-                                    },
-                                ]
-                              : []),
-                          ...rawHist.filter(
-                              (i) =>
-                                  i.seq > cut &&
-                                  !(
-                                      i.kind === "system_notice" &&
-                                      i.id.startsWith("notice:compact:")
-                                  ),
-                          ),
-                      ]
-                    : rawHist;
+            const cut = thread.compactedUpToSeq ?? 0;
+            const isMetaNotice = (i: C.StepItem): boolean =>
+                i.kind === "system_notice" &&
+                (i.id.startsWith("notice:compact:") || i.id.startsWith("notice:handoff:"));
+            const latestHandoffItem =
+                driver.kind === "native" && !handoffBootstrap
+                    ? [...rawHist]
+                          .reverse()
+                          .find(
+                              (i): i is C.SystemNoticeStepItem =>
+                                  i.kind === "system_notice" &&
+                                  (i.handoff !== undefined || i.id.startsWith("notice:handoff:")),
+                          )
+                    : undefined;
+            let history: C.StepItem[];
+            if (handoffBootstrap) {
+                history = [
+                    {
+                        kind: "system_notice" as const,
+                        id: `handoff-ctx:${thread.id}:${handoffBootstrap.sourceSeq}`,
+                        threadId: thread.id,
+                        seq: handoffBootstrap.sourceSeq,
+                        level: "info" as const,
+                        text: `[Context Handoff]\n${handoffBootstrap.packet.trim()}`,
+                        createdAt: thread.updatedAt,
+                    },
+                    ...rawHist.filter(
+                        (i) => i.seq > handoffBootstrap.sourceSeq && !isMetaNotice(i),
+                    ),
+                ];
+            } else if (latestHandoffItem && latestHandoffItem.seq > cut) {
+                history = [
+                    {
+                        kind: "system_notice" as const,
+                        id: `handoff-ctx:${thread.id}:${latestHandoffItem.seq}`,
+                        threadId: thread.id,
+                        seq: latestHandoffItem.seq,
+                        level: "info" as const,
+                        text: `[Context Handoff]\n${latestHandoffItem.text.trim()}`,
+                        createdAt: latestHandoffItem.createdAt,
+                    },
+                    ...rawHist.filter((i) => i.seq > latestHandoffItem.seq && !isMetaNotice(i)),
+                ];
+            } else if (cut > 0) {
+                history = [
+                    ...(thread.compactionSummary
+                        ? [
+                              {
+                                  kind: "system_notice" as const,
+                                  id: `compacted:${thread.id}:${cut}`,
+                                  threadId: thread.id,
+                                  seq: cut,
+                                  level: "info" as const,
+                                  text: `[Compacted Conversation Summary]\n${thread.compactionSummary}`,
+                                  createdAt: thread.updatedAt,
+                              },
+                          ]
+                        : []),
+                    ...rawHist.filter((i) => i.seq > cut && !isMetaNotice(i)),
+                ];
+            } else {
+                history = rawHist;
+            }
             this.#emit({ type: "turn.state_changed", threadId, turnId, state: "running" }, scope);
             const st: TurnStreamState = {
                 thread,
@@ -4654,6 +4794,8 @@ export class HarnessOrchestrator {
                 effectiveInput = (
                     await this.skillScanner.expandSkillsForPrompt(effectiveInput, roots)
                 ).expandedPrompt;
+            } else if (handoffBootstrap?.packet.trim()) {
+                effectiveInput = `[Context Handoff]\n${handoffBootstrap.packet.trim()}\n\n---\n\n${effectiveInput}`;
             } else if (!latestThread.externalSessionId && latestThread.compactionSummary?.trim()) {
                 effectiveInput = `[Prior Conversation Context]\n${latestThread.compactionSummary.trim()}\n\n---\n\n${effectiveInput}`;
             }
@@ -4859,11 +5001,7 @@ export class HarnessOrchestrator {
     #recoverExternalContextOverflow(threadId: string, turnId: string): void {
         const cur = this.store.getThread(threadId);
         if (!cur) return;
-        this.#applyPortableHandoff(cur, this.store.listItems(threadId), {
-            resetExternal: true,
-            priorSummary: cur.compactionSummary,
-            fallbackSummary: cur.compactionSummary,
-        });
+        this.#setPendingHandoff(cur, "overflow", this.store.listItems(threadId));
         this.#emitItem(cur, {
             kind: "system_notice",
             id: `notice:overflow:${randomUUID()}`,
@@ -5021,9 +5159,19 @@ export class HarnessOrchestrator {
         }
         const scope = threadScope(thread);
         try {
-            const updated = next.overrides
+            let updated = next.overrides
                 ? this.#applyThreadSendOverrides(thread, next.overrides)
                 : thread;
+            let handoffBootstrap = next.handoffBootstrap;
+            if (!handoffBootstrap) {
+                const consumed = this.#consumePendingHandoff(
+                    updated,
+                    this.#resolveDriverConfig(updated.driverInstanceId),
+                    updated.model,
+                );
+                updated = consumed.thread;
+                handoffBootstrap = consumed.bootstrap;
+            }
             const startedTurn = compactObj({
                 ...next.turn,
                 state: "queued",
@@ -5038,6 +5186,7 @@ export class HarnessOrchestrator {
                 next.attachments,
                 next.suppressUserItem,
                 next.inboundChannelContext,
+                handoffBootstrap,
             );
         } catch (err) {
             this.#emit({ type: "turn.started", turn: { ...next.turn, state: "queued" } }, scope);
@@ -5068,6 +5217,7 @@ export class HarnessOrchestrator {
         childPath: string,
         eventKind: "completed" | "failed" | "message",
         summary: string,
+        preConsumedHandoff?: TurnHandoffBootstrap,
     ): void {
         const parent = this.store.getThread(parentId);
         if (!parent || parent.lifecycle !== "alive") return;
@@ -5107,6 +5257,8 @@ export class HarnessOrchestrator {
                     { type: "thread.send", threadId: parentId, message: msg, mode },
                     true,
                     true,
+                    undefined,
+                    preConsumedHandoff,
                 );
             })
             .catch(() => undefined);
@@ -5241,44 +5393,25 @@ export class HarnessOrchestrator {
             this.#activeTurnControllers.has(latest.id) ||
             (this.#pendingDriverTurns.get(latest.id) ?? 0) > 0 ||
             ACTIVE_CHECKOUT_STATES.has(latest.runState);
-        const cacheExpMs = latest.promptCacheExpiresAt
-            ? Date.parse(latest.promptCacheExpiresAt)
-            : NaN;
-        const isCacheExpired = Number.isFinite(cacheExpMs) && cacheExpMs <= Date.now();
+        let preConsumedHandoff: TurnHandoffBootstrap | undefined;
         let handoffApplied = false;
-        if (!isActive && isCacheExpired) {
-            const items = this.store.listItems(latest.id);
-            const latestSeq = items.at(-1)?.seq ?? 0;
-            const hasUncompactedHistory = latestSeq > (latest.compactedUpToSeq ?? 0);
-            if (hasUncompactedHistory || latest.externalSessionId) {
-                const prepared = this.#bgCompaction.takeIfValid(latest);
-                if (prepared && prepared.compactedUpToSeq >= latestSeq) {
-                    this.#clearTimer(`idle-compact:${latest.id}`);
-                    this.#patchThread(latest, {
-                        externalSessionId: undefined,
-                        promptCacheExpiresAt: undefined,
-                        compactionSummary: prepared.summary,
-                        compactedUpToSeq: prepared.compactedUpToSeq,
-                    });
-                } else {
-                    this.#applyPortableHandoff(latest, items, {
-                        resetExternal: true,
-                        priorSummary: latest.compactionSummary,
-                        fallbackSummary: latest.compactionSummary,
-                        extra: { promptCacheExpiresAt: undefined },
-                    });
-                }
-                this.#emitItem(this.store.getThread(latest.id) ?? latest, {
-                    kind: "system_notice",
-                    id: `notice:compact:handoff:${randomUUID()}`,
-                    level: "info",
-                    text: `Applied portable handoff for ${latest.path} before delivering cross-thread message (prompt cache expired).`,
-                });
-                handoffApplied = true;
-            }
+        if (!isActive) {
+            const consumed = this.#consumePendingHandoff(
+                latest,
+                this.#resolveDriverConfig(latest.driverInstanceId),
+                latest.model,
+            );
+            preConsumedHandoff = consumed.bootstrap;
+            handoffApplied = Boolean(preConsumedHandoff);
         }
         if (scope.parentThreadId && latest.id === scope.parentThreadId) {
-            this.#scheduleParentWakeup(latest.id, scope.selfPath, "message", input.message);
+            this.#scheduleParentWakeup(
+                latest.id,
+                scope.selfPath,
+                "message",
+                input.message,
+                preConsumedHandoff,
+            );
             return compactObj({
                 agent: latest.path,
                 threadId: latest.id,
@@ -5295,6 +5428,9 @@ export class HarnessOrchestrator {
                 mode,
             },
             true,
+            false,
+            undefined,
+            preConsumedHandoff,
         )) as { turnId?: string; acceptedMode: C.InteractMode; status: C.RunState };
         return compactObj({
             agent: latest.path,

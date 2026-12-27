@@ -192,7 +192,6 @@ const txt = <K extends GlobalSettingKey>(
 const IDLE_COMPACT_SEGS: readonly SegItem<C.GlobalSettings["idleCompactionMode"]>[] = [
     ["off", "Off"],
     ["before_cache_expiry", "Before cache expiry"],
-    ["on_return", "On return"],
 ];
 const IDLE_MIN_TOK_SEGS: readonly SegItem<number>[] = [
     [50_000, "50k"],
@@ -302,13 +301,35 @@ const GENERAL_SECTIONS: ReadonlyArray<{
                 "Start new sessions in an isolated Git worktree branch by default.",
                 "global-default-worktree",
             ),
+        ],
+    },
+    {
+        id: "global-context-handoff",
+        title: "Context Handoff",
+        rows: [
+            sw(
+                "autoHandoffOnCacheExpiry",
+                "Auto Handoff on Cache Expiry",
+                "Start a fresh session with a portable context handoff when returning after prompt cache expiry.",
+                "global-auto-handoff",
+                "handoff cache expiry",
+            ),
             seg(
-                "autoCompactThresholdPct",
-                "Auto-Compact Context Threshold",
-                "Trigger automatic context compaction when window usage crosses this percentage.",
-                COMPACT_SEGS,
-                "global-auto-compact",
-                "context window",
+                "handoffMinTokens",
+                "Handoff Min Tokens",
+                "Minimum context token count before automatic cache-expiry handoff activates.",
+                IDLE_MIN_TOK_SEGS,
+                "global-handoff-min-tokens",
+                "handoff tokens threshold",
+                true,
+            ),
+            seg(
+                "handoffTokenCap",
+                "Handoff Token Cap",
+                "Maximum token budget reserved for portable context handoff packets.",
+                HANDOFF_CAP_SEGS,
+                "global-handoff-token-cap",
+                "handoff summary",
                 true,
             ),
         ],
@@ -318,9 +339,18 @@ const GENERAL_SECTIONS: ReadonlyArray<{
         title: "Compaction, Titles & Power",
         rows: [
             seg(
+                "autoCompactThresholdPct",
+                "Auto-Compact Context Threshold",
+                "Trigger automatic context compaction when window usage crosses this percentage.",
+                COMPACT_SEGS,
+                "global-auto-compact",
+                "context window",
+                true,
+            ),
+            seg(
                 "idleCompactionMode",
                 "Idle Compaction Mode",
-                "Prepare or run context compaction while a session sits idle.",
+                "Run in-session compaction while a session sits idle before prompt cache expires.",
                 IDLE_COMPACT_SEGS,
                 "global-idle-compaction-mode",
                 "cache expiry idle",
@@ -337,7 +367,7 @@ const GENERAL_SECTIONS: ReadonlyArray<{
             sw(
                 "backgroundCompactionEnabled",
                 "Background Compaction",
-                "Pre-compute compaction summaries in the background for instant handoff.",
+                "Pre-compute in-session compaction summaries in the background.",
                 "global-background-compaction",
                 "prepared compaction",
             ),
@@ -347,15 +377,6 @@ const GENERAL_SECTIONS: ReadonlyArray<{
                 "Reset the tracked prompt cache expiry countdown on cache read hits (enable for providers whose cache TTL refreshes on reads).",
                 "global-prompt-cache-refresh-on-read",
                 "cache ttl read hit expiry",
-            ),
-            seg(
-                "handoffTokenCap",
-                "Handoff Token Cap",
-                "Maximum token budget reserved for cross-turn or fork handoff summaries.",
-                HANDOFF_CAP_SEGS,
-                "global-handoff-token-cap",
-                "handoff summary",
-                true,
             ),
             sw(
                 "keepAwakeWhileRunning",

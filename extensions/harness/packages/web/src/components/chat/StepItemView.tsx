@@ -59,6 +59,7 @@ function extractMcpAppHtml(output?: string): { html: string; title?: string } | 
 export interface StepItemViewProps {
     item: C.StepItem;
     turn?: C.TurnRecord;
+    drivers?: readonly C.DriverStatusEntry[];
     showTurnFooter?: boolean;
     isLatestAssistant?: boolean;
     canRollback?: boolean;
@@ -825,6 +826,14 @@ const NOTICE_LEVEL_LABELS: Record<C.SystemNoticeLevel, string> = {
     error: "Error",
 };
 
+const HANDOFF_REASON_LABELS: Record<C.HandoffReason, string> = {
+    cache_expired: "Prompt cache expired",
+    driver_switch: "Model or provider switched",
+    overflow: "Context window overflow",
+    fork: "Conversation forked",
+    manual: "Manual handoff",
+};
+
 function TasksSummaryRow({ planSteps }: { planSteps: readonly C.ThreadPlanStep[] }) {
     const { t } = useI18n();
     const [expanded, setExpanded] = useState(() =>
@@ -970,6 +979,7 @@ function ToolSubGroupView({
 export const StepItemView = memo(function StepItemView({
     item,
     turn,
+    drivers,
     showTurnFooter = false,
     isLatestAssistant = false,
     canRollback = false,
@@ -990,6 +1000,7 @@ export const StepItemView = memo(function StepItemView({
     const [editMenuOpen, setEditMenuOpen] = useState(false);
     const [confirmRollback, setConfirmRollback] = useState(false);
     const [msgExpanded, setMsgExpanded] = useState(false);
+    const [handoffExpanded, setHandoffExpanded] = useState(false);
     useEffect(() => {
         if (highlighted) setMsgExpanded(true);
     }, [highlighted]);
@@ -1378,7 +1389,94 @@ export const StepItemView = memo(function StepItemView({
                 </div>
             );
         }
-        case "system_notice":
+        case "system_notice": {
+            if (item.handoff || item.id.startsWith("notice:handoff:")) {
+                const meta = item.handoff;
+                const fromDrv = meta
+                    ? drivers?.find((d) => d.config.id === meta.fromDriverInstanceId)
+                    : undefined;
+                const toDrv = meta
+                    ? drivers?.find((d) => d.config.id === meta.toDriverInstanceId)
+                    : undefined;
+                const fromHint = fromDrv
+                    ? `${fromDrv.config.name} ${fromDrv.config.command ?? ""}`
+                    : meta?.fromDriverInstanceId;
+                const toHint = toDrv
+                    ? `${toDrv.config.name} ${toDrv.config.command ?? ""}`
+                    : meta?.toDriverInstanceId;
+                return (
+                    <div
+                        className={`handoff-inline-wrap${hl}`}
+                        data-item-id={item.id}
+                        data-testid="handoff-completed-row"
+                    >
+                        <button
+                            type="button"
+                            className="handoff-inline-row handoff-inline-row--clickable"
+                            aria-expanded={handoffExpanded}
+                            title={t("Click to preview handoff context")}
+                            onClick={() => setHandoffExpanded((p) => !p)}
+                        >
+                            <Ic.ArrowLeftRightIcon size={14} className="handoff-inline-icon" />
+                            <span className="handoff-inline-label">{t("Context handed off")}</span>
+                            {meta && (
+                                <span className="handoff-inline-route">
+                                    <span className="handoff-inline-endpoint">
+                                        <Ic.ProviderGlyph
+                                            driver={meta.fromDriverKind}
+                                            hint={fromHint}
+                                            accountTag={fromDrv?.config.accountTag}
+                                            size={14}
+                                        />
+                                        <span>
+                                            {Fmt.formatShortModelLabel(
+                                                fromDrv,
+                                                meta.fromModel,
+                                                meta.fromDriverKind,
+                                            )}
+                                        </span>
+                                    </span>
+                                    <span className="handoff-inline-arrow" aria-hidden="true">
+                                        →
+                                    </span>
+                                    <span className="handoff-inline-endpoint">
+                                        <Ic.ProviderGlyph
+                                            driver={meta.toDriverKind}
+                                            hint={toHint}
+                                            accountTag={toDrv?.config.accountTag}
+                                            size={14}
+                                        />
+                                        <span>
+                                            {Fmt.formatShortModelLabel(
+                                                toDrv,
+                                                meta.toModel,
+                                                meta.toDriverKind,
+                                            )}
+                                        </span>
+                                    </span>
+                                </span>
+                            )}
+                        </button>
+                        {handoffExpanded && (
+                            <div
+                                className="handoff-inline-preview"
+                                data-testid="handoff-preview-panel"
+                            >
+                                {meta && (
+                                    <div className="handoff-preview-meta">
+                                        {t("Reason: {reason}", {
+                                            reason: t(
+                                                HANDOFF_REASON_LABELS[meta.reason] ?? meta.reason,
+                                            ),
+                                        })}
+                                    </div>
+                                )}
+                                <pre className="handoff-preview-text">{item.text}</pre>
+                            </div>
+                        )}
+                    </div>
+                );
+            }
             return (
                 <div
                     className={`step-notice${item.level === "error" ? " step-notice--error" : item.level === "warning" ? " step-notice--warning" : ""}${hl}`}
@@ -1398,6 +1496,7 @@ export const StepItemView = memo(function StepItemView({
                     <span>{item.text}</span>
                 </div>
             );
+        }
     }
 });
 

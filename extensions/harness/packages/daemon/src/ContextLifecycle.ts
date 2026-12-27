@@ -6,7 +6,56 @@ const DEFAULT_HANDOFF_TOKENS = 16_000,
     MAX_HANDOFF_TOKENS = 64_000;
 const CHARS_PER_TOKEN = 4,
     IDLE_COMPACT_LEAD_MS = 2 * 60_000,
-    BG_COMPACT_RATIO = 0.65;
+    BG_COMPACT_RATIO = 0.65,
+    FALLBACK_IDLE_TTL_MS = 15 * 60_000,
+    FALLBACK_CLAUDE_IDLE_TTL_MS = 60 * 60_000;
+
+const isHandoffNoticeItem = (item: C.StepItem): boolean =>
+    item.kind === "system_notice" &&
+    (item.handoff !== undefined || item.id.startsWith("notice:handoff:"));
+
+export function evaluateCacheExpiryHandoff(
+    thread: C.ThreadRecord,
+    turns: readonly C.TurnRecord[],
+    items: readonly C.StepItem[],
+    settings: C.GlobalSettings,
+    nowMs = Date.now(),
+): C.ThreadPendingHandoff | undefined {
+    if (!settings.autoHandoffOnCacheExpiry || thread.lifecycle !== "alive") return undefined;
+    const latest = items.at(-1);
+    const latestSeq = latest?.seq ?? 0;
+    if (latestSeq <= 0 || !latest || isHandoffNoticeItem(latest)) return undefined;
+    if ((thread.latestInputTokens ?? 0) < settings.handoffMinTokens) return undefined;
+
+    const expiresMs = thread.promptCacheExpiresAt ? Date.parse(thread.promptCacheExpiresAt) : NaN;
+    if (Number.isFinite(expiresMs)) {
+        if (expiresMs > nowMs) return undefined;
+    } else {
+        let lastFinishedMs = NaN;
+        for (let i = turns.length - 1; i >= 0; i -= 1) {
+            const ts = turns[i]!.finishedAt ?? turns[i]!.startedAt;
+            const ms = ts ? Date.parse(ts) : NaN;
+            if (Number.isFinite(ms)) {
+                lastFinishedMs = ms;
+                break;
+            }
+        }
+        const fallbackTtl =
+            thread.driverKind === "claude" ? FALLBACK_CLAUDE_IDLE_TTL_MS : FALLBACK_IDLE_TTL_MS;
+        if (!Number.isFinite(lastFinishedMs) || nowMs - lastFinishedMs < fallbackTtl) {
+            return undefined;
+        }
+    }
+
+    return {
+        reason: "cache_expired",
+        fromDriverInstanceId: thread.driverInstanceId,
+        fromDriverKind: thread.driverKind,
+        ...(thread.model ? { fromModel: thread.model } : {}),
+        sourceSeq: latestSeq,
+        createdAt: new Date(nowMs).toISOString(),
+    };
+}
 
 export interface PortableHandoffOptions {
     readonly tokenCap?: number;

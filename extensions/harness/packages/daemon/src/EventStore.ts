@@ -62,6 +62,7 @@ export interface ThreadDetailExtras {
     availableCommands?: readonly C.SlashCommandDescriptor[];
     itemLimit?: number;
     preparedCompactionReady?: boolean;
+    pendingHandoff?: C.ThreadPendingHandoff;
 }
 export type EventStoreListener = (envelope: C.StoredEventEnvelope) => void;
 type DbRow = Record<string, unknown>;
@@ -207,7 +208,7 @@ const SCHEMAS = {
     threads: buildSchema(
         "id",
         "sid,path,parent_thread_id,parent_path,origin,created_at",
-        "id:s sid:s projectId:s path:s parentThreadId:s? parentPath:s? origin:s lifecycle:s runState:s driverInstanceId:s driverKind:s model:s? executionMode:s target:j title:s externalSessionId:s? lastTurnId:s? pendingApprovalCount:n lastActivity:s? pinned:bt unread:bt isSideChat:bt forkedFromThreadId:s? forkedFromTurnId:s? groupId:s? groupName:s? snoozedUntil:s? reasoningEffort:s? approvalProfile:s? capabilityBoundary:j? contextWindow:n? totalTokens:n? latestInputTokens:n? latestCachedTokens:n? latestOutputTokens:n? promptCacheExpiresAt:s? usageLimitResetAt:s? usageLimitAutoResume:b? restartNote:s? linkedPrUrl:s? suggestedPrompt:s? compactionSummary:s? compactedUpToSeq:n? isBot:bt botPersona:j? planSteps:j? createdAt:s updatedAt:s",
+        "id:s sid:s projectId:s path:s parentThreadId:s? parentPath:s? origin:s lifecycle:s runState:s driverInstanceId:s driverKind:s model:s? executionMode:s target:j title:s externalSessionId:s? lastTurnId:s? pendingApprovalCount:n lastActivity:s? pinned:bt unread:bt isSideChat:bt forkedFromThreadId:s? forkedFromTurnId:s? groupId:s? groupName:s? snoozedUntil:s? reasoningEffort:s? approvalProfile:s? capabilityBoundary:j? contextWindow:n? totalTokens:n? latestInputTokens:n? latestCachedTokens:n? latestOutputTokens:n? promptCacheExpiresAt:s? usageLimitResetAt:s? usageLimitAutoResume:b? restartNote:s? linkedPrUrl:s? suggestedPrompt:s? compactionSummary:s? compactedUpToSeq:n? pendingHandoff:j? isBot:bt botPersona:j? planSteps:j? createdAt:s updatedAt:s",
         { plan_steps_json: "COALESCE(excluded.plan_steps_json, threads.plan_steps_json)" },
     ),
     turns: buildSchema(
@@ -297,6 +298,7 @@ function mergeGlobalSettings(
             if (typeof val === "string" && val.trim()) out[key] = val.trim();
         }
     }
+    if (out.idleCompactionMode === "on_return") out.idleCompactionMode = "off";
     const ts = updatedAt ?? raw?.updatedAt;
     if (ts !== undefined) out.updatedAt = ts;
     return out as unknown as C.GlobalSettings;
@@ -443,7 +445,7 @@ export function buildDefaultDriverConfigs(
     ];
 }
 const COLUMN_MIGRATIONS =
-    "projects:is_scratch:INTEGER NOT NULL DEFAULT 0|projects:default_model:TEXT|projects:default_execution_mode:TEXT|projects:default_approval_profile:TEXT|projects:default_reasoning_effort:TEXT|projects:allowed_instances_json:TEXT|projects:attached_environments_json:TEXT|projects:worktree_base_ref:TEXT|projects:worktree_submodules:TEXT|projects:worktree_sparse_patterns_path:TEXT|projects:worktree_retention_limit:INTEGER|projects:text_gen_driver_instance_id:TEXT|projects:text_gen_model:TEXT|projects:approval_rules_json:TEXT|projects:scripts_json:TEXT|threads:pinned:INTEGER NOT NULL DEFAULT 0|threads:unread:INTEGER NOT NULL DEFAULT 0|threads:is_side_chat:INTEGER NOT NULL DEFAULT 0|threads:forked_from_thread_id:TEXT|threads:forked_from_turn_id:TEXT|threads:group_id:TEXT|threads:group_name:TEXT|threads:snoozed_until:TEXT|threads:reasoning_effort:TEXT|threads:approval_profile:TEXT|threads:capability_boundary_json:TEXT|threads:context_window:INTEGER|threads:total_tokens:INTEGER|threads:latest_input_tokens:INTEGER|threads:latest_cached_tokens:INTEGER|threads:latest_output_tokens:INTEGER|threads:prompt_cache_expires_at:TEXT|threads:usage_limit_reset_at:TEXT|threads:usage_limit_auto_resume:INTEGER|threads:restart_note:TEXT|threads:linked_pr_url:TEXT|threads:suggested_prompt:TEXT|threads:available_commands_json:TEXT|threads:compaction_summary:TEXT|threads:compacted_up_to_seq:INTEGER|threads:is_bot:INTEGER NOT NULL DEFAULT 0|threads:bot_persona_json:TEXT|threads:plan_steps_json:TEXT|turns:reasoning_effort:TEXT|turns:approval_profile:TEXT|turns:is_compaction:INTEGER NOT NULL DEFAULT 0|approvals:suggested_rule_json:TEXT|questions:answer_attachments_json:TEXT"
+    "projects:is_scratch:INTEGER NOT NULL DEFAULT 0|projects:default_model:TEXT|projects:default_execution_mode:TEXT|projects:default_approval_profile:TEXT|projects:default_reasoning_effort:TEXT|projects:allowed_instances_json:TEXT|projects:attached_environments_json:TEXT|projects:worktree_base_ref:TEXT|projects:worktree_submodules:TEXT|projects:worktree_sparse_patterns_path:TEXT|projects:worktree_retention_limit:INTEGER|projects:text_gen_driver_instance_id:TEXT|projects:text_gen_model:TEXT|projects:approval_rules_json:TEXT|projects:scripts_json:TEXT|threads:pinned:INTEGER NOT NULL DEFAULT 0|threads:unread:INTEGER NOT NULL DEFAULT 0|threads:is_side_chat:INTEGER NOT NULL DEFAULT 0|threads:forked_from_thread_id:TEXT|threads:forked_from_turn_id:TEXT|threads:group_id:TEXT|threads:group_name:TEXT|threads:snoozed_until:TEXT|threads:reasoning_effort:TEXT|threads:approval_profile:TEXT|threads:capability_boundary_json:TEXT|threads:context_window:INTEGER|threads:total_tokens:INTEGER|threads:latest_input_tokens:INTEGER|threads:latest_cached_tokens:INTEGER|threads:latest_output_tokens:INTEGER|threads:prompt_cache_expires_at:TEXT|threads:usage_limit_reset_at:TEXT|threads:usage_limit_auto_resume:INTEGER|threads:restart_note:TEXT|threads:linked_pr_url:TEXT|threads:suggested_prompt:TEXT|threads:available_commands_json:TEXT|threads:compaction_summary:TEXT|threads:compacted_up_to_seq:INTEGER|threads:pending_handoff_json:TEXT|threads:is_bot:INTEGER NOT NULL DEFAULT 0|threads:bot_persona_json:TEXT|threads:plan_steps_json:TEXT|turns:reasoning_effort:TEXT|turns:approval_profile:TEXT|turns:is_compaction:INTEGER NOT NULL DEFAULT 0|approvals:suggested_rule_json:TEXT|questions:answer_attachments_json:TEXT"
         .split("|")
         .map((s) => s.split(":") as [string, string, string]);
 const SCHEMA_DDL = `
@@ -692,10 +694,13 @@ export class EventStore {
         const page = this.listItemsPage(threadId, {
             limit: extras.itemLimit ?? DEFAULT_THREAD_DETAIL_ITEM_LIMIT,
         });
+        const pendingHandoff = extras.pendingHandoff ?? thread.pendingHandoff;
+        const effectiveThread =
+            pendingHandoff && !thread.pendingHandoff ? { ...thread, pendingHandoff } : thread;
         return {
             eventLogId: this.#eventLogId,
             seq: this.#seq,
-            thread,
+            thread: effectiveThread,
             turns: this.listTurns(threadId),
             queuedTurns: this.listQueuedTurns(threadId),
             items: page.items,
@@ -714,6 +719,7 @@ export class EventStore {
                 hasMoreItems: page.hasMore ? true : undefined,
                 oldestItemSeq: page.hasMore ? page.oldestSeq : undefined,
                 preparedCompactionReady: extras.preparedCompactionReady ? true : undefined,
+                pendingHandoff,
             }),
         };
     }

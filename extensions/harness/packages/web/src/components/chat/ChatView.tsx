@@ -169,7 +169,12 @@ function filterByVisibility(items: readonly C.StepItem[], vis: C.ToolCallVisibil
               : item.kind !== "tool_call" &&
                 item.kind !== "thinking" &&
                 item.kind !== "agent_event" &&
-                !(item.kind === "system_notice" && item.level === "info"),
+                !(
+                    item.kind === "system_notice" &&
+                    item.level === "info" &&
+                    !item.handoff &&
+                    !item.id.startsWith("notice:handoff:")
+                ),
     );
 }
 
@@ -1173,6 +1178,18 @@ export function ChatView(p: ChatViewProps) {
         activeTurnKey && turnSections.some((sec) => sec.key === activeTurnKey)
             ? activeTurnKey
             : turnSections[turnSections.length - 1]?.key;
+    const pendingHandoff =
+        activeThread.pendingHandoff ??
+        (threadDetail as { pendingHandoff?: C.ThreadPendingHandoff } | undefined)?.pendingHandoff;
+    const pendingFromDriver = pendingHandoff
+        ? drivers.find((d) => d.config.id === pendingHandoff.fromDriverInstanceId)
+        : undefined;
+    const pendingFromHint = pendingFromDriver
+        ? `${pendingFromDriver.config.name} ${pendingFromDriver.config.command ?? ""}`
+        : pendingHandoff?.fromDriverInstanceId;
+    const pendingToHint = activeDriver
+        ? `${activeDriver.config.name} ${activeDriver.config.command ?? ""}`
+        : activeThread.driverInstanceId;
 
     return (
         <main className="chat-workspace">
@@ -1619,6 +1636,7 @@ export function ChatView(p: ChatViewProps) {
                                                     key={b.item.id}
                                                     item={b.item}
                                                     turn={b.turn}
+                                                    drivers={drivers}
                                                     showTurnFooter={b.showTurnFooter}
                                                     isLatestAssistant={
                                                         b.item.id === lastAssistantItemId
@@ -1674,6 +1692,58 @@ export function ChatView(p: ChatViewProps) {
                                 </span>
                             </div>
                         ))}
+                        {pendingHandoff && !isRunning && (
+                            <div
+                                className="handoff-inline-wrap"
+                                data-testid="handoff-pending-row"
+                                role="status"
+                            >
+                                <div className="handoff-inline-row">
+                                    <Ic.ArrowLeftRightIcon
+                                        size={14}
+                                        className="handoff-inline-icon"
+                                    />
+                                    <span className="handoff-inline-label">
+                                        {t("Context handoff pending")}
+                                    </span>
+                                    <span className="handoff-inline-route">
+                                        <span className="handoff-inline-endpoint">
+                                            <Ic.ProviderGlyph
+                                                driver={pendingHandoff.fromDriverKind}
+                                                hint={pendingFromHint}
+                                                accountTag={pendingFromDriver?.config.accountTag}
+                                                size={14}
+                                            />
+                                            <span>
+                                                {Fmt.formatShortModelLabel(
+                                                    pendingFromDriver,
+                                                    pendingHandoff.fromModel,
+                                                    pendingHandoff.fromDriverKind,
+                                                )}
+                                            </span>
+                                        </span>
+                                        <span className="handoff-inline-arrow" aria-hidden="true">
+                                            →
+                                        </span>
+                                        <span className="handoff-inline-endpoint">
+                                            <Ic.ProviderGlyph
+                                                driver={activeThread.driverKind}
+                                                hint={pendingToHint}
+                                                accountTag={activeDriver?.config.accountTag}
+                                                size={14}
+                                            />
+                                            <span>
+                                                {Fmt.formatShortModelLabel(
+                                                    activeDriver,
+                                                    activeThread.model,
+                                                    activeThread.driverKind,
+                                                )}
+                                            </span>
+                                        </span>
+                                    </span>
+                                </div>
+                            </div>
+                        )}
                     </div>
                 </section>
 

@@ -3,6 +3,7 @@ import {
     extractToolFilePath,
     formatApprovalProfileLabel as rawFormatApprovalProfileLabel,
     formatExecutionModeLabel as rawFormatExecutionModeLabel,
+    resolveFriendlyModelLabel,
     type SemanticToolKind,
 } from "@portable-devshell/harness-client-runtime";
 import { extractUiPlainText } from "@portable-devshell/harness-contracts";
@@ -13,6 +14,7 @@ import type {
     AssistantMessageStepItem,
     DiffFileRecord,
     DiffSummaryStepItem,
+    DriverKind,
     DriverStatusEntry,
     ExecutionMode,
     JsonValue,
@@ -57,6 +59,21 @@ export const formatExecutionModeLabel = (
     mode: ExecutionMode,
     style: "compact" | "long" = "compact",
 ): string => t(rawFormatExecutionModeLabel(mode, style));
+
+export function formatShortModelLabel(
+    driver: DriverStatusEntry | undefined,
+    modelId?: string,
+    fallbackDriverKind?: DriverKind,
+): string {
+    const full = resolveFriendlyModelLabel(driver, modelId, fallbackDriverKind)
+        .replace(/\s*\((?:none|low|medium|high|xhigh|max)\)\s*$/iu, "")
+        .trim();
+    const stripped = full.replace(/^(?:gemini(?:\s+\d+(?:\.\d+)?)?|claude|openai)\s+/iu, "").trim();
+    if (stripped && stripped !== full) return stripped;
+    const kebab = /^gemini-(?:\d+(?:\.\d+)?-)?([a-z][a-z0-9.-]*)$/iu.exec(full)?.[1];
+    if (kebab) return `${kebab[0]!.toUpperCase()}${kebab.slice(1)}`;
+    return full;
+}
 
 export type DiffLineKind = "hunk" | "add" | "del" | "context" | "meta";
 export interface ParsedDiffLine {

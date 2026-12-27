@@ -468,9 +468,12 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
             title: "Forked",
         });
         const fRec = h2.th(forked.threadId);
-        match(fRec?.compactionSummary ?? "", /Investigate auth bug/);
-        match(fRec?.compactionSummary ?? "", /Identified auth bug in src\/auth\.ts/);
-        ok((fRec?.compactedUpToSeq ?? 0) > 0 && store.listItems(forked.threadId).length >= 2);
+        eq(fRec?.compactionSummary, undefined);
+        eq(fRec?.pendingHandoff?.reason, "fork");
+        ok(
+            (fRec?.pendingHandoff?.sourceSeq ?? 0) > 0 &&
+                store.listItems(forked.threadId).length >= 2,
+        );
         let forkIn = "";
         claude.onRunTurn = async (_i, ctx) => ({
             status: "completed",
@@ -478,9 +481,22 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
         });
         await h2.sendWait(forked.threadId, "Now write the fix");
         ok(
-            /\[Prior Conversation Context\]/.test(forkIn) &&
+            /\[Context Handoff\]/.test(forkIn) &&
                 /Investigate auth bug/.test(forkIn) &&
+                /Identified auth bug in src\/auth\.ts/.test(forkIn) &&
                 /Now write the fix/.test(forkIn),
+        );
+        eq(h2.th(forked.threadId)?.pendingHandoff, undefined);
+        eq(h2.th(forked.threadId)?.compactionSummary, undefined);
+        ok(
+            store
+                .listItems(forked.threadId)
+                .some(
+                    (i) =>
+                        i.kind === "system_notice" &&
+                        i.id.startsWith("notice:handoff:") &&
+                        i.handoff?.reason === "fork",
+                ),
         );
         await h2.run({
             type: "thread.move_project",

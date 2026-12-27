@@ -1486,6 +1486,7 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
                 type: "thread.updated",
                 thread: {
                     ...expBefore,
+                    latestInputTokens: 120_000,
                     promptCacheExpiresAt: pastIso,
                     updatedAt: now,
                 },
@@ -1589,18 +1590,21 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
         deq([expRes.threadId, expRes.handoffApplied], [tExpired.threadId, true]);
         await h.drain(tExpired.threadId);
         const expAfter = store.getThread(tExpired.threadId)!;
-        ok(expAfter.compactionSummary?.includes("expired original goal"));
+        eq(expAfter.compactionSummary, undefined);
         ok(
             store
                 .listItems(tExpired.threadId)
                 .some(
-                    (i) => i.kind === "system_notice" && i.id.startsWith("notice:compact:handoff:"),
+                    (i) =>
+                        i.kind === "system_notice" &&
+                        i.id.startsWith("notice:handoff:") &&
+                        i.handoff?.reason === "cache_expired",
                 ),
         );
-        // Fresh Claude turn received [Prior Conversation Context] handoff because externalSessionId was reset
+        // Fresh Claude turn received one-shot [Context Handoff] because externalSessionId was reset
         const expLastPrompt = receivedByThread.get(tExpired.threadId)?.at(-1) ?? "";
         ok(
-            expLastPrompt.includes("[Prior Conversation Context]") &&
+            expLastPrompt.includes("[Context Handoff]") &&
                 expLastPrompt.includes("expired original goal") &&
                 expLastPrompt.includes("ping expired"),
         );
@@ -1743,7 +1747,11 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
         await orch.providerStatus.probeAllEnabled();
         await h.run({
             type: "settings.update",
-            patch: { backgroundCompactionEnabled: true, autoCompactThresholdPct: 80 },
+            patch: {
+                backgroundCompactionEnabled: true,
+                autoCompactThresholdPct: 80,
+                handoffMinTokens: 500,
+            },
         });
 
         const proj = await h.mkProj("StaleBgProj");
@@ -1822,6 +1830,7 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
                     kind: "user_message",
                     id: `user:post-prep-${newerSeq}`,
                     threadId: tPostPrep.threadId,
+                    turnId: `turn-post-prep-${newerSeq}`,
                     seq: newerSeq,
                     createdAt: new Date().toISOString(),
                     text: "post_prep_newer_history_item",
@@ -1842,8 +1851,9 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
         await h.drain(tPostPrep.threadId);
         const promptB = receivedByThread.get(tPostPrep.threadId)?.at(-1) ?? "";
         const thBAfter = store.getThread(tPostPrep.threadId)!;
+        eq(thBAfter.compactionSummary, undefined);
         ok(
-            thBAfter.compactionSummary?.includes("post_prep_newer_history_item") &&
+            promptB.includes("[Context Handoff]") &&
                 promptB.includes("prep_turn1_goal") &&
                 promptB.includes("post_prep_newer_history_item") &&
                 promptB.includes("deliver_after_post_prep"),

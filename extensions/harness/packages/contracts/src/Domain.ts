@@ -15,7 +15,28 @@ export type ToolDiscoveryMode = "progressive" | "eager";
 export type McpToolExposureMode = "eager" | "deferred" | "deferred-proxy";
 export type SendShortcutMode = "enter" | "mod-enter-multiline" | "mod-enter";
 export type FollowUpBehavior = "steer" | "queue";
-export type IdleCompactionMode = "off" | "before_cache_expiry" | "on_return";
+export type IdleCompactionMode = "off" | "before_cache_expiry";
+export type HandoffReason = "cache_expired" | "driver_switch" | "overflow" | "fork" | "manual";
+
+export interface ThreadPendingHandoff {
+    readonly reason: HandoffReason;
+    readonly fromDriverInstanceId: string;
+    readonly fromDriverKind: DriverKind;
+    readonly fromModel?: string;
+    readonly sourceSeq: number;
+    readonly createdAt: string;
+}
+
+export interface HandoffNoticeMeta {
+    readonly reason: HandoffReason;
+    readonly fromDriverInstanceId: string;
+    readonly fromDriverKind: DriverKind;
+    readonly fromModel?: string;
+    readonly toDriverInstanceId: string;
+    readonly toDriverKind: DriverKind;
+    readonly toModel?: string;
+    readonly sourceSeq: number;
+}
 export type WorktreeSubmodulesMode = "recursive" | "top-level" | "none";
 export type ToolCallVisibility = "showAll" | "hideSuccessful" | "hideAll" | "zen";
 export type NotificationMode = "off" | "notifications" | "sound" | "notifications-and-sound";
@@ -340,6 +361,7 @@ export interface ThreadRecord {
     readonly suggestedPrompt?: string;
     readonly compactionSummary?: string;
     readonly compactedUpToSeq?: number;
+    readonly pendingHandoff?: ThreadPendingHandoff;
     readonly isBot?: boolean;
     readonly botPersona?: BotPersona;
     readonly planSteps?: readonly ThreadPlanStep[];
@@ -447,6 +469,7 @@ export interface SystemNoticeStepItem extends StepItemBase {
     turnId?: string;
     level: SystemNoticeLevel;
     text: string;
+    readonly handoff?: HandoffNoticeMeta;
 }
 
 export type UiTone = "default" | "muted" | "info" | "accent" | "success" | "warn" | "danger";
@@ -727,6 +750,8 @@ export interface GlobalSettings {
     readonly idleCompactionMinTokens: number;
     readonly backgroundCompactionEnabled: boolean;
     readonly promptCacheRefreshOnRead: boolean;
+    readonly autoHandoffOnCacheExpiry: boolean;
+    readonly handoffMinTokens: number;
     readonly handoffTokenCap: number;
     readonly keepAwakeWhileRunning: boolean;
     readonly autoTitleEnabled: boolean;
@@ -764,6 +789,8 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
     idleCompactionMinTokens: 100_000,
     backgroundCompactionEnabled: true,
     promptCacheRefreshOnRead: false,
+    autoHandoffOnCacheExpiry: true,
+    handoffMinTokens: 100_000,
     handoffTokenCap: 16_000,
     keepAwakeWhileRunning: true,
     autoTitleEnabled: true,
