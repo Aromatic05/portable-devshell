@@ -54,12 +54,21 @@ import {
     NativeDriver,
 } from "@portable-devshell/harness-driver-native";
 
+import { resolveAuthorizedChannelSend } from "./bridge/PolicyGuard.js";
+import { ScopedMcpBridge } from "./bridge/ScopedMcpBridge.js";
+import type {
+    BridgeBoundChannelInfo,
+    BridgeMemoryUpsertInput,
+    BridgeScopeGrant,
+    BridgeTriggerUpsertInput,
+    BridgeTriggerUpsertResult,
+} from "./bridge/ToolCatalog.js";
+import { ChannelManager } from "./channels/ChannelManager.js";
 import {
-    ChannelManager,
     WebhookChannelAdapter,
     type InboundChannelMessageInput,
     type InboundChannelMessageRouteResult,
-} from "./ChannelManager.js";
+} from "./channels/WebhookAdapter.js";
 import { normalizeApprovalDecision, validateHarnessCommand } from "./CommandValidation.js";
 import {
     BackgroundCompactionCache,
@@ -68,39 +77,32 @@ import {
     evaluateCacheExpiryHandoff,
 } from "./ContextLifecycle.js";
 import { EffectWorker } from "./EffectWorker.js";
+import { EventKernel } from "./kernel/EventKernel.js";
+import { computeTriggerInitialNextFireAt } from "./kernel/ScheduleMath.js";
 import {
-    EventKernel,
-    computeTriggerInitialNextFireAt,
     parseTaskInspectToolResult,
     type TaskInspectObservation,
     type TaskInspector,
-} from "./EventKernel.js";
-import { EventStore, orderDriverConfigs, type EventScope } from "./EventStore.js";
+} from "./kernel/TaskWatcher.js";
 import {
     KeepAwake,
     generateLightweightText,
     loadRepoConfig,
     type LightweightTextKind,
     type RepoHarnessConfig,
-} from "./HarnessOps.js";
-import { ProviderStatusStore } from "./ProviderStatusStore.js";
+} from "./services/HarnessOps.js";
+import { ProviderStatusStore } from "./services/ProviderStatusStore.js";
+import { SkillScanner } from "./services/SkillScanner.js";
+import { UsageQuotaManager, usageRefreshResultToJson } from "./services/UsageQuotaManager.js";
+import type { EventScope } from "./storage/EventLog.js";
+import { EventStore } from "./storage/EventStore.js";
+import { orderDriverConfigs } from "./storage/Schema.js";
 import {
-    ScopedMcpBridge,
-    resolveAuthorizedChannelSend,
-    type BridgeBoundChannelInfo,
-    type BridgeMemoryUpsertInput,
-    type BridgeScopeGrant,
-    type BridgeTriggerUpsertInput,
-    type BridgeTriggerUpsertResult,
-} from "./ScopedMcpBridge.js";
-import { SkillScanner } from "./SkillScanner.js";
-import { UsageQuotaManager, usageRefreshResultToJson } from "./UsageQuotaManager.js";
-import {
-    VcsService,
     validateGitCloneUrl,
     validateGitRefName,
     validateVcsRelativePaths,
-} from "./VcsService.js";
+} from "./vcs/GitParsers.js";
+import { VcsService } from "./vcs/VcsService.js";
 
 const execFileAsync = promisify(execFile);
 export const DEFAULT_MAX_AGENT_DEPTH = 2;

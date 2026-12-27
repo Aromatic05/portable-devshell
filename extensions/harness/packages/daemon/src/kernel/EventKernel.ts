@@ -5,74 +5,34 @@ import {
     compactObj,
     constantTimeEqual,
     formatErrorMessage,
-    isRecord,
 } from "@portable-devshell/harness-driver-core";
 
-import type { EventStore } from "./EventStore.js";
+import type { EventStore } from "../storage/EventStore.js";
+import {
+    formatWaitLabel,
+    IDLE_STATES,
+    matchesEventMatcher,
+    toKernelMatch,
+    type CallbackPublishResult,
+    type EventWaitRequest,
+    type KernelEvent,
+    type KernelEventInput,
+} from "./Matcher.js";
+import {
+    computeTimerMatcherFireAt,
+    computeTriggerInitialNextFireAt,
+    computeTriggerRecurringNextFireAt,
+} from "./ScheduleMath.js";
+import {
+    DEFAULT_TASK_POLL_INITIAL_MS,
+    DEFAULT_TASK_POLL_MAX_MS,
+    TaskWatcherPool,
+    type TaskInspector,
+} from "./TaskWatcher.js";
 
 export const DEFAULT_EVENT_WAIT_HEARTBEAT_MS = 12_000;
-export const DEFAULT_TASK_POLL_INITIAL_MS = 400;
-export const DEFAULT_TASK_POLL_MAX_MS = 2_000;
 const MAX_TIMER_SLEEP_MS = 30_000;
-const MAX_CRON_SEARCH_MINUTES = 527_040;
-const IDLE_STATES = new Set(["idle", "completed", "failed", "aborted", "interrupted"]);
-const DONE_TASK_STATUSES = new Set(["exited", "completed", "failed", "cancelled"]);
-export interface TaskInspectObservation {
-    readonly status: "running" | "completed" | "failed" | "exited" | "cancelled" | "unknown";
-    readonly exitCode?: number;
-    readonly output?: string;
-    readonly error?: string;
-    readonly raw?: C.JsonValue;
-}
-export type TaskInspector = (params: {
-    readonly threadId: string;
-    readonly taskId: string;
-    readonly instance?: string;
-    readonly signal: AbortSignal;
-}) => Promise<TaskInspectObservation | undefined>;
-export interface KernelEventInput {
-    readonly id?: string;
-    readonly kind: C.EventMatcherKind;
-    readonly timestamp?: string;
-    readonly summary: string;
-    readonly sourceId?: string;
-    readonly threadId?: string;
-    readonly sid?: string;
-    readonly payload?: C.JsonValue;
-    readonly taskId?: string;
-    readonly instance?: string;
-    readonly taskStatus?: "exited" | "completed" | "failed" | "pattern";
-    readonly taskOutput?: string;
-    readonly agentPath?: string;
-    readonly agentThreadId?: string;
-    readonly agentEvent?: "idle" | "completed" | "failed" | "message" | "approval_needed";
-    readonly callbackId?: string;
-    readonly channelId?: string;
-    readonly bindingId?: string;
-    readonly from?: string;
-    readonly boardTopic?: string;
-}
-export interface KernelEvent extends KernelEventInput {
-    readonly id: string;
-    readonly timestamp: string;
-}
-export interface CallbackPublishResult {
-    readonly ok: boolean;
-    readonly unauthorized?: boolean;
-    readonly callbackId: string;
-    readonly matchedTriggers: number;
-    readonly matchedWaiters: number;
-}
-export interface EventWaitRequest {
-    readonly threadId: string;
-    readonly sid: string;
-    readonly selfPath: string;
-    readonly events: readonly C.EventMatcher[];
-    readonly match?: C.EventWaitMatchMode;
-    readonly timeoutMs?: number;
-    readonly signal?: AbortSignal;
-    readonly onProgress?: (chunk: string) => void;
-}
+
 export interface EventKernelOptions {
     readonly store: EventStore;
     readonly onTriggerFire: (
@@ -89,6 +49,7 @@ export interface EventKernelOptions {
     readonly taskPollMaxMs?: number;
     readonly now?: () => number;
 }
+
 interface ActiveWaiter {
     readonly id: string;
     readonly threadId: string;
@@ -96,249 +57,46 @@ interface ActiveWaiter {
     readonly startedAt: string;
     readonly onEvent: (event: KernelEvent) => boolean;
 }
-interface TaskWatchState {
-    readonly key: string;
-    readonly threadId: string;
-    readonly taskId: string;
-    readonly instance?: string;
-    refCount: number;
-    readonly controller: AbortController;
-    timer?: ReturnType<typeof setTimeout>;
-    intervalMs: number;
-    lastOutput: string;
-    finished: boolean;
-    inFlight: boolean;
-}
-const constEq = constantTimeEqual;
-const toMatch = (e: KernelEvent): C.HarnessEventMatch => ({
-    id: e.id,
-    kind: e.kind,
-    timestamp: e.timestamp,
-    summary: e.summary,
-    ...compactObj({ sourceId: e.sourceId, payload: e.payload }),
-});
-function matchCronField(expr: string, value: number, isDow = false): boolean {
-    const t = expr.trim();
-    if (t === "*") return true;
-    const norm = isDow && value === 7 ? 0 : value;
-    for (const raw of t.split(",")) {
-        const piece = raw.trim();
-        if (!piece) continue;
-        const [rangePart, stepPart] = piece.split("/");
-        const step = stepPart !== undefined ? Number.parseInt(stepPart, 10) : 1;
-        if (!Number.isInteger(step) || step <= 0) continue;
-        if (rangePart === "*") {
-            if (norm % step === 0) return true;
-            continue;
-        }
-        const rm = /^(\d+)-(\d+)$/u.exec(rangePart ?? "");
-        if (rm) {
-            const start = Number.parseInt(rm[1]!, 10);
-            const end = Number.parseInt(rm[2]!, 10);
-            const check = isDow && end === 7 && norm === 0 ? 7 : norm;
-            if (check >= start && check <= end && (check - start) % step === 0) return true;
-            continue;
-        }
-        const exact = Number.parseInt(rangePart ?? "", 10);
-        if (Number.isInteger(exact) && (isDow && exact === 7 ? 0 : exact) === norm) return true;
-    }
-    return false;
-}
-export function computeNextCronFireAt(cronExpr: string, afterMs: number): number | undefined {
-    const expr = cronExpr.trim();
-    if (!expr) return undefined;
-    const every = /^@every\s+(\d+)(ms|s|m|h)$/iu.exec(expr);
-    if (every) {
-        const amount = Number.parseInt(every[1]!, 10);
-        return Number.isInteger(amount) && amount > 0
-            ? afterMs +
-                  amount * { ms: 1, s: 1_000, m: 60_000, h: 3_600_000 }[every[2]!.toLowerCase()]!
-            : undefined;
-    }
-    const parts = expr.split(/\s+/u);
-    if (parts.length !== 5) return undefined;
-    const [minE, hourE, domE, monthE, dowE] = parts as [string, string, string, string, string];
-    const c = new Date(afterMs);
-    c.setSeconds(0, 0);
-    c.setMinutes(c.getMinutes() + 1);
-    for (let steps = 0; steps < MAX_CRON_SEARCH_MINUTES;) {
-        if (!matchCronField(monthE, c.getMonth() + 1)) {
-            c.setMonth(c.getMonth() + 1, 1);
-            c.setHours(0, 0, 0, 0);
-            steps += 1440;
-            continue;
-        }
-        if (!matchCronField(domE, c.getDate()) || !matchCronField(dowE, c.getDay(), true)) {
-            c.setDate(c.getDate() + 1);
-            c.setHours(0, 0, 0, 0);
-            steps += 1440;
-            continue;
-        }
-        if (!matchCronField(hourE, c.getHours())) {
-            c.setHours(c.getHours() + 1, 0, 0, 0);
-            steps += 60;
-            continue;
-        }
-        if (matchCronField(minE, c.getMinutes())) return c.getTime();
-        c.setMinutes(c.getMinutes() + 1, 0, 0);
-        steps += 1;
-    }
-    return undefined;
-}
-export function computeTimerMatcherFireAt(
-    m: C.TimerEventMatcher,
-    nowMs = Date.now(),
-): number | undefined {
-    if (typeof m.afterMs === "number" && Number.isFinite(m.afterMs))
-        return nowMs + Math.max(0, m.afterMs);
-    if (typeof m.at === "string" && m.at.trim()) {
-        const ts = Date.parse(m.at);
-        return Number.isNaN(ts) ? undefined : ts;
-    }
-    return typeof m.cron === "string" && m.cron.trim()
-        ? computeNextCronFireAt(m.cron, nowMs)
-        : undefined;
-}
-function earliestTimerIso(
-    matchers: readonly C.EventMatcher[],
-    calc: (m: C.TimerEventMatcher) => number | undefined,
-): string | undefined {
-    let earliest: number | undefined;
-    for (const m of matchers) {
-        if (m.kind !== "timer") continue;
-        const ts = calc(m);
-        if (ts !== undefined && (earliest === undefined || ts < earliest)) earliest = ts;
-    }
-    return earliest !== undefined ? new Date(earliest).toISOString() : undefined;
-}
-export const computeTriggerInitialNextFireAt = (
-    matchers: readonly C.EventMatcher[],
-    nowMs = Date.now(),
-): string | undefined => earliestTimerIso(matchers, (m) => computeTimerMatcherFireAt(m, nowMs));
-export const computeTriggerRecurringNextFireAt = (
-    trigger: C.TriggerRecord,
-    nowMs = Date.now(),
-): string | undefined =>
-    trigger.once
-        ? undefined
-        : earliestTimerIso(trigger.matchers, (m) =>
-              m.cron
-                  ? computeNextCronFireAt(m.cron, nowMs)
-                  : typeof m.afterMs === "number" && Number.isFinite(m.afterMs) && m.afterMs > 0
-                    ? nowMs + m.afterMs
-                    : undefined,
-          );
-const STATUS_MAP: Readonly<Record<string, TaskInspectObservation["status"]>> = {
-    running: "running",
-    alive: "running",
-    active: "running",
-    completed: "completed",
-    done: "completed",
-    succeeded: "completed",
-    failed: "failed",
-    error: "failed",
-    cancelled: "cancelled",
-    canceled: "cancelled",
-    killed: "cancelled",
-};
-export function parseTaskInspectToolResult(result: {
-    readonly text: string;
-    readonly structured?: C.JsonValue;
-    readonly isError?: boolean;
-}): TaskInspectObservation {
-    let obj: Record<string, unknown> | undefined = isRecord(result.structured)
-        ? result.structured
-        : undefined;
-    if (!obj && result.text.trim().startsWith("{")) {
-        try {
-            const parsed = JSON.parse(result.text) as unknown;
-            if (isRecord(parsed)) obj = parsed;
-        } catch {
-            /* plain text */
-        }
-    }
-    const output =
-        (obj
-            ? (["stdout", "stderr", "screen", "output", "text"] as const)
-                  .map((k) => obj[k])
-                  .filter((v): v is string => typeof v === "string" && v.length > 0)
-                  .join("\n")
-            : "") || result.text;
-    const rawCode = obj?.exitCode ?? obj?.exit_code;
-    let exitCode = typeof rawCode === "number" && Number.isFinite(rawCode) ? rawCode : undefined;
-    if (exitCode === undefined) {
-        const n = Number.parseInt(
-            /\bexit(?:_?code)?\s*[:=]\s*(-?\d+)\b/iu.exec(result.text)?.[1] ?? "",
-            10,
-        );
-        if (Number.isFinite(n)) exitCode = n;
-    }
-    const cand = obj?.status ?? obj?.state;
-    const rawStatus =
-        typeof cand === "string"
-            ? cand.trim().toLowerCase()
-            : obj?.running === false || obj?.exited === true || obj?.done === true
-              ? exitCode !== undefined && exitCode !== 0
-                  ? "failed"
-                  : "exited"
-              : obj?.running === true
-                ? "running"
-                : (/\b(?:status|state)\s*[:=]\s*(running|completed|exited|done|failed|error|cancelled|canceled|killed)\b/iu
-                      .exec(result.text)?.[1]
-                      ?.toLowerCase() ??
-                  (exitCode !== undefined ? (exitCode === 0 ? "exited" : "failed") : undefined));
-    const status: TaskInspectObservation["status"] =
-        rawStatus === "exited"
-            ? exitCode !== undefined && exitCode !== 0
-                ? "failed"
-                : "exited"
-            : (STATUS_MAP[rawStatus ?? ""] ?? "unknown");
-    return {
-        status,
-        ...compactObj({
-            exitCode,
-            output: output || undefined,
-            error: result.isError ? result.text : undefined,
-            raw: result.structured,
-        }),
-    };
-}
 
 export class EventKernel {
     readonly #store: EventStore;
     readonly #onTriggerFire: EventKernelOptions["onTriggerFire"];
-    readonly #inspectTask?: TaskInspector;
     readonly #resolveAgentThread?: EventKernelOptions["resolveAgentThread"];
     readonly #heartbeatIntervalMs: number;
-    readonly #taskPollInitialMs: number;
-    readonly #taskPollMaxMs: number;
     readonly #now: () => number;
     readonly #waiters = new Map<string, ActiveWaiter>();
-    readonly #taskWatchers = new Map<string, TaskWatchState>();
+    readonly #taskPool: TaskWatcherPool;
     readonly #triggerWatchKeys = new Map<string, string[]>();
     readonly #triggerPartialMatches = new Map<string, Map<number, C.HarnessEventMatch>>();
     #unsubscribeStore?: () => void;
     #timerHandle?: ReturnType<typeof setTimeout>;
     #running = false;
     #closed = false;
+
     constructor(options: EventKernelOptions) {
         this.#store = options.store;
         this.#onTriggerFire = options.onTriggerFire;
-        this.#inspectTask = options.inspectTask;
         this.#resolveAgentThread = options.resolveAgentThread;
         this.#heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_EVENT_WAIT_HEARTBEAT_MS;
-        this.#taskPollInitialMs = options.taskPollInitialMs ?? DEFAULT_TASK_POLL_INITIAL_MS;
-        this.#taskPollMaxMs = options.taskPollMaxMs ?? DEFAULT_TASK_POLL_MAX_MS;
         this.#now = options.now ?? (() => Date.now());
+        this.#taskPool = new TaskWatcherPool({
+            inspectTask: options.inspectTask,
+            initialMs: options.taskPollInitialMs ?? DEFAULT_TASK_POLL_INITIAL_MS,
+            maxMs: options.taskPollMaxMs ?? DEFAULT_TASK_POLL_MAX_MS,
+            onTaskEvent: (params) => void this.publishTaskEvent(params),
+        });
     }
+
     start(): void {
         if (this.#running) return;
         this.#closed = false;
         this.#running = true;
+        this.#taskPool.reopen();
         this.#unsubscribeStore?.();
         this.#unsubscribeStore = this.#store.subscribe((env) => this.#onStoreEvent(env));
         this.syncTriggers();
     }
+
     close(): void {
         this.#closed = true;
         this.#running = false;
@@ -348,23 +106,19 @@ export class EventKernel {
             clearTimeout(this.#timerHandle);
             this.#timerHandle = undefined;
         }
-        for (const w of this.#taskWatchers.values()) {
-            w.finished = true;
-            if (w.timer) clearTimeout(w.timer);
-            w.controller.abort();
-        }
-        this.#taskWatchers.clear();
+        this.#taskPool.close();
         this.#triggerWatchKeys.clear();
         this.#triggerPartialMatches.clear();
         this.#waiters.clear();
     }
+
     syncTriggers(): void {
         if (this.#closed) return;
         const enabled = this.#store.listTriggers({ enabled: true });
         const activeIds = new Set(enabled.map((t) => t.id));
         for (const [id, keys] of [...this.#triggerWatchKeys.entries()]) {
             if (!activeIds.has(id)) {
-                for (const k of keys) this.#releaseTaskWatch(k);
+                for (const k of keys) this.#taskPool.release(k);
                 this.#triggerWatchKeys.delete(id);
                 this.#triggerPartialMatches.delete(id);
             }
@@ -378,13 +132,14 @@ export class EventKernel {
             const prevKeys = this.#triggerWatchKeys.get(trigger.id) ?? [];
             const nextKeys = trigger.matchers
                 .filter((m): m is Extract<C.EventMatcher, { kind: "task" }> => m.kind === "task")
-                .map((m) => this.#acquireTaskWatch(trigger.threadId, m.taskId, m.instance));
-            for (const oldKey of prevKeys) this.#releaseTaskWatch(oldKey);
+                .map((m) => this.#taskPool.acquire(trigger.threadId, m.taskId, m.instance));
+            for (const oldKey of prevKeys) this.#taskPool.release(oldKey);
             if (nextKeys.length) this.#triggerWatchKeys.set(trigger.id, nextKeys);
             else this.#triggerWatchKeys.delete(trigger.id);
         }
         this.#rescheduleTimerLoop();
     }
+
     listThreadWaits(threadId: string): C.ThreadBackgroundItem[] {
         const out: C.ThreadBackgroundItem[] = [];
         for (const w of this.#waiters.values()) {
@@ -400,11 +155,12 @@ export class EventKernel {
         }
         return out;
     }
+
     async waitForEvents(req: EventWaitRequest): Promise<C.EventWaitResult> {
         const startedAt = this.#now();
         const matchMode: C.EventWaitMatchMode = req.match ?? "any";
         const matchers = req.events;
-        if (matchers.length === 0 || req.signal?.aborted) {
+        if (matchers.length === 0 || req.signal?.aborted)
             return {
                 self: req.selfPath,
                 matched: matchers.length === 0,
@@ -414,10 +170,9 @@ export class EventKernel {
                 events: [],
                 pendingCount: matchers.length,
             };
-        }
         const waiterId = `waiter:${randomUUID()}`;
         const matched = new Map<number, C.HarnessEventMatch>();
-        const satisfied = (): boolean =>
+        const satisfied = () =>
             matchMode === "all" ? matched.size >= matchers.length : matched.size > 0;
         const makeRes = (timedOut: boolean, aborted: boolean): C.EventWaitResult => {
             const ok = satisfied();
@@ -435,7 +190,7 @@ export class EventKernel {
             const m = matchers[i]!;
             if (m.kind === "agent" && m.on === "idle") {
                 const target = this.#resolveMatcherAgent(req.threadId, m);
-                if (target && IDLE_STATES.has(target.runState)) {
+                if (target && IDLE_STATES.has(target.runState))
                     matched.set(i, {
                         id: randomUUID(),
                         kind: "agent",
@@ -448,10 +203,9 @@ export class EventKernel {
                             runState: target.runState,
                         },
                     });
-                }
             } else if (m.kind === "timer") {
                 const fireAt = computeTimerMatcherFireAt(m, startedAt);
-                if (fireAt !== undefined && fireAt <= startedAt) {
+                if (fireAt !== undefined && fireAt <= startedAt)
                     matched.set(i, {
                         id: randomUUID(),
                         kind: "timer",
@@ -459,7 +213,6 @@ export class EventKernel {
                         summary: "Timer elapsed",
                         sourceId: waiterId,
                     });
-                }
             }
         }
         if (satisfied()) return makeRes(false, false);
@@ -468,38 +221,21 @@ export class EventKernel {
             const timers: ReturnType<typeof setTimeout>[] = [];
             let hb: ReturnType<typeof setInterval> | undefined;
             const taskKeys: string[] = [];
-            const finish = (timedOut: boolean, aborted: boolean): void => {
+            const finish = (timedOut: boolean, aborted: boolean) => {
                 if (settled) return;
                 settled = true;
                 this.#waiters.delete(waiterId);
                 for (const t of timers) clearTimeout(t);
                 if (hb) clearInterval(hb);
-                for (const k of taskKeys) this.#releaseTaskWatch(k);
+                for (const k of taskKeys) this.#taskPool.release(k);
                 req.signal?.removeEventListener("abort", onAbort);
                 resolveWait(makeRes(timedOut, aborted));
             };
-            const onAbort = (): void => finish(false, true);
-            const waitLabel =
-                matchers
-                    .slice(0, 2)
-                    .map((m) =>
-                        m.kind === "task"
-                            ? `task ${m.taskId}`
-                            : m.kind === "agent"
-                              ? `agent ${m.agent ?? m.threadId ?? ""}`.trim()
-                              : m.kind === "timer"
-                                ? m.cron
-                                    ? `cron ${m.cron}`
-                                    : m.afterMs !== undefined
-                                      ? `timer ${Math.round(m.afterMs / 1000)}s`
-                                      : "timer"
-                                : m.kind,
-                    )
-                    .join(", ") + (matchers.length > 2 ? ` +${matchers.length - 2}` : "");
+            const onAbort = () => finish(false, true);
             const waiter: ActiveWaiter = {
                 id: waiterId,
                 threadId: req.threadId,
-                label: waitLabel || "event_wait",
+                label: formatWaitLabel(matchers),
                 startedAt: new Date(startedAt).toISOString(),
                 onEvent: (event): boolean => {
                     if (settled) return false;
@@ -507,14 +243,15 @@ export class EventKernel {
                     for (let i = 0; i < matchers.length; i += 1) {
                         if (matched.has(i)) continue;
                         if (
-                            this.#matches(matchers[i]!, event, {
+                            matchesEventMatcher(matchers[i]!, event, {
                                 ownerId: waiterId,
                                 threadId: req.threadId,
                                 sid: req.sid,
                                 matcherIndex: i,
+                                resolveAgent: (tid, m) => this.#resolveMatcherAgent(tid, m),
                             })
                         ) {
-                            matched.set(i, toMatch(event));
+                            matched.set(i, toKernelMatch(event));
                             hit = true;
                         }
                     }
@@ -559,9 +296,8 @@ export class EventKernel {
                         t.unref?.();
                         timers.push(t);
                     }
-                } else if (m.kind === "task") {
-                    taskKeys.push(this.#acquireTaskWatch(req.threadId, m.taskId, m.instance));
-                }
+                } else if (m.kind === "task")
+                    taskKeys.push(this.#taskPool.acquire(req.threadId, m.taskId, m.instance));
             }
             if (typeof req.timeoutMs === "number" && Number.isFinite(req.timeoutMs)) {
                 const t = setTimeout(
@@ -587,6 +323,7 @@ export class EventKernel {
             }
         });
     }
+
     publish(input: KernelEventInput): { matchedWaiters: number; matchedTriggers: number } {
         const event: KernelEvent = {
             ...input,
@@ -597,6 +334,7 @@ export class EventKernel {
         for (const w of [...this.#waiters.values()]) if (w.onEvent(event)) matchedWaiters += 1;
         return { matchedWaiters, matchedTriggers: this.#evaluateTriggers(event) };
     }
+
     publishTaskEvent(params: {
         readonly taskId: string;
         readonly instance?: string;
@@ -606,7 +344,7 @@ export class EventKernel {
         readonly output?: string;
         readonly summary?: string;
         readonly payload?: C.JsonValue;
-    }): { matchedWaiters: number; matchedTriggers: number } {
+    }) {
         return this.publish({
             kind: "task",
             summary:
@@ -633,6 +371,7 @@ export class EventKernel {
             },
         });
     }
+
     publishChannelEvent(params: {
         readonly channelId: string;
         readonly bindingId?: string;
@@ -641,7 +380,7 @@ export class EventKernel {
         readonly from?: string;
         readonly text: string;
         readonly payload?: C.JsonValue;
-    }): { matchedWaiters: number; matchedTriggers: number } {
+    }) {
         const excerpt = params.text.length > 240 ? `${params.text.slice(0, 240)}...` : params.text;
         return this.publish({
             kind: "channel",
@@ -664,6 +403,7 @@ export class EventKernel {
             },
         });
     }
+
     publishCallback(
         callbackId: string,
         payload: C.JsonValue,
@@ -676,11 +416,12 @@ export class EventKernel {
                 .filter(
                     (t) =>
                         !t.callbackSecret ||
-                        (providedSecret !== undefined && constEq(t.callbackSecret, providedSecret)),
+                        (providedSecret !== undefined &&
+                            constantTimeEqual(t.callbackSecret, providedSecret)),
                 )
                 .map((t) => t.id),
         );
-        if (secretProtected.length > 0 && authorized.size === 0) {
+        if (secretProtected.length > 0 && authorized.size === 0)
             return {
                 ok: false,
                 unauthorized: true,
@@ -688,7 +429,6 @@ export class EventKernel {
                 matchedTriggers: 0,
                 matchedWaiters: 0,
             };
-        }
         const event: KernelEvent = {
             id: randomUUID(),
             kind: "callback",
@@ -707,6 +447,7 @@ export class EventKernel {
             matchedWaiters,
         };
     }
+
     async fireTriggerNow(
         triggerId: string,
         payload?: C.JsonValue,
@@ -735,6 +476,7 @@ export class EventKernel {
         ]);
         return { trigger: updated, fired: true };
     }
+
     #onStoreEvent(env: C.StoredEventEnvelope): void {
         const ev = env.event;
         if (ev.type === "turn.completed") {
@@ -821,6 +563,7 @@ export class EventKernel {
             this.syncTriggers();
         }
     }
+
     #evaluateTriggers(event: KernelEvent, allowedCallbackIds?: ReadonlySet<string>): number {
         let fired = 0;
         for (const trigger of this.#store.listTriggers({ enabled: true })) {
@@ -837,16 +580,17 @@ export class EventKernel {
             for (let i = 0; i < trigger.matchers.length; i += 1) {
                 if (partial?.has(i)) continue;
                 if (
-                    this.#matches(trigger.matchers[i]!, event, {
+                    matchesEventMatcher(trigger.matchers[i]!, event, {
                         ownerId: trigger.id,
                         threadId: trigger.threadId,
                         sid: thread.sid,
                         matcherIndex: i,
+                        resolveAgent: (tid, m) => this.#resolveMatcherAgent(tid, m),
                     })
                 ) {
                     if (!partial)
                         this.#triggerPartialMatches.set(trigger.id, (partial = new Map()));
-                    partial.set(i, toMatch(event));
+                    partial.set(i, toKernelMatch(event));
                     hit = true;
                 }
             }
@@ -872,6 +616,7 @@ export class EventKernel {
         if (fired > 0) this.syncTriggers();
         return fired;
     }
+
     async #dispatchTrigger(
         trigger: C.TriggerRecord,
         matches: readonly C.HarnessEventMatch[],
@@ -883,6 +628,7 @@ export class EventKernel {
             this.#emitTriggersUpdated(trigger.threadId);
         }
     }
+
     #emitTriggersUpdated(threadId: string): void {
         const thread = this.#store.getThread(threadId);
         this.#store.appendEvent(
@@ -894,6 +640,7 @@ export class EventKernel {
             { threadId, ...compactObj({ projectId: thread?.projectId, sid: thread?.sid }) },
         );
     }
+
     #rescheduleTimerLoop(): void {
         if (this.#timerHandle) {
             clearTimeout(this.#timerHandle);
@@ -916,6 +663,7 @@ export class EventKernel {
         );
         this.#timerHandle.unref?.();
     }
+
     #fireDueTimers(): void {
         if (this.#closed || !this.#running) return;
         const nowMs = this.#now();
@@ -942,107 +690,7 @@ export class EventKernel {
         }
         this.#rescheduleTimerLoop();
     }
-    #acquireTaskWatch(threadId: string, taskId: string, instance?: string): string {
-        const key = `${threadId}::${instance ?? ""}::${taskId}`;
-        const existing = this.#taskWatchers.get(key);
-        if (existing && !existing.finished) {
-            existing.refCount += 1;
-            return key;
-        }
-        const state: TaskWatchState = {
-            key,
-            threadId,
-            taskId,
-            refCount: 1,
-            controller: new AbortController(),
-            intervalMs: this.#taskPollInitialMs,
-            lastOutput: "",
-            finished: false,
-            inFlight: false,
-            ...compactObj({ instance }),
-        };
-        this.#taskWatchers.set(key, state);
-        if (this.#inspectTask) this.#scheduleTaskPoll(state, 0);
-        return key;
-    }
-    #releaseTaskWatch(key: string): void {
-        const state = this.#taskWatchers.get(key);
-        if (!state) return;
-        if ((state.refCount -= 1) <= 0) {
-            state.finished = true;
-            if (state.timer) clearTimeout(state.timer);
-            state.controller.abort();
-            this.#taskWatchers.delete(key);
-        }
-    }
-    #scheduleTaskPoll(state: TaskWatchState, delayMs: number): void {
-        if (state.finished || this.#closed) return;
-        state.timer = setTimeout(() => {
-            state.timer = undefined;
-            void this.#pollTaskOnce(state);
-        }, delayMs);
-        state.timer.unref?.();
-    }
-    async #pollTaskOnce(state: TaskWatchState): Promise<void> {
-        if (state.finished || state.inFlight || this.#closed || !this.#inspectTask) return;
-        state.inFlight = true;
-        try {
-            const obs = await this.#inspectTask({
-                threadId: state.threadId,
-                taskId: state.taskId,
-                signal: state.controller.signal,
-                ...compactObj({ instance: state.instance }),
-            });
-            if (state.finished || state.controller.signal.aborted) return;
-            if (!obs) {
-                state.intervalMs = Math.min(state.intervalMs * 2, this.#taskPollMaxMs);
-                return;
-            }
-            const nextOut = obs.output ?? "";
-            const changed = nextOut.length > 0 && nextOut !== state.lastOutput;
-            if (changed) {
-                state.lastOutput = nextOut;
-                state.intervalMs = this.#taskPollInitialMs;
-            } else {
-                state.intervalMs = Math.min(state.intervalMs * 2, this.#taskPollMaxMs);
-            }
-            if (DONE_TASK_STATUSES.has(obs.status)) {
-                state.finished = true;
-                this.publishTaskEvent({
-                    taskId: state.taskId,
-                    threadId: state.threadId,
-                    status:
-                        obs.status === "failed"
-                            ? "failed"
-                            : obs.status === "completed"
-                              ? "completed"
-                              : "exited",
-                    ...compactObj({
-                        instance: state.instance,
-                        exitCode: obs.exitCode,
-                        output: nextOut || undefined,
-                        payload: obs.raw,
-                    }),
-                });
-                return;
-            }
-            if (changed) {
-                this.publishTaskEvent({
-                    taskId: state.taskId,
-                    threadId: state.threadId,
-                    status: "pattern",
-                    output: nextOut,
-                    ...compactObj({ instance: state.instance, payload: obs.raw }),
-                });
-            }
-        } catch {
-            state.intervalMs = Math.min(state.intervalMs * 2, this.#taskPollMaxMs);
-        } finally {
-            state.inFlight = false;
-            if (!state.finished && !state.controller.signal.aborted && !this.#closed)
-                this.#scheduleTaskPoll(state, state.intervalMs);
-        }
-    }
+
     #resolveMatcherAgent(
         callerThreadId: string,
         m: C.AgentEventMatcher,
@@ -1060,90 +708,5 @@ export class EventKernel {
                           t.path === m.agent || t.path.endsWith(`/${m.agent}`) || t.id === m.agent,
                   )
             : undefined;
-    }
-    #matches(
-        m: C.EventMatcher,
-        e: KernelEvent,
-        ctx: {
-            readonly ownerId: string;
-            readonly threadId: string;
-            readonly sid: string;
-            readonly matcherIndex: number;
-        },
-    ): boolean {
-        if (m.kind !== e.kind) return false;
-        switch (m.kind) {
-            case "task": {
-                if (
-                    e.taskId !== m.taskId ||
-                    (m.instance?.trim() && e.instance && e.instance !== m.instance)
-                )
-                    return false;
-                if ((m.on ?? "exit") === "exit")
-                    return (
-                        e.taskStatus === "exited" ||
-                        e.taskStatus === "completed" ||
-                        e.taskStatus === "failed"
-                    );
-                if (!m.pattern || !e.taskOutput) return false;
-                try {
-                    return new RegExp(m.pattern, "u").test(e.taskOutput);
-                } catch {
-                    return e.taskOutput.includes(m.pattern);
-                }
-            }
-            case "agent": {
-                if (m.threadId) {
-                    if (e.agentThreadId !== m.threadId) return false;
-                } else if (m.agent) {
-                    const target = this.#resolveMatcherAgent(ctx.threadId, m);
-                    const pathHit = Boolean(
-                        e.agentPath &&
-                        (e.agentPath === m.agent || e.agentPath.endsWith(`/${m.agent}`)),
-                    );
-                    if (!(target && e.agentThreadId === target.id) && !pathHit) return false;
-                } else if (
-                    (e.sid && e.sid !== ctx.sid) ||
-                    (e.agentThreadId === ctx.threadId && e.agentEvent !== "message")
-                )
-                    return false;
-                if (!m.on)
-                    return (
-                        e.agentEvent === "completed" ||
-                        e.agentEvent === "failed" ||
-                        e.agentEvent === "message" ||
-                        e.agentEvent === "approval_needed"
-                    );
-                return m.on === "idle"
-                    ? e.agentEvent === "idle" ||
-                          e.agentEvent === "completed" ||
-                          e.agentEvent === "failed"
-                    : e.agentEvent === m.on;
-            }
-            case "timer":
-                return (
-                    e.sourceId === ctx.ownerId &&
-                    (!isRecord(e.payload) ||
-                        typeof e.payload.matcherIndex !== "number" ||
-                        e.payload.matcherIndex === ctx.matcherIndex)
-                );
-            case "callback":
-                return e.callbackId === m.callbackId;
-            case "channel":
-                return (
-                    (!m.channelId || e.channelId === m.channelId) &&
-                    (!m.bindingId || e.bindingId === m.bindingId) &&
-                    (!m.from || e.from === m.from) &&
-                    (e.threadId === undefined || e.threadId === ctx.threadId)
-                );
-            case "board":
-                return (
-                    (!e.sid || e.sid === ctx.sid) &&
-                    (!m.topic?.trim() ||
-                        `${e.boardTopic ?? ""} ${e.summary}`
-                            .toLowerCase()
-                            .includes(m.topic.trim().toLowerCase()))
-                );
-        }
     }
 }

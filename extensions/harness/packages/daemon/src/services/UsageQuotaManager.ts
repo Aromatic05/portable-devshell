@@ -298,7 +298,7 @@ export class UsageQuotaManager {
         incoming: C.DriverUsageLimits,
     ): Promise<PassiveUsageUpdateResult> {
         const hash = this.getCredentialHash(config);
-        return await this.#withHashLock(hash, async () => {
+        return await this.#hashLocks.run(hash, async () => {
             const existing = (await this.#readStateAsync(hash)) ?? this.#memoryCache.get(hash);
             const prev = existing?.limits;
             const merged = mergeWindows(prev?.windows ?? [], incoming.windows);
@@ -392,7 +392,7 @@ export class UsageQuotaManager {
         driver: EngineDriver,
         signal?: AbortSignal,
     ): Promise<UsageRefreshResult> {
-        const gate = await this.#withHashLock(hash, async () => {
+        const gate = await this.#hashLocks.run(hash, async () => {
             const persisted = (await this.#readStateAsync(hash)) ?? this.#memoryCache.get(hash);
             if (persisted) this.#memoryCache.set(hash, persisted);
             const nowMs = this.#now();
@@ -440,7 +440,7 @@ export class UsageQuotaManager {
         signal?.addEventListener("abort", onAbort, { once: true });
         try {
             const probed = await driver.probeUsage!(config, ctrl.signal);
-            return await this.#withHashLock(hash, async () => {
+            return await this.#hashLocks.run(hash, async () => {
                 const latest = (await this.#readStateAsync(hash)) ?? this.#memoryCache.get(hash);
                 const postMs = this.#now();
                 const postIso = new Date(postMs).toISOString();
@@ -497,7 +497,7 @@ export class UsageQuotaManager {
                 };
             });
         } catch (error) {
-            return await this.#withHashLock(hash, async () => {
+            return await this.#hashLocks.run(hash, async () => {
                 const latest = (await this.#readStateAsync(hash)) ?? this.#memoryCache.get(hash);
                 return await this.#recordErrorLocked(
                     hash,
@@ -514,9 +514,6 @@ export class UsageQuotaManager {
     async #persist(hash: string, state: PersistedUsageState): Promise<void> {
         this.#memoryCache.set(hash, state);
         await writeAtomicJson0600(join(this.#cacheDir, `${hash}.json`), state);
-    }
-    #withHashLock<T>(hash: string, fn: () => Promise<T>): Promise<T> {
-        return this.#hashLocks.run(hash, fn);
     }
     async #recordErrorLocked(
         hash: string,

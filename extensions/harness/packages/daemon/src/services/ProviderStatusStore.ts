@@ -14,7 +14,8 @@ import {
     type EngineDriver,
 } from "@portable-devshell/harness-driver-core";
 
-import { orderDriverStatuses, type EventStore } from "./EventStore.js";
+import { orderDriverStatuses } from "../storage/Schema.js";
+import type { EventStore } from "../storage/EventStore.js";
 import {
     formatQuotaSummary,
     writeAtomicJson0600,
@@ -247,7 +248,7 @@ export class ProviderStatusStore {
         const seq = (this.#persistSeq.get(driverInstanceId) ?? 0) + 1;
         this.#persistSeq.set(driverInstanceId, seq);
         const filePath = this.getCacheFilePath(driverInstanceId);
-        await this.#enqueuePersist(driverInstanceId, async () => {
+        await this.#persistLocks.run(driverInstanceId, async () => {
             if (this.#persistSeq.get(driverInstanceId) === seq)
                 await unlink(filePath).catch(() => undefined);
         });
@@ -616,9 +617,6 @@ export class ProviderStatusStore {
             return undefined;
         }
     }
-    #enqueuePersist(id: string, task: () => Promise<void>): Promise<void> {
-        return this.#persistLocks.run(id, task);
-    }
     async #saveEntry(entry: C.DriverStatusEntry): Promise<void> {
         this.#entries.set(entry.config.id, entry);
         if (this.#closed) return;
@@ -626,7 +624,7 @@ export class ProviderStatusStore {
         const seq = (this.#persistSeq.get(id) ?? 0) + 1;
         this.#persistSeq.set(id, seq);
         const sanitized = { ...entry, config: stripSecrets(entry.config) };
-        await this.#enqueuePersist(id, async () => {
+        await this.#persistLocks.run(id, async () => {
             if (!this.#closed && this.#persistSeq.get(id) === seq)
                 await writeAtomicJson0600(this.getCacheFilePath(id), sanitized).catch(
                     () => undefined,

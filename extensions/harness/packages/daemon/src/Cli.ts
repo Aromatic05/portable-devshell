@@ -12,7 +12,6 @@ import type { DriverStatusEntry } from "@portable-devshell/harness-contracts";
 import { compactObj, formatErrorMessage } from "@portable-devshell/harness-driver-core";
 
 import { seedDemoWorkspace } from "./DemoSeed.js";
-import { EventStore } from "./EventStore.js";
 import { HarnessOrchestrator } from "./Orchestrator.js";
 import {
     isProcessAlive,
@@ -21,7 +20,8 @@ import {
     writeRuntimeState,
     type HarnessRuntimeState,
 } from "./RuntimeState.js";
-import { HarnessDaemonServer, type StartedHarnessDaemonServer } from "./Server.js";
+import { HarnessDaemonServer, type StartedHarnessDaemonServer } from "./server/Server.js";
+import { EventStore } from "./storage/EventStore.js";
 
 const execFileAsync = promisify(execFile);
 export const DEFAULT_HARNESS_PORT = 17920;

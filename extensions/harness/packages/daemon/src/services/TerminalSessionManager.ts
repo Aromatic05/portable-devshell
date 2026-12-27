@@ -4,6 +4,8 @@ import type { Writable } from "node:stream";
 import { compactObj, isRecord } from "@portable-devshell/harness-driver-core";
 import { WebSocket, type RawData } from "ws";
 
+import { rawToStr } from "../server/HttpUtils.js";
+
 export const TERMINAL_SCROLLBACK_MAX_BYTES = 32 * 1024;
 export const DEFAULT_TERMINAL_IDLE_TIMEOUT_MS = 5 * 60_000;
 const DEFAULT_COLS = 100;
@@ -49,14 +51,6 @@ function isPython3PtyAvailable(): boolean {
     }
     return cachedPy3;
 }
-const rawToStr = (data: RawData): string =>
-    typeof data === "string"
-        ? data
-        : Buffer.isBuffer(data)
-          ? data.toString("utf8")
-          : Array.isArray(data)
-            ? Buffer.concat(data).toString("utf8")
-            : Buffer.from(data).toString("utf8");
 function killGroup(child: ChildProcess, sig: NodeJS.Signals): void {
     const pid = child.pid;
     if (!pid || pid <= 0) return;

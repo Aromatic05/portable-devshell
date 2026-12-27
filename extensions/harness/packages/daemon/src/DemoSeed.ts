@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import { suggestPermissionRule } from "@portable-devshell/harness-contracts";
 import type * as C from "@portable-devshell/harness-contracts";
 
-import type { EventScope, EventStore } from "./EventStore.js";
+import type { EventScope } from "./storage/EventLog.js";
+import type { EventStore } from "./storage/EventStore.js";
 import type { HarnessOrchestrator } from "./Orchestrator.js";
 
 export interface DemoSeedSummary {
