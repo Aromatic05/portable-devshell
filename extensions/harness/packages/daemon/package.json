@@ -18,6 +18,9 @@
         "dist"
     ],
     "dependencies": {
+        "@hono/node-server": "1.19.17",
+        "@modelcontextprotocol/node": "2.0.0",
+        "@modelcontextprotocol/server": "2.0.0",
         "@portable-devshell/harness-bridge-devshell": "workspace:*",
         "@portable-devshell/harness-contracts": "workspace:*",
         "@portable-devshell/harness-driver-acp": "workspace:*",
@@ -26,7 +29,13 @@
         "@portable-devshell/harness-driver-core": "workspace:*",
         "@portable-devshell/harness-driver-native": "workspace:*",
         "@portable-devshell/shared": "workspace:*",
-        "ws": "8.21.3"
+        "croner": "11.2.1",
+        "diff": "9.0.0",
+        "grammy": "1.48.1",
+        "hono": "4.13.7",
+        "ws": "8.21.3",
+        "yaml": "2.9.0",
+        "zod": "^4.6.2"
     },
     "devDependencies": {
         "@types/ws": "8.18.1"
