@@ -1402,6 +1402,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                         activeThread={activeThread}
                         activeProject={activeProject}
                         activeItems={activeDetail?.items}
+                        activeTurns={activeDetail?.turns}
                         allThreads={threads}
                         drivers={state.drivers}
                         instances={state.instances}
@@ -1461,6 +1462,8 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                                 });
                         }}
                         onSelectTab={setActiveSheetTabId}
+                        onCopyPath={copyClip}
+                        onInsertMention={(ref) => pushExternalDraft(`@${ref} `, "append")}
                         onAddLauncherTab={() => {
                             const t = makeTab("launcher");
                             setSheetTabs((p) => [...p, t]);

@@ -715,70 +715,204 @@ describe("WorkspaceSheet Diff/Files, TerminalDrawer, BranchToolbar & ThreadDetai
     });
 
     it("highlights and scrolls to requestedFileLine in WorkspaceSheet FilesTab, and formats 404 errors with Filter in workspace", async () => {
-        const scrollSpy = vi.fn();
-        const origScroll = Element.prototype.scrollIntoView;
-        Element.prototype.scrollIntoView = scrollSpy;
-        try {
-            const listWorkspaceFiles = vi.fn(async (_tid: string, query?: string) => ({
-                files: query
-                    ? ["src/factors.py"].filter((f) => f.includes(query))
-                    : ["src/factors.py", "src/App.tsx"],
-            }));
-            const readWorkspaceFile = vi.fn(async (_tid: string, path: string) => {
-                if (path.includes("missing.py")) {
-                    throw new Error(
-                        "HTTP 404 for https://devshell.example.com/api/threads/t1/files?path=%2Fabs%2Fmissing.py",
-                    );
-                }
+        const listWorkspaceFiles = vi.fn(async (_tid: string, query?: string) => ({
+            files: query
+                ? ["src/factors.py"].filter((f) => f.includes(query))
+                : ["src/factors.py", "src/App.tsx"],
+        }));
+        const readWorkspaceFile = vi.fn(async (_tid: string, path: string) => {
+            if (path.includes("missing.py")) {
+                throw new Error(
+                    "HTTP 404 for https://devshell.example.com/api/threads/t1/files?path=%2Fabs%2Fmissing.py",
+                );
+            }
+            if (path.endsWith(".md")) {
                 return {
-                    path: "src/factors.py",
-                    content: "line 1\nline 2\nconst answer = 42;\nline 4",
+                    path: "docs/README.md",
+                    content: "# Hello Viewer\n\nRendered markdown body.",
                 };
-            });
-            const mockClient = {
-                listWorkspaceFiles,
-                readWorkspaceFile,
-            } as unknown as HarnessClient;
-            const onConsume = vi.fn();
-            const baseProps = T.makeWorkspaceSheetProps({
-                tabs: [{ id: "tab-files", kind: "files" }],
-                activeTabId: "tab-files",
-                client: mockClient,
-                activeThread: T.makeThread({ id: "t-file-1" }),
-                onConsumeRequestedFile: onConsume,
-            });
-            const { rerender } = render(
-                <WorkspaceSheet
-                    {...baseProps}
-                    requestedFilePath="/home/aromatic/proj/src/factors.py"
-                    requestedFileLine={3}
-                />,
-            );
-            const viewer = await screen.findByTestId("sheet-file-viewer");
-            await waitFor(() => {
-                const hl = viewer.querySelector('[data-line="3"][data-highlighted="true"]');
-                expect(hl).not.toBeNull();
-                expect(hl).toHaveTextContent("const answer = 42;");
-            });
-            expect(scrollSpy).toHaveBeenCalled();
-            expect(onConsume).toHaveBeenCalled();
+            }
+            return {
+                path: "src/factors.py",
+                content: "line 1\nline 2\nconst answer = 42;\nline 4",
+            };
+        });
+        const mockClient = {
+            listWorkspaceFiles,
+            readWorkspaceFile,
+        } as unknown as HarnessClient;
+        const onConsume = vi.fn();
+        const onCloseSheet = vi.fn();
+        const onInsertMention = vi.fn();
+        const baseProps = T.makeWorkspaceSheetProps({
+            tabs: [{ id: "tab-files", kind: "files" }],
+            activeTabId: "tab-files",
+            client: mockClient,
+            activeThread: T.makeThread({ id: "t-file-1" }),
+            onConsumeRequestedFile: onConsume,
+            onCloseSheet,
+            onInsertMention,
+        });
+        const { rerender } = render(
+            <WorkspaceSheet
+                {...baseProps}
+                requestedFilePath="/home/aromatic/proj/src/factors.py"
+                requestedFileLine={3}
+            />,
+        );
+        const viewer = await screen.findByTestId("sheet-file-viewer");
+        await waitFor(() => {
+            const hl = viewer.querySelector('[data-line="3"][data-highlighted="true"]');
+            expect(hl).not.toBeNull();
+            expect(hl).toHaveTextContent("const answer = 42;");
+        });
+        expect(onConsume).toHaveBeenCalled();
 
-            // Trigger 404 error and verify clean error + Filter in workspace action
-            rerender(
-                <WorkspaceSheet
-                    {...baseProps}
-                    requestedFilePath="/home/aromatic/other/missing.py"
-                    requestedFileLine={12}
-                />,
-            );
-            const errBox = await screen.findByTestId("sheet-file-error");
-            expect(errBox).toHaveTextContent("Could not open missing.py");
-            expect(errBox).not.toHaveTextContent("https://devshell.example.com");
-            T.clickBtn("Filter in workspace", errBox);
-            const searchInput = screen.getByLabelText("Filter workspace files") as HTMLInputElement;
-            expect(searchInput.value).toBe("missing.py");
-        } finally {
-            Element.prototype.scrollIntoView = origScroll;
-        }
+        // Cite selected line to composer, toggle wrap, and search inside file
+        T.clickId("fv-cite-btn", viewer);
+        expect(onInsertMention).toHaveBeenCalledWith("src/factors.py:L3");
+        T.clickId("fv-wrap-btn", viewer);
+        expect(T.byId("sheet-file-code", viewer).className).toContain("fv-code--wrap");
+        T.clickId("fv-find-btn", viewer);
+        const findIn = within(T.byId("fv-find-bar", viewer)).getByLabelText("Find in file");
+        T.typeIn(findIn, "answer");
+        expect(T.byId("fv-find-bar", viewer)).toHaveTextContent("1/1");
+
+        // Escape closes in-file find first, then returns to file tree (not closing sheet!),
+        // but never steals Escape when an external input, terminal, or higher overlay is active
+        const extTextarea = document.createElement("textarea");
+        document.body.appendChild(extTextarea);
+        extTextarea.focus();
+        fireEvent.keyDown(extTextarea, { key: "Escape" });
+        expect(screen.getByTestId("fv-find-bar")).toBeInTheDocument();
+        expect(onCloseSheet).not.toHaveBeenCalled();
+        extTextarea.remove();
+
+        const extFindBar = document.createElement("div");
+        extFindBar.className = "find-bar";
+        document.body.appendChild(extFindBar);
+        fireEvent.keyDown(window, { key: "Escape" });
+        expect(screen.getByTestId("fv-find-bar")).toBeInTheDocument();
+        expect(onCloseSheet).not.toHaveBeenCalled();
+        extFindBar.remove();
+
+        fireEvent.keyDown(window, { key: "Escape" });
+        expect(screen.queryByTestId("fv-find-bar")).not.toBeInTheDocument();
+        expect(onCloseSheet).not.toHaveBeenCalled();
+        fireEvent.keyDown(window, { key: "Escape" });
+        expect(screen.queryByTestId("sheet-file-viewer")).not.toBeInTheDocument();
+        expect(onCloseSheet).not.toHaveBeenCalled();
+        fireEvent.keyDown(window, { key: "Escape" });
+        expect(onCloseSheet).toHaveBeenCalledTimes(1);
+
+        // Markdown preview toggle + close button
+        rerender(<WorkspaceSheet {...baseProps} requestedFilePath="docs/README.md" />);
+        const mdViewer = await screen.findByTestId("sheet-file-viewer");
+        await waitFor(() => expect(screen.getByTestId("fv-md-toggle")).toBeInTheDocument());
+        T.clickId("fv-md-toggle", mdViewer);
+        expect(T.byId("fv-markdown-preview", mdViewer)).toHaveTextContent("Hello Viewer");
+        T.clickId("fv-close-btn", mdViewer);
+        expect(screen.queryByTestId("fv-markdown-preview")).not.toBeInTheDocument();
+
+        // Trigger 404 error and verify clean error + Filter in workspace action
+        rerender(
+            <WorkspaceSheet
+                {...baseProps}
+                requestedFilePath="/home/aromatic/other/missing.py"
+                requestedFileLine={12}
+            />,
+        );
+        const errBox = await screen.findByTestId("sheet-file-error");
+        expect(errBox).toHaveTextContent("Could not open missing.py");
+        expect(errBox).not.toHaveTextContent("https://devshell.example.com");
+        T.clickBtn("Filter in workspace", errBox);
+        const searchInput = screen.getByLabelText("Filter workspace files") as HTMLInputElement;
+        expect(searchInput.value).toBe("missing.py");
+    });
+
+    it("guards ThreadDetailsCard Escape key, deduplicates live event_wait, and drops stale daemon activity on thread switch", async () => {
+        const onClose = vi.fn();
+        const onLoadThreadActivity = vi.fn(async (tid: string) =>
+            tid === "t-a"
+                ? {
+                      subagents: [
+                          {
+                              id: "sub-a",
+                              kind: "subagent" as const,
+                              status: "running" as const,
+                              label: "Thread A Worker",
+                          },
+                      ],
+                      backgroundTasks: [
+                          {
+                              id: "wait:live-1",
+                              kind: "wait" as const,
+                              status: "waiting" as const,
+                              label: "task build-1 (exit)",
+                              detail: "event_wait",
+                          },
+                      ],
+                      ports: [],
+                      totalToolCalls: 1,
+                  }
+                : new Promise<never>(() => {}),
+        );
+
+        const waitItem = T.toolStep(
+            "local-wait-step",
+            "ds_event_wait",
+            { events: [{ kind: "task", taskId: "build-1", on: "exit" }] },
+            { seq: 1, status: "running" },
+        );
+
+        const { rerender } = render(
+            <ThreadDetailsCard
+                {...T.makeThreadDetailsProps({
+                    activeThread: T.makeThread({ id: "t-a", runState: "running" }),
+                    items: [waitItem],
+                    onClose,
+                    onLoadThreadActivity,
+                })}
+            />,
+        );
+
+        const card = T.byId("thread-details-card");
+        await waitFor(() => {
+            expect(card).toHaveTextContent("Thread A Worker");
+        });
+        // Live event_wait from daemon deduplicates local running event_wait step
+        const waits = T.byId("details-active-waits", card);
+        expect(within(waits).getAllByText(/task build-1/i).length).toBe(1);
+
+        // Esc must be ignored when focused in input/textarea/terminal or when find-bar/menu is open
+        const textarea = document.createElement("textarea");
+        document.body.appendChild(textarea);
+        textarea.focus();
+        fireEvent.keyDown(textarea, { key: "Escape" });
+        expect(onClose).not.toHaveBeenCalled();
+        textarea.remove();
+
+        const menu = document.createElement("div");
+        menu.setAttribute("role", "menu");
+        document.body.appendChild(menu);
+        fireEvent.keyDown(window, { key: "Escape" });
+        expect(onClose).not.toHaveBeenCalled();
+        menu.remove();
+
+        fireEvent.keyDown(window, { key: "Escape" });
+        expect(onClose).toHaveBeenCalledTimes(1);
+
+        // Switching to thread B immediately clears Thread A's daemon activity even before B resolves
+        rerender(
+            <ThreadDetailsCard
+                {...T.makeThreadDetailsProps({
+                    activeThread: T.makeThread({ id: "t-b", runState: "idle" }),
+                    items: [],
+                    onClose,
+                    onLoadThreadActivity,
+                })}
+            />,
+        );
+        expect(T.byId("thread-details-card")).not.toHaveTextContent("Thread A Worker");
     });
 });

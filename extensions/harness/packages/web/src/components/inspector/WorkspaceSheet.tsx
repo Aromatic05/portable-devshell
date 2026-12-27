@@ -4,10 +4,8 @@ import type {
 } from "@portable-devshell/harness-client-runtime";
 import type * as C from "@portable-devshell/harness-contracts";
 import {
-    Fragment,
     lazy,
     Suspense,
-    useCallback,
     useEffect,
     useMemo,
     useRef,
@@ -28,12 +26,12 @@ import {
     getRunStateDotClass,
     isThreadActiveRunState,
 } from "../../lib/format.js";
-import { inferLanguageFromPath, tokenizeLine } from "../../lib/syntax.js";
 import { useI18n } from "../../lib/i18n.js";
 import "../../styles/panels.css";
 import * as Ic from "../ui/Icons.js";
 import { Textarea } from "../ui/Input.js";
 import { Btn, Dot, IconBtn, Tag, useAsyncAction, useDebouncedQuery } from "../ui/Primitives.js";
+import { WorkspaceFilesTab } from "./WorkspaceFilesTab.js";
 
 const LazyDiffPanel = lazy(() => import("./DiffPanel.js").then((m) => ({ default: m.DiffPanel })));
 const LazyTerminalDrawer = lazy(() =>
@@ -63,6 +61,7 @@ export interface WorkspaceSheetProps {
     activeProject?: C.ProjectRecord;
     allThreads: readonly C.ThreadRecord[];
     activeItems?: readonly C.StepItem[];
+    activeTurns?: readonly C.TurnRecord[];
     drivers: readonly C.DriverStatusEntry[];
     instances: readonly C.InstanceStatusEntry[];
     controlConnected: boolean;
@@ -92,74 +91,9 @@ export interface WorkspaceSheetProps {
     onRefreshDiffAndVcs: (threadId: string) => void;
     onRefreshDiff: (threadId: string) => void;
     onSendSideChat: (message: string, sideThreadId?: string) => Promise<void>;
+    onCopyPath?: (path: string) => void;
+    onInsertMention?: (ref: string) => void;
     onSafe: <T>(p: Promise<T>) => Promise<T | void>;
-}
-
-type FileNode =
-    | {
-          kind: "dir";
-          name: string;
-          fullPath: string;
-          depth: number;
-          fileCount: number;
-          children: FileNode[];
-      }
-    | { kind: "file"; name: string; fullPath: string; depth: number };
-
-function buildFileTree(paths: readonly string[]) {
-    interface Dir {
-        name: string;
-        fullPath: string;
-        depth: number;
-        dirs: Map<string, Dir>;
-        files: { name: string; fullPath: string; depth: number }[];
-    }
-    const root: Dir = { name: "", fullPath: "", depth: -1, dirs: new Map(), files: [] };
-    for (const raw of paths) {
-        const parts = raw.replace(/^\/+/u, "").split("/").filter(Boolean);
-        if (!parts.length) continue;
-        let cur = root;
-        for (let i = 0; i < parts.length - 1; i += 1) {
-            const seg = parts[i];
-            let sub = cur.dirs.get(seg);
-            if (!sub) {
-                sub = {
-                    name: seg,
-                    fullPath: parts.slice(0, i + 1).join("/"),
-                    depth: i,
-                    dirs: new Map(),
-                    files: [],
-                };
-                cur.dirs.set(seg, sub);
-            }
-            cur = sub;
-        }
-        cur.files.push({ name: parts[parts.length - 1], fullPath: raw, depth: parts.length - 1 });
-    }
-    const allDirs: string[] = [];
-    const deepDirs: string[] = [];
-    const walk = (d: Dir): { nodes: FileNode[]; count: number } => {
-        const out: FileNode[] = [];
-        let count = d.files.length;
-        for (const sub of [...d.dirs.values()].sort((a, b) => a.name.localeCompare(b.name))) {
-            const r = walk(sub);
-            allDirs.push(sub.fullPath);
-            if (sub.depth >= 2) deepDirs.push(sub.fullPath);
-            count += r.count;
-            out.push({
-                kind: "dir",
-                name: sub.name,
-                fullPath: sub.fullPath,
-                depth: sub.depth,
-                fileCount: r.count,
-                children: r.nodes,
-            });
-        }
-        for (const f of [...d.files].sort((a, b) => a.name.localeCompare(b.name)))
-            out.push({ kind: "file", ...f });
-        return { nodes: out, count };
-    };
-    return { nodes: walk(root).nodes, allDirs, deepDirs };
 }
 
 const PANELS: Record<WorkspacePanelKind, [string, (s: number) => ReactNode]> = {
@@ -182,386 +116,10 @@ const KEYS: ReadonlyArray<[Exclude<WorkspacePanelKind, "launcher">, string]> = [
     ["side-chat", "S"],
 ];
 
-const EMPTY_STRINGS: readonly string[] = [];
 const EMPTY_ITEMS: readonly C.StepItem[] = [];
-
-function extractFileBasename(path: string): string {
-    const clean = path.replace(/\\/gu, "/").replace(/\/+$/u, "");
-    const idx = clean.lastIndexOf("/");
-    return idx === -1 ? clean : clean.slice(idx + 1);
-}
-
-function formatWorkspaceFileError(
-    rawErr: string,
-    filePath: string,
-    t: (key: string, params?: Record<string, string | number>) => string,
-): { title: string; detail?: string } {
-    const base = extractFileBasename(filePath) || filePath;
-    const isNotFound =
-        /\b404\b/u.test(rawErr) || /not found|enoent|no such file|outside workspace/iu.test(rawErr);
-    if (isNotFound) {
-        return {
-            title: t("Could not open {file}", { file: base }),
-            detail: t("File was not found in this workspace ({path}).", { path: filePath }),
-        };
-    }
-    const cleaned = rawErr.replace(/\s+for\s+https?:\/\/\S+/iu, "").trim();
-    return {
-        title: t("Could not open {file}", { file: base }),
-        detail: cleaned || rawErr,
-    };
-}
-
-function FilesTab({
-    threadId,
-    client,
-    requestedFilePath,
-    requestedFileLine,
-    onConsume,
-}: {
-    threadId?: string;
-    client: HarnessClient;
-    requestedFilePath?: string;
-    requestedFileLine?: number;
-    onConsume?: () => void;
-}) {
-    const { t } = useI18n();
-    const [query, setQuery] = useState("");
-    const [sel, setSel] = useState<string | undefined>();
-    const [activeLine, setActiveLine] = useState<number | undefined>();
-    const [scrollNonce, setScrollNonce] = useState(0);
-    const [content, setContent] = useState<
-        { path: string; content: string; truncated?: boolean } | undefined
-    >();
-    const [loadingFile, setLoadingFile] = useState(false);
-    const [err, setErr] = useState<string | undefined>();
-    const [colDirs, setColDirs] = useState<ReadonlySet<string>>(() => new Set());
-    const req = useRef(0);
-    const highlightedLineRef = useRef<HTMLDivElement | null>(null);
-
-    useEffect(
-        () => () => {
-            req.current += 1;
-        },
-        [],
-    );
-    useEffect(() => {
-        req.current += 1;
-        setQuery("");
-        setSel(undefined);
-        setActiveLine(undefined);
-        setContent(undefined);
-        setErr(undefined);
-        setLoadingFile(false);
-        setColDirs(new Set());
-    }, [threadId]);
-
-    const { data: queriedFiles, loading: loadingList } = useDebouncedQuery(
-        Boolean(threadId),
-        [threadId, query, client],
-        async () =>
-            (await client.listWorkspaceFiles(threadId!, query.trim() || undefined, 60)).files,
-        120,
-    );
-    const files = threadId ? (queriedFiles ?? EMPTY_STRINGS) : EMPTY_STRINGS;
-
-    const tree = useMemo(() => buildFileTree(files), [files]);
-    useEffect(() => {
-        setColDirs(files.length > 30 ? new Set(tree.deepDirs) : new Set());
-    }, [files.length, tree.deepDirs]);
-
-    const openFile = useCallback(
-        (path: string, line?: number) => {
-            if (!threadId) return;
-            const id = ++req.current;
-            const validLine = line && line > 0 ? line : undefined;
-            setSel(path);
-            setActiveLine(validLine);
-            if (validLine) setScrollNonce((n) => n + 1);
-            setLoadingFile(true);
-            setErr(undefined);
-            void client
-                .readWorkspaceFile(threadId, path)
-                .then((r) => {
-                    if (req.current === id) {
-                        setContent(r);
-                        if (validLine) setScrollNonce((n) => n + 1);
-                    }
-                })
-                .catch((e: unknown) => {
-                    if (req.current === id) {
-                        setContent(undefined);
-                        setErr(e instanceof Error ? e.message : String(e));
-                    }
-                })
-                .finally(() => {
-                    if (req.current === id) setLoadingFile(false);
-                });
-        },
-        [threadId, client],
-    );
-
-    useEffect(() => {
-        if (requestedFilePath && threadId) {
-            openFile(requestedFilePath, requestedFileLine);
-            onConsume?.();
-        }
-    }, [requestedFilePath, requestedFileLine, threadId, openFile, onConsume]);
-
-    useEffect(() => {
-        if (loadingFile || !activeLine || !content) return;
-        const el = highlightedLineRef.current;
-        if (el && typeof el.scrollIntoView === "function") {
-            el.scrollIntoView({ block: "center" });
-        }
-    }, [loadingFile, content, activeLine, scrollNonce]);
-
-    const fileLines = useMemo(() => {
-        if (!content) return [];
-        const lang = inferLanguageFromPath(content.path);
-        return content.content.split("\n").map((line) => tokenizeLine(line, lang));
-    }, [content]);
-
-    if (!threadId) {
-        return (
-            <div className="empty-panel-state">
-                <Ic.FileIcon size={16} />
-                <span>{t("Select a session to browse workspace files.")}</span>
-            </div>
-        );
-    }
-
-    const searching = query.trim().length > 0;
-    const allCol = tree.allDirs.length > 0 && colDirs.size >= tree.allDirs.length;
-    const toggleDir = (p: string) =>
-        setColDirs((prev) => {
-            const s = new Set(prev);
-            if (s.has(p)) s.delete(p);
-            else s.add(p);
-            return s;
-        });
-
-    const renderFileRow = (fp: string, label: string, padLeft?: number) => (
-        <button
-            key={fp}
-            type="button"
-            role="option"
-            aria-label={padLeft !== undefined ? fp : undefined}
-            title={padLeft !== undefined ? fp : undefined}
-            aria-selected={sel === fp}
-            className={`sheet-file-row${sel === fp ? " sheet-file-row--active" : ""}`}
-            style={padLeft !== undefined ? { paddingLeft: padLeft } : undefined}
-            onClick={() => openFile(fp)}
-        >
-            <Ic.FileIcon size={12} />
-            <span className="sheet-file-path mono" dir="ltr">
-                {label}
-            </span>
-        </button>
-    );
-
-    const renderNodes = (nodes: readonly FileNode[]): ReactNode =>
-        nodes.map((n) => {
-            if (n.kind === "file") return renderFileRow(n.fullPath, n.name, 10 + n.depth * 12);
-            const col = colDirs.has(n.fullPath);
-            return (
-                <div key={`d:${n.fullPath}`}>
-                    <button
-                        type="button"
-                        className="sheet-dir-row"
-                        style={{ paddingLeft: 6 + n.depth * 12 }}
-                        aria-expanded={!col}
-                        onClick={() => toggleDir(n.fullPath)}
-                    >
-                        {col ? (
-                            <Ic.ChevronRightIcon size={11} className="sheet-dir-chevron" />
-                        ) : (
-                            <Ic.ChevronDownIcon size={11} className="sheet-dir-chevron" />
-                        )}
-                        <Ic.FolderIcon size={12} className="sheet-dir-chevron" />
-                        <span className="sheet-dir-name mono" dir="ltr">
-                            {n.name}
-                        </span>
-                        <span className="sheet-dir-count tabular-nums">{n.fileCount}</span>
-                    </button>
-                    {!col && renderNodes(n.children)}
-                </div>
-            );
-        });
-
-    return (
-        <div className="sheet-files-panel" data-testid="sheet-files-panel">
-            <div className="sheet-files-search">
-                <Ic.SearchIcon size={13} className="sheet-files-search-icon" />
-                <input
-                    type="search"
-                    className="ui-input ui-input--sm sheet-files-input"
-                    aria-label={t("Filter workspace files")}
-                    placeholder={t("Filter workspace files...")}
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                />
-            </div>
-            {!searching && tree.allDirs.length > 0 && (
-                <div className="sheet-files-toolbar">
-                    <span className="tabular-nums">
-                        {t(files.length === 1 ? "{count} file" : "{count} files", {
-                            count: files.length,
-                        })}
-                    </span>
-                    <button
-                        type="button"
-                        className="sheet-files-tree-toggle"
-                        onClick={() => setColDirs(allCol ? new Set() : new Set(tree.allDirs))}
-                    >
-                        {allCol ? t("Expand all") : t("Collapse all")}
-                    </button>
-                </div>
-            )}
-            <div className="sheet-files-list" role="listbox" aria-label={t("Workspace Files")}>
-                {loadingList && !files.length ? (
-                    <div className="sheet-muted-note">{t("Loading workspace files...")}</div>
-                ) : !files.length ? (
-                    <div className="sheet-muted-note">{t("No matching files found.")}</div>
-                ) : searching ? (
-                    files.map((fp) => renderFileRow(fp, fp))
-                ) : (
-                    renderNodes(tree.nodes)
-                )}
-            </div>
-            {sel && (
-                <div className="sheet-file-viewer" data-testid="sheet-file-viewer">
-                    <div className="sheet-file-viewer-head">
-                        <span className="mono" dir="ltr">
-                            {content?.path ?? sel}
-                            {activeLine ? `:${activeLine}` : ""}
-                        </span>
-                        {content?.truncated && <Tag variant="amber">{t("truncated")}</Tag>}
-                    </div>
-                    {loadingFile ? (
-                        <div className="sheet-muted-note">{t("Reading file...")}</div>
-                    ) : err ? (
-                        (() => {
-                            const formatted = formatWorkspaceFileError(err, sel, t);
-                            const base = extractFileBasename(sel);
-                            return (
-                                <div
-                                    className="sheet-file-error"
-                                    data-testid="sheet-file-error"
-                                    role="alert"
-                                    style={{
-                                        display: "flex",
-                                        flexDirection: "column",
-                                        gap: 8,
-                                        padding: 12,
-                                        fontSize: 12,
-                                    }}
-                                >
-                                    <div
-                                        className="sheet-file-error-title"
-                                        style={{ fontWeight: 500, color: "var(--accent-rose)" }}
-                                    >
-                                        {formatted.title}
-                                    </div>
-                                    {formatted.detail && (
-                                        <div
-                                            className="sheet-file-error-detail"
-                                            style={{
-                                                color: "var(--text-muted)",
-                                                wordBreak: "break-word",
-                                            }}
-                                        >
-                                            {formatted.detail}
-                                        </div>
-                                    )}
-                                    {base && (
-                                        <div
-                                            className="sheet-file-error-actions"
-                                            style={{ display: "flex", gap: 6 }}
-                                        >
-                                            <Btn
-                                                size="xs"
-                                                icon={<Ic.SearchIcon size={11} />}
-                                                onClick={() => setQuery(base)}
-                                            >
-                                                {t("Filter in workspace")}
-                                            </Btn>
-                                        </div>
-                                    )}
-                                </div>
-                            );
-                        })()
-                    ) : content ? (
-                        <div
-                            className="sheet-file-code mono"
-                            dir="ltr"
-                            data-testid="sheet-file-code"
-                        >
-                            {fileLines.map((tokens, idx) => {
-                                const lineNum = idx + 1;
-                                const isTarget = activeLine === lineNum;
-                                return (
-                                    <div
-                                        key={lineNum}
-                                        ref={isTarget ? highlightedLineRef : undefined}
-                                        data-line={lineNum}
-                                        data-highlighted={isTarget ? "true" : undefined}
-                                        className={`sheet-file-line${isTarget ? " sheet-file-line--highlight" : ""}`}
-                                        style={{
-                                            display: "flex",
-                                            gap: 10,
-                                            padding: "0 6px",
-                                            whiteSpace: "pre",
-                                            ...(isTarget
-                                                ? {
-                                                      background: "var(--accent-blue-soft)",
-                                                      borderLeft: "2px solid var(--accent-blue)",
-                                                      borderRadius: 2,
-                                                  }
-                                                : undefined),
-                                        }}
-                                    >
-                                        <span
-                                            className="sheet-file-line-num tabular-nums"
-                                            aria-hidden="true"
-                                            style={{
-                                                minWidth: 32,
-                                                textAlign: "right",
-                                                color: isTarget
-                                                    ? "var(--accent-blue)"
-                                                    : "var(--text-muted)",
-                                                userSelect: "none",
-                                                flexShrink: 0,
-                                            }}
-                                        >
-                                            {lineNum}
-                                        </span>
-                                        <span className="sheet-file-line-text">
-                                            {tokens.length === 0
-                                                ? " "
-                                                : tokens.map((tok, ti) =>
-                                                      tok.kind === "plain" ? (
-                                                          <Fragment key={ti}>{tok.value}</Fragment>
-                                                      ) : (
-                                                          <span
-                                                              key={ti}
-                                                              className={`tok-${tok.kind}`}
-                                                          >
-                                                              {tok.value}
-                                                          </span>
-                                                      ),
-                                                  )}
-                                        </span>
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    ) : null}
-                </div>
-            )}
-        </div>
-    );
-}
+const EMPTY_TURNS: readonly C.TurnRecord[] = [];
+const ESC_BLOCKING_OVERLAY_SEL =
+    '.ui-dialog, [role="dialog"], [role="menu"], .find-bar, .popover-menu-panel, .trigger-popover, .step-edit-choice';
 
 function SideChatTab({
     activeThread,
@@ -732,6 +290,7 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
         activeProject,
         allThreads,
         activeItems = EMPTY_ITEMS,
+        activeTurns = EMPTY_TURNS,
         drivers,
         instances,
         controlConnected,
@@ -761,10 +320,13 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
         onRefreshDiffAndVcs,
         onRefreshDiff,
         onSendSideChat,
+        onCopyPath,
+        onInsertMention,
         onSafe,
     } = props;
 
     const [nowMs, setNowMs] = useState(() => Date.now());
+    const filesEscapeRef = useRef<(() => boolean) | null>(null);
     const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
     const sessionNodes = useMemo(
         () =>
@@ -775,24 +337,32 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
                 : [],
         [activeThread, allThreads],
     );
-    const { data: daemonSubActivity } = useDebouncedQuery(
+    const { data: daemonSubActivityEntry } = useDebouncedQuery(
         open &&
             activeTab?.kind === "subagents" &&
             Boolean(activeThread) &&
             typeof client.getThreadActivity === "function",
         [activeThread?.id, activeItems.length, activeThread?.runState, client],
-        () => client.getThreadActivity(activeThread!.id),
+        async () => {
+            const tid = activeThread!.id;
+            return { threadId: tid, data: await client.getThreadActivity(tid) };
+        },
         120,
     );
+    const daemonSubActivity =
+        activeThread && daemonSubActivityEntry?.threadId === activeThread.id
+            ? daemonSubActivityEntry.data
+            : undefined;
     const nativeActivity = useMemo(() => {
         const local = extractThreadActivityFromItems(activeItems, {
+            turns: activeTurns,
             threadRunState: activeThread?.runState,
         });
         const byId = new Map<string, C.ThreadBackgroundItem>();
         for (const s of daemonSubActivity?.subagents ?? []) byId.set(s.id, s);
         for (const s of local.subagents) byId.set(s.id, s);
         return { ...local, subagents: [...byId.values()] };
-    }, [activeItems, activeThread?.runState, daemonSubActivity?.subagents]);
+    }, [activeItems, activeTurns, activeThread?.runState, daemonSubActivity?.subagents]);
     const hasSubagents =
         sessionNodes.some((n) => Boolean(n.thread.parentThreadId)) ||
         nativeActivity.subagents.length > 0;
@@ -831,21 +401,35 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
                 e.altKey
             )
                 return;
-            const t = e.target as HTMLElement | null;
-            if (
-                t &&
-                (t.tagName === "INPUT" ||
-                    t.tagName === "TEXTAREA" ||
-                    t.tagName === "SELECT" ||
-                    t.isContentEditable)
-            )
-                return;
+            const target =
+                e.target instanceof HTMLElement
+                    ? e.target
+                    : document.activeElement instanceof HTMLElement
+                      ? document.activeElement
+                      : null;
+            const inTerminal = Boolean(
+                target?.closest(".terminal-drawer, .terminal-embedded, .xterm"),
+            );
+            const isEditable = Boolean(
+                target &&
+                (target.tagName === "INPUT" ||
+                    target.tagName === "TEXTAREA" ||
+                    target.tagName === "SELECT" ||
+                    target.isContentEditable),
+            );
             if (e.key === "Escape") {
-                if (!document.querySelector(".ui-dialog")) {
+                if (inTerminal) return;
+                const isFilesFindInput = Boolean(target?.closest(".fv-find-bar"));
+                if (isEditable && !isFilesFindInput) return;
+                if (document.querySelector(ESC_BLOCKING_OVERLAY_SEL)) return;
+                if (activeTab?.kind === "files" && filesEscapeRef.current?.()) {
                     e.preventDefault();
-                    onCloseSheet();
+                    return;
                 }
+                e.preventDefault();
+                onCloseSheet();
             } else if (activeTab?.kind === "launcher") {
+                if (isEditable || inTerminal) return;
                 const hit = KEYS.find(([, k]) => k === e.key.toUpperCase());
                 if (hit) {
                     e.preventDefault();
@@ -1183,12 +767,16 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
                 return renderBrowser();
             case "files":
                 return (
-                    <FilesTab
+                    <WorkspaceFilesTab
                         threadId={activeThread?.id}
                         client={client}
+                        diffFiles={diffFiles}
                         requestedFilePath={requestedFilePath}
                         requestedFileLine={requestedFileLine}
                         onConsume={onConsumeRequestedFile}
+                        onCopyPath={onCopyPath}
+                        onInsertMention={onInsertMention}
+                        escapeHandlerRef={filesEscapeRef}
                     />
                 );
             case "side-chat":
