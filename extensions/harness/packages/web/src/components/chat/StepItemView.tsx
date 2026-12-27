@@ -792,6 +792,39 @@ function ReasoningRowView({
     );
 }
 
+const PLAN_STATUS_LABELS: Record<C.ThreadPlanStep["status"], string> = {
+    pending: "Pending",
+    in_progress: "In progress",
+    done: "Done",
+    blocked: "Blocked",
+};
+
+const AGENT_EVENT_LABELS: Record<C.AgentEventKind, string> = {
+    spawned: "Spawned",
+    completed: "Completed",
+    failed: "Failed",
+    interrupted: "Interrupted",
+    message: "Message",
+};
+
+const APPROVAL_OUTCOME_LABELS: Record<C.ApprovalDecision | C.ApprovalStatus, string> = {
+    approve: "Approved",
+    approve_session: "Approved (session)",
+    approve_rule: "Approved (rule)",
+    approve_project_rule: "Approved (project)",
+    deny: "Denied",
+    pending: "Pending",
+    approved: "Approved",
+    denied: "Denied",
+    expired: "Expired",
+};
+
+const NOTICE_LEVEL_LABELS: Record<C.SystemNoticeLevel, string> = {
+    info: "Info",
+    warning: "Warning",
+    error: "Error",
+};
+
 function TasksSummaryRow({ planSteps }: { planSteps: readonly C.ThreadPlanStep[] }) {
     const { t } = useI18n();
     const [expanded, setExpanded] = useState(() =>
@@ -826,7 +859,10 @@ function TasksSummaryRow({ planSteps }: { planSteps: readonly C.ThreadPlanStep[]
                             key={s.id}
                             className={`process-task-step process-task-step--${s.status}`}
                         >
-                            <span className="process-task-glyph" aria-label={s.status}>
+                            <span
+                                className="process-task-glyph"
+                                aria-label={t(PLAN_STATUS_LABELS[s.status] ?? s.status)}
+                            >
                                 {s.status === "done" ? (
                                     <Ic.CheckIcon size={11} />
                                 ) : s.status === "in_progress" ? (
@@ -952,10 +988,14 @@ export const StepItemView = memo(function StepItemView({
     const { t } = useI18n();
     const { copied: copiedMd, copy: copyMd } = useCopyFeedback();
     const [editMenuOpen, setEditMenuOpen] = useState(false);
+    const [confirmRollback, setConfirmRollback] = useState(false);
     const [msgExpanded, setMsgExpanded] = useState(false);
     useEffect(() => {
         if (highlighted) setMsgExpanded(true);
     }, [highlighted]);
+    useEffect(() => {
+        setConfirmRollback(false);
+    }, [turn?.id, item.id, canRollback]);
     const hl = highlighted ? " step-item--highlighted" : "";
 
     switch (item.kind) {
@@ -1155,26 +1195,52 @@ export const StepItemView = memo(function StepItemView({
                                         <span>{t("Fork from here")}</span>
                                     </button>
                                 )}
-                                {showRestore && turn && onRollbackTurn && (
-                                    <button
-                                        type="button"
-                                        className="turn-restore-btn"
-                                        disabled={!canRollback}
-                                        title={
-                                            canRollback
-                                                ? t("Restore checkpoint {ref}", {
-                                                      ref: turn.checkpointRef ?? "",
-                                                  })
-                                                : t(
-                                                      "Current driver does not support conversation rollback",
-                                                  )
-                                        }
-                                        onClick={() => onRollbackTurn(turn.id)}
-                                    >
-                                        <Ic.RotateCcwIcon size={12} />
-                                        <span>{t("Restore checkpoint")}</span>
-                                    </button>
-                                )}
+                                {showRestore &&
+                                    turn &&
+                                    onRollbackTurn &&
+                                    (confirmRollback && canRollback ? (
+                                        <span
+                                            className="turn-restore-confirm"
+                                            data-testid="turn-restore-confirm"
+                                        >
+                                            <Btn
+                                                size="xs"
+                                                variant="ghost"
+                                                onClick={() => setConfirmRollback(false)}
+                                            >
+                                                {t("Cancel")}
+                                            </Btn>
+                                            <Btn
+                                                size="xs"
+                                                variant="danger"
+                                                onClick={() => {
+                                                    setConfirmRollback(false);
+                                                    onRollbackTurn(turn.id);
+                                                }}
+                                            >
+                                                {t("Confirm Restore")}
+                                            </Btn>
+                                        </span>
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            className="turn-restore-btn"
+                                            disabled={!canRollback}
+                                            title={
+                                                canRollback
+                                                    ? t("Restore checkpoint {ref}", {
+                                                          ref: turn.checkpointRef ?? "",
+                                                      })
+                                                    : t(
+                                                          "Current driver does not support conversation rollback",
+                                                      )
+                                            }
+                                            onClick={() => setConfirmRollback(true)}
+                                        >
+                                            <Ic.RotateCcwIcon size={12} />
+                                            <span>{t("Restore checkpoint")}</span>
+                                        </button>
+                                    ))}
                             </div>
                             <div className="step-assistant-meta">
                                 {showTel && usage && (
@@ -1238,7 +1304,9 @@ export const StepItemView = memo(function StepItemView({
                 <div className={`step-agent-event${hl}`} data-item-id={item.id}>
                     <div className="step-agent-event-main">
                         <Ic.UsersIcon size={13} style={{ color: "var(--text-muted)" }} />
-                        <span className="step-source-tag mono">{item.eventKind}</span>
+                        <span className="step-source-tag mono">
+                            {t(AGENT_EVENT_LABELS[item.eventKind] ?? item.eventKind)}
+                        </span>
                         <span className="step-agent-summary">{item.summary}</span>
                     </div>
                     <Btn dir="ltr" onClick={() => onJumpToPath(item.targetPath)}>
@@ -1300,7 +1368,13 @@ export const StepItemView = memo(function StepItemView({
                         <span className="mono step-tool-name">{item.toolName}</span>
                         <span className="step-agent-summary">{item.summary}</span>
                     </span>
-                    <Tag variant={v}>{item.decision ?? item.status}</Tag>
+                    <Tag variant={v}>
+                        {t(
+                            APPROVAL_OUTCOME_LABELS[item.decision ?? item.status] ??
+                                item.decision ??
+                                item.status,
+                        )}
+                    </Tag>
                 </div>
             );
         }
@@ -1319,7 +1393,7 @@ export const StepItemView = memo(function StepItemView({
                                   : "neutral"
                         }
                     >
-                        {item.level}
+                        {t(NOTICE_LEVEL_LABELS[item.level] ?? item.level)}
                     </Tag>
                     <span>{item.text}</span>
                 </div>

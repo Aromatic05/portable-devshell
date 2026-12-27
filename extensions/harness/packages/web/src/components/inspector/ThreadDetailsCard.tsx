@@ -59,17 +59,6 @@ const EMPTY_PORTS: readonly C.ListeningPortEntry[] = [];
 const ESC_BLOCKING_OVERLAY_SEL =
     '.ui-dialog, [role="dialog"], [role="menu"], .find-bar, .fv-find-bar, .popover-menu-panel, .trigger-popover, .step-edit-choice';
 
-const bgStatusLabel = (status: C.ThreadBackgroundStatus, tr: (k: string) => string): string =>
-    status === "running"
-        ? tr("Running")
-        : status === "waiting"
-          ? tr("Waiting")
-          : status === "queued"
-            ? tr("Queued")
-            : status === "failed"
-              ? tr("Failed")
-              : tr("Done");
-
 const EXEC_MODES: readonly [C.ExecutionMode, string][] = [
     ["devshell-strict", "Full DevShell"],
     ["local-hybrid", "Hybrid"],
@@ -879,7 +868,7 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                                         variant={Fmt.getBackgroundStatusTagVariant(sub.status)}
                                         mono
                                     >
-                                        {bgStatusLabel(sub.status, t)}
+                                        {Fmt.formatBackgroundStatusLabel(sub.status)}
                                     </Tag>
                                 </button>
                             ))}

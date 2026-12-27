@@ -26,6 +26,11 @@ describe("Harness WebUI zh-CN i18n", () => {
         expect(t("Load more ({remaining})", { remaining: 15 })).toBe("加载更多 (15)");
         expect(t("Workspace surfaces")).toBe("工作区面板开关");
         expect(t("New thread")).toBe("新建对话");
+        expect(t("run")).toBe("运行");
+        expect(t("err")).toBe("错误");
+        expect(t("Waiting for approval")).toBe("等待审批");
+        expect(t("Approved (session)")).toBe("已批准（本会话）");
+        expect(t("Earlier turns not loaded")).toBe("尚有更早的对话未加载");
     });
 
     it("translates Sidebar, ChatComposer, DiffPanel, and switches live via SettingsModal", async () => {
@@ -53,8 +58,6 @@ describe("Harness WebUI zh-CN i18n", () => {
                 approvalProfile="supervised"
                 executionMode="local-hybrid"
                 instanceName="local"
-                leftActionLabel="Spawn subagent"
-                onLeftAction={vi.fn()}
                 onSelectModel={vi.fn()}
                 onToggleFavoriteModel={vi.fn()}
                 onChangeReasoningEffort={vi.fn()}

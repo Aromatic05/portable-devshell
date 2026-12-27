@@ -330,6 +330,12 @@ describe("Bots & Channels Hub, Triggers & ThreadDetailsCard Automation", () => {
         T.fillPh("-100123456 or ops", "-100777", mf);
         T.clickBtn("Save Binding", mf);
         T.clickBtn("Remove binding Ops Group", detail);
+        expect(
+            socket.commands.some(
+                (c) => c.type === "channel_binding.delete" && c.bindingId === "bind-1",
+            ),
+        ).toBe(false);
+        T.clickBtn("Confirm Remove", detail);
         await socket.waitMatch({
             type: "channel_binding.upsert",
             threadId: "t-bot-1",
@@ -356,8 +362,14 @@ describe("Bots & Channels Hub, Triggers & ThreadDetailsCard Automation", () => {
         );
         T.clickId("fire-trigger-trig-cb-1", cbRow);
         T.clickRole("switch", "Toggle trigger GitHub Release Callback", cbRow);
+        T.clickBtn("Delete trigger GitHub Release Callback", cbRow);
+        expect(
+            socket.commands.some((c) => c.type === "trigger.delete" && c.triggerId === "trig-cb-1"),
+        ).toBe(false);
+        T.clickBtn("Confirm Delete", cbRow);
         await socket.wait({ type: "trigger.fire", triggerId: "trig-cb-1" });
         await socket.wait({ type: "trigger.set_enabled", triggerId: "trig-cb-1", enabled: false });
+        await socket.wait({ type: "trigger.delete", triggerId: "trig-cb-1" });
 
         T.clickId("add-trigger-btn-t-bot-1", detail);
         const tf = T.byId("add-trigger-form-t-bot-1", detail);

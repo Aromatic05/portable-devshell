@@ -397,6 +397,11 @@
     opacity: 0.45;
     cursor: not-allowed;
 }
+.turn-restore-confirm {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
 .process-reasoning-body {
     padding: 6px 10px;
     margin-left: 14px;
@@ -1455,6 +1460,37 @@
 }
 .turn-minimap-rail::-webkit-scrollbar {
     display: none;
+}
+.turn-minimap-older {
+    width: 24px;
+    height: 16px;
+    padding: 0;
+    margin-bottom: 2px;
+    border: none;
+    background: transparent;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    cursor: pointer;
+}
+.turn-minimap-older:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+.turn-minimap-older-dots {
+    width: 10px;
+    height: 2px;
+    border-radius: 999px;
+    border-top: 2px dotted var(--accent-blue, var(--text-secondary));
+    opacity: 0.75;
+    transition:
+        width 120ms ease,
+        opacity 120ms ease;
+}
+.turn-minimap-older:hover:not(:disabled) .turn-minimap-older-dots,
+.turn-minimap-older:focus-visible .turn-minimap-older-dots {
+    width: 16px;
+    opacity: 1;
 }
 .turn-minimap-tick {
     width: 24px;

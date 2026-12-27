@@ -133,7 +133,6 @@ export interface ChatViewProps {
     onResync: () => void;
     onApplyToken: (token: string) => void;
     onClearToken: () => void;
-    onOpenSpawnModal: () => void;
     onOpenNewProject: () => void;
     onOpenProjectSettings: (projectId: string, tab?: "general" | "automation") => void;
     onOpenSettings: (tab: "general" | "providers" | "memory") => void;
@@ -343,7 +342,6 @@ export function ChatView(p: ChatViewProps) {
         onResync,
         onApplyToken,
         onClearToken,
-        onOpenSpawnModal,
         onOpenNewProject,
         onOpenProjectSettings,
         onOpenSettings,
@@ -813,7 +811,6 @@ export function ChatView(p: ChatViewProps) {
             const id = activeThread?.id;
             const handlers: Partial<Record<NonNullable<TriggerSuggestion["action"]>, () => void>> =
                 {
-                    spawn: onOpenSpawnModal,
                     diff: onOpenDiffSheet,
                     memory: () => onOpenSettings("memory"),
                     usage: () => onOpenSettings("providers"),
@@ -876,6 +873,24 @@ export function ChatView(p: ChatViewProps) {
     );
     const handleSendPrompt = useStableCallback((prompt: string) => {
         if (activeThread) onSendMessage(activeThread.id, prompt, "followUp", effExecMode);
+    });
+    const handleLoadOlderItems = useStableCallback(() => {
+        if (!activeThread || !onLoadOlderItems || !threadDetail?.hasMoreItems || loadingOlder)
+            return;
+        const beforeSeq = threadDetail.oldestItemSeq ?? items[0]?.seq ?? 0;
+        if (!beforeSeq) return;
+        if (transcriptRef.current) {
+            stickyRef.current = false;
+            prependScrollRef.current = {
+                threadId: activeThread.id,
+                scrollHeight: transcriptRef.current.scrollHeight,
+                scrollTop: transcriptRef.current.scrollTop,
+            };
+        }
+        setLoadingOlder(true);
+        void Promise.resolve(onLoadOlderItems(activeThread.id, beforeSeq)).finally(() =>
+            setLoadingOlder(false),
+        );
     });
 
     const connPill =
@@ -1451,6 +1466,9 @@ export function ChatView(p: ChatViewProps) {
                 <TurnMinimap
                     entries={minimapEntries}
                     activeTurnKey={effectiveActiveTurnKey}
+                    hasOlderItems={Boolean(threadDetail?.hasMoreItems && onLoadOlderItems)}
+                    loadingOlder={loadingOlder}
+                    onLoadOlder={handleLoadOlderItems}
                     onSelectTurn={handleSelectMinimapTurn}
                 />
 
@@ -1481,23 +1499,7 @@ export function ChatView(p: ChatViewProps) {
                                     variant="secondary"
                                     testId="load-older-items-btn"
                                     disabled={loadingOlder}
-                                    onClick={() => {
-                                        const beforeSeq =
-                                            threadDetail.oldestItemSeq ?? items[0]?.seq ?? 0;
-                                        if (!beforeSeq || loadingOlder) return;
-                                        if (transcriptRef.current) {
-                                            stickyRef.current = false;
-                                            prependScrollRef.current = {
-                                                threadId: activeThread.id,
-                                                scrollHeight: transcriptRef.current.scrollHeight,
-                                                scrollTop: transcriptRef.current.scrollTop,
-                                            };
-                                        }
-                                        setLoadingOlder(true);
-                                        void Promise.resolve(
-                                            onLoadOlderItems(activeThread.id, beforeSeq),
-                                        ).finally(() => setLoadingOlder(false));
-                                    }}
+                                    onClick={handleLoadOlderItems}
                                 >
                                     {loadingOlder ? t("Loading...") : t("Load earlier messages")}
                                 </Btn>
@@ -1753,7 +1755,6 @@ export function ChatView(p: ChatViewProps) {
                         isRemoteWorkspace={isRemote(activeThread.target.instance, instances)}
                         instanceName={activeThread.target.instance}
                         worktreeBranch={activeThread.target.worktree?.branch}
-                        leftActionLabel={t("Spawn subagent")}
                         availableCommands={threadDetail?.availableCommands ?? []}
                         skills={skills}
                         queuedTurns={queuedTurns}
@@ -1778,7 +1779,6 @@ export function ChatView(p: ChatViewProps) {
                                 onCopyPath={onCopyPath}
                             />
                         }
-                        onLeftAction={onOpenSpawnModal}
                         onSelectModel={(did, m) => onSelectModel(activeThread.id, did, m)}
                         onToggleFavoriteModel={onToggleFavoriteModel}
                         onRefreshModels={onRefreshDriverModels}

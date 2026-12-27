@@ -53,8 +53,6 @@ const makeComposerProps = (o?: Partial<ChatComposerProps>): ChatComposerProps =>
     approvalProfile: "supervised",
     executionMode: "local-hybrid",
     instanceName: "local",
-    leftActionLabel: "Spawn",
-    onLeftAction: vi.fn(),
     onSelectModel: vi.fn(),
     onToggleFavoriteModel: vi.fn(),
     onChangeReasoningEffort: vi.fn(),

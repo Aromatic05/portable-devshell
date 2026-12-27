@@ -158,6 +158,21 @@ export function getRunStateDotClass(state: RunState): string {
     return "status-dot status-dot--running";
 }
 
+const RUN_STATE_LABELS: Record<RunState, string> = {
+    idle: "Idle",
+    queued: "Queued",
+    starting: "Starting",
+    running: "Running",
+    waiting_approval: "Waiting for approval",
+    settling: "Settling",
+    completed: "Completed",
+    failed: "Failed",
+    aborted: "Aborted",
+    interrupted: "Interrupted",
+};
+
+export const formatRunStateLabel = (state: RunState): string => t(RUN_STATE_LABELS[state] ?? state);
+
 export function computeWorkGroupElapsedMs(
     items: readonly StepItem[],
     turn?: TurnRecord,
@@ -692,3 +707,14 @@ export function getBackgroundStatusTagVariant(
     if (status === "failed") return "rose";
     return "emerald";
 }
+
+const BG_STATUS_LABELS: Record<ThreadBackgroundStatus, string> = {
+    running: "Running",
+    waiting: "Waiting",
+    queued: "Queued",
+    done: "Done",
+    failed: "Failed",
+};
+
+export const formatBackgroundStatusLabel = (status: ThreadBackgroundStatus): string =>
+    t(BG_STATUS_LABELS[status] ?? status);

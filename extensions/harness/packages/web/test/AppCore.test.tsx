@@ -811,4 +811,59 @@ describe("AppCore: Endpoints, Sidebar, Composer, Popovers, Shortcuts & Mobile", 
         await waitFor(() => T.noId("collapsed-turn-turn-3"));
         expect(document.querySelector('[data-item-id="a-3"]')).toBeInTheDocument();
     });
+
+    it("renders TurnMinimap top older-turns indicator when hasMoreItems is true and invokes onLoadOlderItems on click", () => {
+        const onLoadOlderItems = vi.fn();
+        const turn1 = T.makeTurn({ id: "turn-only", inputText: "Latest turn prompt" });
+        const props = T.makeChatViewProps({
+            onLoadOlderItems,
+            threadDetail: {
+                threadId: "t-main",
+                turns: [turn1],
+                queuedTurns: [],
+                items: [
+                    {
+                        ...T.msgStep("user_message", "u-only", "Latest turn prompt", 25),
+                        turnId: turn1.id,
+                    },
+                    {
+                        ...T.msgStep("assistant_message", "a-only", "Latest answer", 26),
+                        turnId: turn1.id,
+                    },
+                ],
+                children: [],
+                diff: [],
+                diffComments: [],
+                availableCommands: [],
+                triggers: [],
+                channelBindings: [],
+                hydrated: true,
+                lastSeq: 26,
+                hasMoreItems: true,
+                oldestItemSeq: 25,
+            },
+        });
+
+        const { rerender } = render(<ChatView {...props} />);
+        const minimap = T.byId("turn-minimap");
+        const olderBtn = T.byId("turn-minimap-older", minimap);
+        fireEvent.mouseEnter(olderBtn);
+        T.hasTexts(
+            T.byId("turn-minimap-card", minimap),
+            "Earlier turns not loaded",
+            "Click to load earlier messages",
+        );
+        T.click(olderBtn);
+        expect(onLoadOlderItems).toHaveBeenCalledWith("t-main", 25);
+
+        // When older items finish loading (hasMoreItems -> false), stale older tooltip must disappear
+        rerender(
+            <ChatView
+                {...props}
+                threadDetail={{ ...props.threadDetail!, hasMoreItems: false, oldestItemSeq: 1 }}
+            />,
+        );
+        T.noId("turn-minimap-older");
+        T.noId("turn-minimap-card");
+    });
 });

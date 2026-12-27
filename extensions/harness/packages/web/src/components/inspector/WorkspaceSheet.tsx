@@ -17,6 +17,7 @@ import {
     buildThreadTree,
     extractThreadActivityFromItems,
     flattenThreadTree,
+    formatBackgroundStatusLabel,
     formatDriverLabel,
     formatElapsedDuration,
     formatRelativeTime,
@@ -30,7 +31,15 @@ import { useI18n } from "../../lib/i18n.js";
 import "../../styles/panels.css";
 import * as Ic from "../ui/Icons.js";
 import { Textarea } from "../ui/Input.js";
-import { Btn, Dot, IconBtn, Tag, useAsyncAction, useDebouncedQuery } from "../ui/Primitives.js";
+import {
+    Btn,
+    ConfirmButton,
+    Dot,
+    IconBtn,
+    Tag,
+    useAsyncAction,
+    useDebouncedQuery,
+} from "../ui/Primitives.js";
 import { WorkspaceFilesTab } from "./WorkspaceFilesTab.js";
 
 const LazyDiffPanel = lazy(() => import("./DiffPanel.js").then((m) => ({ default: m.DiffPanel })));
@@ -84,7 +93,6 @@ export interface WorkspaceSheetProps {
     onToggleWide: () => void;
     onCloseSheet: () => void;
     onSelectThread: (threadId: string) => void;
-    onOpenSpawnModal: () => void;
     onOpenNewThread: (projectId?: string) => void;
     onToggleDiffIgnoreWhitespace?: (ignore: boolean) => void;
     onChangeCompareBaseRef?: (baseRef: string | undefined) => void;
@@ -313,7 +321,6 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
         onToggleWide,
         onCloseSheet,
         onSelectThread,
-        onOpenSpawnModal,
         onOpenNewThread,
         onToggleDiffIgnoreWhitespace,
         onChangeCompareBaseRef,
@@ -588,14 +595,15 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
                         </IconBtn>
                     )}
                     {th.lifecycle === "alive" && th.parentThreadId && (
-                        <IconBtn
-                            label={`Terminate ${th.path}`}
-                            onClick={() =>
-                                void onSafe(client.terminateThread(th.id, "Terminated from WebUI"))
+                        <ConfirmButton
+                            iconOnly
+                            ariaLabel={`Terminate ${th.path}`}
+                            confirmLabel={t("Confirm Terminate")}
+                            icon={<Ic.TrashIcon size={12} />}
+                            onConfirm={() =>
+                                onSafe(client.terminateThread(th.id, "Terminated from WebUI"))
                             }
-                        >
-                            <Ic.TrashIcon size={12} />
-                        </IconBtn>
+                        />
                     )}
                 </div>
             </div>
@@ -608,13 +616,6 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
                 <span className="settings-subhead">
                     {t("Session Tree ({count})", { count: sessionNodes.length })}
                 </span>
-                <Btn
-                    icon={<Ic.PlusIcon size={12} />}
-                    disabled={!activeThread}
-                    onClick={onOpenSpawnModal}
-                >
-                    {t("Spawn Subagent")}
-                </Btn>
             </div>
             {!sessionNodes.length && !nativeActivity.subagents.length ? (
                 <div className="empty-panel-state">
@@ -667,7 +668,7 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
                                                     )}
                                                     mono
                                                 >
-                                                    {sub.status}
+                                                    {formatBackgroundStatusLabel(sub.status)}
                                                 </Tag>
                                             </div>
                                             <div className="context-subagent-meta">

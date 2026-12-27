@@ -640,7 +640,7 @@ describe("WorkspaceSheet Diff/Files, TerminalDrawer, BranchToolbar & ThreadDetai
             "Native Subagents (2)",
             "Codebase Researcher",
             "conv-wai",
-            "running",
+            "Running",
         );
     });
 
@@ -914,5 +914,85 @@ describe("WorkspaceSheet Diff/Files, TerminalDrawer, BranchToolbar & ThreadDetai
             />,
         );
         expect(T.byId("thread-details-card")).not.toHaveTextContent("Thread A Worker");
+    });
+
+    it("requires 2-step confirmation for StepItemView Restore checkpoint and WorkspaceSheet subagent termination", async () => {
+        const onRollbackTurn = vi.fn();
+        const turn = T.makeTurn({ id: "turn-rb", checkpointRef: "chk-42" });
+        const stepItem = T.msgStep("assistant_message", "a-rb", "Done!", 2, T1);
+        const { rerender, unmount } = render(
+            <StepItemView
+                {...STEP_CB}
+                item={stepItem}
+                turn={turn}
+                showTurnFooter
+                canRollback
+                onRollbackTurn={onRollbackTurn}
+            />,
+        );
+
+        T.clickBtn("Restore checkpoint");
+        expect(onRollbackTurn).not.toHaveBeenCalled();
+        const confirmWrap = T.byId("turn-restore-confirm");
+        T.clickBtn("Cancel", confirmWrap);
+        expect(onRollbackTurn).not.toHaveBeenCalled();
+        T.noId("turn-restore-confirm");
+
+        // If canRollback drops to false while confirmation is armed, confirmation must dismiss & reset
+        T.clickBtn("Restore checkpoint");
+        T.byId("turn-restore-confirm");
+        rerender(
+            <StepItemView
+                {...STEP_CB}
+                item={stepItem}
+                turn={turn}
+                showTurnFooter
+                canRollback={false}
+                onRollbackTurn={onRollbackTurn}
+            />,
+        );
+        T.noId("turn-restore-confirm");
+        rerender(
+            <StepItemView
+                {...STEP_CB}
+                item={stepItem}
+                turn={turn}
+                showTurnFooter
+                canRollback
+                onRollbackTurn={onRollbackTurn}
+            />,
+        );
+        T.noId("turn-restore-confirm");
+
+        T.clickBtn("Restore checkpoint");
+        T.clickBtn("Confirm Restore", T.byId("turn-restore-confirm"));
+        expect(onRollbackTurn).toHaveBeenCalledWith("turn-rb");
+        unmount();
+
+        const terminateThread = vi.fn(async () => ({ ok: true }));
+        const mainThread = T.makeThread({ id: "t-main", path: "/s1/main" });
+        const childThread = T.makeThread({
+            id: "t-sub",
+            path: "/s1/main/worker",
+            parentThreadId: "t-main",
+            parentPath: "/s1/main",
+        });
+        render(
+            <WorkspaceSheet
+                {...T.makeWorkspaceSheetProps({
+                    tabs: [{ id: "tab-sub", kind: "subagents" }],
+                    activeTabId: "tab-sub",
+                    client: { terminateThread } as unknown as HarnessClient,
+                    activeThread: mainThread,
+                    allThreads: [mainThread, childThread],
+                })}
+            />,
+        );
+        T.clickBtn("Terminate /s1/main/worker");
+        expect(terminateThread).not.toHaveBeenCalled();
+        T.clickBtn("Confirm Terminate");
+        await waitFor(() =>
+            expect(terminateThread).toHaveBeenCalledWith("t-sub", "Terminated from WebUI"),
+        );
     });
 });

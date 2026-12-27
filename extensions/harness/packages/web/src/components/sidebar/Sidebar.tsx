@@ -52,7 +52,6 @@ export interface SidebarProps {
     onOpenSettings: (tab: SettingsTabId) => void;
     onTogglePinThread: (thread: C.ThreadRecord) => void;
     onRenameThread: (threadId: string, title: string) => void;
-    onSpawnSubagent: (thread: C.ThreadRecord) => void;
     onArchiveThread: (threadId: string, archived?: boolean) => void;
     onUnarchiveThread?: (threadId: string) => void;
     onSettleThread?: (threadId: string, unsettle?: boolean) => void;
@@ -268,7 +267,6 @@ function SidebarContextMenu({
                         tr("Regenerate Title"),
                         () => p.onRegenerateTitle!(t.id),
                     ],
-                    [<Ic.PlusIcon size={13} />, tr("Spawn Subagent"), () => p.onSpawnSubagent(t)],
                     p.onSettleThread &&
                         (t.lifecycle === "settled" || alive) && [
                             t.lifecycle === "settled" ? (
@@ -758,7 +756,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                                     {Fmt.isThreadActiveRunState(t.runState) && (
                                         <span
                                             className={`${Fmt.getRunStateDotClass(t.runState)} subagent-live-dot`}
-                                            title={t.runState}
+                                            title={Fmt.formatRunStateLabel(t.runState)}
                                         />
                                     )}
                                 </span>
@@ -791,11 +789,11 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                                         </span>
                                     ) : t.runState === "running" ? (
                                         <span className="subagent-status-chip subagent-status-chip--running">
-                                            run
+                                            {tr("run")}
                                         </span>
                                     ) : t.runState === "failed" ? (
                                         <span className="subagent-status-chip subagent-status-chip--failed">
-                                            err
+                                            {tr("err")}
                                         </span>
                                     ) : t.runState === "completed" ? (
                                         <Ic.CheckIcon size={11} className="subagent-done-icon" />
@@ -966,7 +964,7 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                                         ) : Fmt.isThreadActiveRunState(t.runState) ? (
                                             <span
                                                 className={Fmt.getRunStateDotClass(t.runState)}
-                                                title={t.runState}
+                                                title={Fmt.formatRunStateLabel(t.runState)}
                                             />
                                         ) : t.runState === "completed" ? (
                                             <span

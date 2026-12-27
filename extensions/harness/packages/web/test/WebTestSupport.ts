@@ -334,7 +334,7 @@ const APP_PROJ = makeProject({
 });
 export const makeSidebarProps = (o?: Partial<SidebarProps>): SidebarProps => ({
     ...fnMap<SidebarProps>(
-        "onSelectThread onOpenLaunchpad onToggleTheme onToggleCollapse onOpenNewThread onOpenNewProject onOpenProjectSettings onDeleteProject onOpenSettings onTogglePinThread onRenameThread onSpawnSubagent onArchiveThread onDeleteThread onCopyPath onCloseMobile",
+        "onSelectThread onOpenLaunchpad onToggleTheme onToggleCollapse onOpenNewThread onOpenNewProject onOpenProjectSettings onDeleteProject onOpenSettings onTogglePinThread onRenameThread onArchiveThread onDeleteThread onCopyPath onCloseMobile",
     ),
     connectionState: "connected",
     projects: [APP_PROJ],
@@ -365,7 +365,7 @@ export const makeThreadDetailsProps = (
 });
 export const makeWorkspaceSheetProps = (o?: Partial<WorkspaceSheetProps>): WorkspaceSheetProps => ({
     ...fnMap<WorkspaceSheetProps>(
-        "onSelectTab onAddLauncherTab onOpenPanelInActiveTab onCloseTab onToggleWide onCloseSheet onSelectThread onOpenSpawnModal onOpenNewThread onRefreshDiffAndVcs onRefreshDiff",
+        "onSelectTab onAddLauncherTab onOpenPanelInActiveTab onCloseTab onToggleWide onCloseSheet onSelectThread onOpenNewThread onRefreshDiffAndVcs onRefreshDiff",
     ),
     ...mapVal<WorkspaceSheetProps>("allThreads drivers instances diffFiles diffComments", () => []),
     open: true,
@@ -382,7 +382,7 @@ export const makeChatViewProps = (o?: Partial<ChatViewProps>): ChatViewProps => 
     const thread = makeThread();
     return {
         ...fnMap<ChatViewProps>(
-            "onCloseFind onSelectThread onSendMessage onLaunchpadSend onOpenScratchSession onAbortThread onRollbackTurn onCompactThread onClearThread onForkThread onSelectModel onToggleFavoriteModel onRefreshDriverModels onChangeReasoningEffort onChangeApprovalProfile onChangeExecutionMode onSteerQueuedTurn onEditQueuedTurn onCancelQueuedTurn onConsumePendingScript onRefreshVcs onSwitchInstance onToggleWorktree onOpenFile onRunCommand onResync onApplyToken onClearToken onOpenSpawnModal onOpenNewProject onOpenProjectSettings onOpenSettings onOpenCommandPalette onToggleSidebarCollapse onToggleDetails onCloseDetails onToggleTerminal onToggleSheet onOpenDiffSheet onOpenSubagentsSheet onToggleMobileSidebar onCopyPath onRefreshDriverUsage onResolveApproval onSwitchBranch onSearchWorkspaceFiles onUploadAttachment onRunTerminalCommand",
+            "onCloseFind onSelectThread onSendMessage onLaunchpadSend onOpenScratchSession onAbortThread onRollbackTurn onCompactThread onClearThread onForkThread onSelectModel onToggleFavoriteModel onRefreshDriverModels onChangeReasoningEffort onChangeApprovalProfile onChangeExecutionMode onSteerQueuedTurn onEditQueuedTurn onCancelQueuedTurn onConsumePendingScript onRefreshVcs onSwitchInstance onToggleWorktree onOpenFile onRunCommand onResync onApplyToken onClearToken onOpenNewProject onOpenProjectSettings onOpenSettings onOpenCommandPalette onToggleSidebarCollapse onToggleDetails onCloseDetails onToggleTerminal onToggleSheet onOpenDiffSheet onOpenSubagentsSheet onToggleMobileSidebar onCopyPath onRefreshDriverUsage onResolveApproval onSwitchBranch onSearchWorkspaceFiles onUploadAttachment onRunTerminalCommand",
         ),
         ...mapVal<ChatViewProps>("favoriteModels skills pendingApprovals diffFiles", () => []),
         ...mapVal<ChatViewProps>("sidebarCollapsed terminalOpen sheetOpen findOpen", () => false),

@@ -57,7 +57,7 @@ export interface ChatComposerProps {
     isRemoteWorkspace?: boolean;
     instanceName: string;
     worktreeBranch?: string;
-    leftActionLabel: string;
+    leftActionLabel?: string;
     availableCommands?: readonly C.SlashCommandDescriptor[];
     skills?: readonly C.SlashCommandDescriptor[];
     queuedTurns?: readonly C.TurnRecord[];
@@ -67,7 +67,7 @@ export interface ChatComposerProps {
     branchSlot?: ReactNode;
     historyScopeKey?: string;
     onModelPickerOpenChange?: (open: boolean) => void;
-    onLeftAction: () => void;
+    onLeftAction?: () => void;
     onSelectModel: (driverInstanceId: string, model?: string) => void;
     onToggleFavoriteModel: (driverInstanceId: string, model: string) => void;
     onChangeReasoningEffort: (effort: C.ReasoningEffort) => void;
@@ -106,7 +106,6 @@ const SLASH_SPECS = parseTable(`
 /settle|Mark this thread settled or reopen it|settle|t
 /snooze|Snooze this thread for N minutes (default 60)|snooze|ta|<mins>
 /title|Regenerate thread title automatically|title|t
-/spawn|Spawn a child subagent for delegated work|spawn|t
 /diff|Open the Diff panel to inspect workspace changes|diff|t
 /memory|Browse and manage persistent Harness memories|memory|
 /rollback|Restore conversation to the previous turn checkpoint|rollback|tr
@@ -1206,16 +1205,18 @@ export function ChatComposer(p: ChatComposerProps) {
 
                 <div className="composer-inner-bar">
                     <div className="composer-inner-left">
-                        <button
-                            type="button"
-                            className="composer-icon-btn"
-                            aria-label={leftActionLabel}
-                            title={leftActionLabel}
-                            disabled={disabled}
-                            onClick={onLeftAction}
-                        >
-                            <Ic.PlusIcon size={15} />
-                        </button>
+                        {leftActionLabel && onLeftAction && (
+                            <button
+                                type="button"
+                                className="composer-icon-btn"
+                                aria-label={leftActionLabel}
+                                title={leftActionLabel}
+                                disabled={disabled}
+                                onClick={onLeftAction}
+                            >
+                                <Ic.PlusIcon size={15} />
+                            </button>
+                        )}
                         {onUploadAttachment && (
                             <>
                                 <input

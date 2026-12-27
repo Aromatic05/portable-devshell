@@ -563,12 +563,13 @@ function SessionChannelsSection({
                                     )}
                                     <Tag>{b.replyMode}</Tag>
                                 </div>
-                                <IconBtn
-                                    label={`Remove binding ${lbl}`}
-                                    onClick={() => void onDelete?.(b.id)}
-                                >
-                                    <Ic.TrashIcon size={12} />
-                                </IconBtn>
+                                <ConfirmButton
+                                    iconOnly
+                                    ariaLabel={`Remove binding ${lbl}`}
+                                    confirmLabel={t("Confirm Remove")}
+                                    icon={<Ic.TrashIcon size={12} />}
+                                    onConfirm={() => onDelete?.(b.id)}
+                                />
                             </div>
                         );
                     })}
@@ -832,12 +833,13 @@ function SessionTriggersSection({
                                         >
                                             {t("Fire Now")}
                                         </Btn>
-                                        <IconBtn
-                                            label={`Delete trigger ${tr.label}`}
-                                            onClick={() => void onDelete?.(tr.id)}
-                                        >
-                                            <Ic.TrashIcon size={12} />
-                                        </IconBtn>
+                                        <ConfirmButton
+                                            iconOnly
+                                            ariaLabel={`Delete trigger ${tr.label}`}
+                                            confirmLabel={t("Confirm Delete")}
+                                            icon={<Ic.TrashIcon size={12} />}
+                                            onConfirm={() => onDelete?.(tr.id)}
+                                        />
                                     </div>
                                 </div>
                                 {cid && (

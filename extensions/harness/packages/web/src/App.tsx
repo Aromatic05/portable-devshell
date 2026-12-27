@@ -49,9 +49,6 @@ const LazySettingsModal = lazy(() =>
 const LazyShortcutsModal = lazy(() =>
     import("./components/modals/ShortcutsModal.js").then((m) => ({ default: m.ShortcutsModal })),
 );
-const LazySpawnChildModal = lazy(() =>
-    import("./components/modals/SpawnChildModal.js").then((m) => ({ default: m.SpawnChildModal })),
-);
 
 export interface AppProps {
     client?: HarnessClient;
@@ -61,8 +58,7 @@ type ModalState =
     | { kind: "settings"; tab: SettingsTabId }
     | { kind: "project-settings"; projectId: string; subTab: ProjectSettingsSectionId }
     | { kind: "palette"; view: CommandPaletteInitialView }
-    | { kind: "new-thread"; projectId?: string }
-    | { kind: "spawn"; parentThread: C.ThreadRecord };
+    | { kind: "new-thread"; projectId?: string };
 
 function extractId(
     res: C.JsonValue,
@@ -936,9 +932,6 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
             await fn(...args);
         };
     const openSettings = (tab: SettingsTabId) => setModal({ kind: "settings", tab });
-    const openSpawnActive = () => {
-        if (activeThread) setModal({ kind: "spawn", parentThread: activeThread });
-    };
     const togglePin = (th: C.ThreadRecord) => {
         const nextPinned = !(th.pinned || pinnedSet.has(th.id));
         const applyPin = (val: boolean) => {
@@ -1150,7 +1143,6 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 onRenameThread={(threadId, title) =>
                     void safe(client.updateThread({ threadId, title }))
                 }
-                onSpawnSubagent={(parentThread) => setModal({ kind: "spawn", parentThread })}
                 onArchiveThread={archiveThreadAction}
                 onUnarchiveThread={(threadId) => archiveThreadAction(threadId, false)}
                 onSettleThread={settleThreadAction}
@@ -1371,7 +1363,6 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                             client.disconnect();
                             client.connect();
                         }}
-                        onOpenSpawnModal={openSpawnActive}
                         onOpenNewProject={openAddProject}
                         onOpenProjectSettings={openProjectSettings}
                         onOpenSettings={openSettings}
@@ -1491,7 +1482,6 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                         onToggleWide={() => setSheetWide((p) => !p)}
                         onCloseSheet={() => setSheetOpen(false)}
                         onSelectThread={selectThread}
-                        onOpenSpawnModal={openSpawnActive}
                         onOpenNewThread={openLaunchpadForProject}
                         onRefreshDiffAndVcs={refreshDiffAndVcs}
                         onRefreshDiff={(tid) => {
@@ -1544,7 +1534,6 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                         onSelectThread={selectThread}
                         onOpenNewThread={openLaunchpadForProject}
                         onOpenProjectSettings={openProjectSettings}
-                        onOpenSpawnModal={openSpawnActive}
                         onOpenSettings={openSettings}
                         onToggleTheme={toggleTheme}
                         onToggleThreadDetails={() => setDetailsOpen((p) => !p)}
@@ -1633,44 +1622,6 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                                 firstTid ??= tid;
                             }
                             if (firstTid) selectThread(firstTid);
-                        }}
-                    />
-                </Suspense>
-            )}
-
-            {modal.kind === "spawn" && (
-                <Suspense fallback={null}>
-                    <LazySpawnChildModal
-                        open
-                        parentThread={modal.parentThread}
-                        drivers={state.drivers}
-                        onClose={closeModal}
-                        onSubmit={async (i) => {
-                            const tid = extractId(
-                                await client.createThread({
-                                    projectId: i.parentThread.projectId,
-                                    sid: i.parentThread.sid,
-                                    parentThreadId: i.parentThread.id,
-                                    name: i.name,
-                                    title: i.name,
-                                    origin: "user",
-                                    driverInstanceId: i.driverInstanceId,
-                                    executionMode: i.executionMode,
-                                    worktree: i.worktree,
-                                }),
-                                "threadId",
-                                "thread",
-                            );
-                            if (tid) {
-                                selectThread(tid);
-                                if (i.task)
-                                    await client.sendMessage({
-                                        threadId: tid,
-                                        message: i.task,
-                                        mode: "followUp",
-                                        executionMode: i.executionMode,
-                                    });
-                            }
                         }}
                     />
                 </Suspense>

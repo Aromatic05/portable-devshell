@@ -35,7 +35,6 @@ export interface CommandPaletteProps {
     onSelectThread: (threadId: string) => void;
     onOpenNewThread: (projectId?: string) => void;
     onOpenProjectSettings: (projectId: string) => void;
-    onOpenSpawnModal: () => void;
     onOpenSettings: (tab: SettingsTabId) => void;
     onToggleTheme: () => void;
     onToggleThreadDetails: () => void;
@@ -290,7 +289,6 @@ export function CommandPalette(props: CommandPaletteProps) {
         onSelectThread,
         onOpenNewThread,
         onOpenProjectSettings,
-        onOpenSpawnModal,
         onOpenSettings,
         onToggleTheme,
         onToggleThreadDetails,
@@ -572,16 +570,6 @@ export function CommandPalette(props: CommandPaletteProps) {
                     <Ic.SearchIcon size={14} />,
                     closeThen(onOpenFindInThread),
                     "Ctrl+F",
-                    true,
-                ],
-                [
-                    "act-spawn",
-                    "Spawn Subagent",
-                    "Delegate a task to a child agent",
-                    "spawn child subagent delegate agent",
-                    <Ic.PlusIcon size={14} />,
-                    closeThen(onOpenSpawnModal),
-                    undefined,
                     true,
                 ],
                 [

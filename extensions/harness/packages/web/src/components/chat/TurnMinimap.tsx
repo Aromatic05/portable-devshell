@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { useI18n } from "../../lib/i18n.js";
 
 export interface TurnMinimapEntry {
@@ -12,18 +12,29 @@ export interface TurnMinimapEntry {
 export interface TurnMinimapProps {
     entries: readonly TurnMinimapEntry[];
     activeTurnKey?: string;
+    hasOlderItems?: boolean;
+    loadingOlder?: boolean;
+    onLoadOlder?: () => void;
     onSelectTurn: (turnKey: string, anchorItemId: string) => void;
 }
 
 export const TurnMinimap = memo(function TurnMinimap({
     entries,
     activeTurnKey,
+    hasOlderItems = false,
+    loadingOlder = false,
+    onLoadOlder,
     onSelectTurn,
 }: TurnMinimapProps) {
     const { t } = useI18n();
     const [hoveredKey, setHoveredKey] = useState<string | undefined>();
+    const [hoveredOlder, setHoveredOlder] = useState(false);
 
-    if (entries.length < 2) return null;
+    useEffect(() => {
+        if (!hasOlderItems) setHoveredOlder(false);
+    }, [hasOlderItems]);
+
+    if (entries.length < 2 && !hasOlderItems) return null;
 
     const hoveredEntry = hoveredKey ? entries.find((e) => e.turnKey === hoveredKey) : undefined;
 
@@ -32,14 +43,38 @@ export const TurnMinimap = memo(function TurnMinimap({
             className="turn-minimap"
             aria-label={t("Turn navigation")}
             data-testid="turn-minimap"
-            onMouseLeave={() => setHoveredKey(undefined)}
+            onMouseLeave={() => {
+                setHoveredKey(undefined);
+                setHoveredOlder(false);
+            }}
             onBlur={(e) => {
                 if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
                     setHoveredKey(undefined);
+                    setHoveredOlder(false);
                 }
             }}
         >
             <div className="turn-minimap-rail">
+                {hasOlderItems && (
+                    <button
+                        type="button"
+                        className="turn-minimap-older"
+                        data-testid="turn-minimap-older"
+                        aria-label={loadingOlder ? t("Loading...") : t("Load earlier messages")}
+                        disabled={loadingOlder || !onLoadOlder}
+                        onMouseEnter={() => {
+                            setHoveredKey(undefined);
+                            setHoveredOlder(true);
+                        }}
+                        onFocus={() => {
+                            setHoveredKey(undefined);
+                            setHoveredOlder(true);
+                        }}
+                        onClick={() => onLoadOlder?.()}
+                    >
+                        <span className="turn-minimap-older-dots" aria-hidden="true" />
+                    </button>
+                )}
                 {entries.map((entry, idx) => {
                     const active = entry.turnKey === activeTurnKey;
                     const label = entry.userPrompt || t("Jump to turn {n}", { n: idx + 1 });
@@ -51,8 +86,14 @@ export const TurnMinimap = memo(function TurnMinimap({
                             aria-label={label}
                             aria-current={active ? "true" : undefined}
                             data-turn-key={entry.turnKey}
-                            onMouseEnter={() => setHoveredKey(entry.turnKey)}
-                            onFocus={() => setHoveredKey(entry.turnKey)}
+                            onMouseEnter={() => {
+                                setHoveredOlder(false);
+                                setHoveredKey(entry.turnKey);
+                            }}
+                            onFocus={() => {
+                                setHoveredOlder(false);
+                                setHoveredKey(entry.turnKey);
+                            }}
                             onClick={() => onSelectTurn(entry.turnKey, entry.anchorItemId)}
                         >
                             <span className="turn-minimap-bar" aria-hidden="true" />
@@ -60,17 +101,32 @@ export const TurnMinimap = memo(function TurnMinimap({
                     );
                 })}
             </div>
-            {hoveredEntry && (
+            {hoveredOlder && hasOlderItems ? (
                 <div className="turn-minimap-card" role="tooltip" data-testid="turn-minimap-card">
-                    <div className="turn-minimap-card-prompt" dir="auto">
-                        {hoveredEntry.userPrompt || t("Earlier messages")}
+                    <div className="turn-minimap-card-prompt">
+                        {loadingOlder ? t("Loading...") : t("Earlier turns not loaded")}
                     </div>
-                    {hoveredEntry.assistantPreview && (
-                        <div className="turn-minimap-card-preview" dir="auto">
-                            {hoveredEntry.assistantPreview}
-                        </div>
-                    )}
+                    <div className="turn-minimap-card-preview">
+                        {t("Click to load earlier messages")}
+                    </div>
                 </div>
+            ) : (
+                hoveredEntry && (
+                    <div
+                        className="turn-minimap-card"
+                        role="tooltip"
+                        data-testid="turn-minimap-card"
+                    >
+                        <div className="turn-minimap-card-prompt" dir="auto">
+                            {hoveredEntry.userPrompt || t("Earlier messages")}
+                        </div>
+                        {hoveredEntry.assistantPreview && (
+                            <div className="turn-minimap-card-preview" dir="auto">
+                                {hoveredEntry.assistantPreview}
+                            </div>
+                        )}
+                    </div>
+                )
             )}
         </nav>
     );
