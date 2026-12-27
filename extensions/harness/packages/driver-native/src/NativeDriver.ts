@@ -43,7 +43,6 @@ import {
     upsertCurrentUserMessage,
     type TurnState,
 } from "./loop/StepRunner.js";
-
 export interface NativeDriverOptions {
     channelFactory?: (instance: C.DriverInstanceConfig) => ModelChannel;
     env?: Readonly<Record<string, string | undefined>>;
@@ -58,13 +57,10 @@ export interface NativeDriverOptions {
     enableProgrammaticToolCalling?: boolean;
     requireApprovalForTools?: readonly string[] | ((tool: Core.DriverToolDescriptor) => boolean);
 }
-
 export type NativeTurnContext = Core.DriverTurnContext;
-
 export class NativeDriver implements Core.EngineDriver {
     readonly kind = "native" as const;
     readonly capabilities: C.DriverCapabilities = NATIVE_DRIVER_CAPABILITIES;
-
     private readonly options: NativeDriverOptions;
     private readonly env: Readonly<Record<string, string | undefined>>;
     private readonly fetchImpl: FetchLike;
@@ -79,14 +75,12 @@ export class NativeDriver implements Core.EngineDriver {
         { readonly summary: string; readonly compactedUpToSeq: number }
     >();
     private readonly threadReplayMeta = new Map<string, Map<string, AssistantStepReplayMetadata>>();
-
     constructor(options: NativeDriverOptions = {}) {
         this.options = options;
         this.env = options.env ?? process.env;
         this.fetchImpl = options.fetchImpl ?? fetch;
         this.refreshTimeoutMs = options.refreshTimeoutMs ?? 8_000;
     }
-
     async probe(instance: C.DriverInstanceConfig): Promise<Core.DriverHealthStatus> {
         const proto = instance.apiProtocol ?? "openai-responses";
         const descs = buildNativeModelDescriptors(instance);
@@ -147,7 +141,6 @@ export class NativeDriver implements Core.EngineDriver {
             ...Core.compactObj({ auth }),
         };
     }
-
     async refreshModels(
         instance: C.DriverInstanceConfig,
         signal?: AbortSignal,
@@ -195,7 +188,6 @@ export class NativeDriver implements Core.EngineDriver {
         }
         return fallback;
     }
-
     compactConversation(
         instance: C.DriverInstanceConfig,
         thread: C.ThreadRecord,
@@ -247,7 +239,6 @@ export class NativeDriver implements Core.EngineDriver {
         });
         return { compacted: true, summary: compacted.summary };
     }
-
     async generateText(
         instance: C.DriverInstanceConfig,
         prompt: string,
@@ -284,7 +275,6 @@ export class NativeDriver implements Core.EngineDriver {
             return undefined;
         }
     }
-
     async steer(threadId: string, message: string): Promise<boolean> {
         const active = this.activeRuns.get(threadId);
         const trimmed = message.trim();
@@ -292,11 +282,9 @@ export class NativeDriver implements Core.EngineDriver {
         active.steerQueue.push(trimmed);
         return true;
     }
-
     async abort(threadId: string): Promise<void> {
         this.activeRuns.get(threadId)?.abortController.abort();
     }
-
     async rollbackConversation(
         _instance: C.DriverInstanceConfig,
         thread: C.ThreadRecord,
@@ -308,7 +296,6 @@ export class NativeDriver implements Core.EngineDriver {
         this.threadReplayMeta.delete(thread.id);
         return true;
     }
-
     async dispose(): Promise<void> {
         this.activeRuns.forEach((a) => a.abortController.abort());
         this.activeRuns.clear();
@@ -316,7 +303,6 @@ export class NativeDriver implements Core.EngineDriver {
         this.lastSeenHistory.clear();
         this.threadReplayMeta.clear();
     }
-
     async runTurn(
         instance: C.DriverInstanceConfig,
         ctx: Core.DriverTurnContext,
@@ -325,11 +311,9 @@ export class NativeDriver implements Core.EngineDriver {
         const onAbort = () => runCtrl.abort(ctx.signal.reason);
         if (ctx.signal.aborted) runCtrl.abort(ctx.signal.reason);
         else ctx.signal.addEventListener("abort", onAbort, { once: true });
-
         this.activeRuns.get(ctx.thread.id)?.abortController.abort();
         const activeRun = { steerQueue: [] as string[], abortController: runCtrl };
         this.activeRuns.set(ctx.thread.id, activeRun);
-
         const maxSteps = this.options.maxSteps ?? 64;
         const model = ctx.thread.model ?? defaultModelForInstance(instance);
         const ctxWin = ctx.thread.contextWindow ?? findKnownContextWindow(model);
@@ -372,7 +356,6 @@ export class NativeDriver implements Core.EngineDriver {
                 if (byCallId) t.meta.set(item.id, byCallId);
             }
         }
-
         let finalText = "";
         const finish = (
             status: Core.DriverTurnResult["status"],
@@ -403,7 +386,6 @@ export class NativeDriver implements Core.EngineDriver {
                     : all;
             t.toolMap = new Map(all.map((x) => [x.name, x]));
         };
-
         try {
             if (t.signal.aborted) return { status: "aborted" };
             ctx.emit({ type: "startup_phase", phase: "initializing" });
@@ -446,7 +428,6 @@ export class NativeDriver implements Core.EngineDriver {
             if (prefixIdx === -1) prefixIdx = t.history.length;
             let budgetOverride = this.options.maxCharBudget;
             let overflowCount = 0;
-
             for (let step = 0; step < maxSteps; step += 1) {
                 if (t.signal.aborted) return finish("aborted");
                 t.steerQueue.splice(0).forEach((text, i) =>
@@ -621,7 +602,6 @@ export class NativeDriver implements Core.EngineDriver {
             }
         }
     }
-
     private resolveChannel(instance: C.DriverInstanceConfig): ModelChannel {
         if (this.options.channelFactory) return this.options.channelFactory(instance);
         const proto = instance.apiProtocol ?? "openai-responses";

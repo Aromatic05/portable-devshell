@@ -11,7 +11,6 @@ import type {
     ToolCallVisibility,
     ToolDiscoveryMode,
 } from "./Primitives.js";
-
 export interface GlobalSettings {
     readonly defaultApprovalProfile: ApprovalProfile;
     readonly defaultExecutionMode: ExecutionMode;
@@ -48,9 +47,7 @@ export interface GlobalSettings {
     readonly timestampFormat: TimestampFormatMode;
     readonly updatedAt?: string;
 }
-
 export type GlobalSettingsPatch = Partial<Omit<GlobalSettings, "updatedAt">>;
-
 export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
     defaultApprovalProfile: "workspace-auto",
     defaultExecutionMode: "local-hybrid",

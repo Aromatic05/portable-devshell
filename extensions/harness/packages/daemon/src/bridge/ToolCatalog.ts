@@ -13,9 +13,7 @@ import {
     type DriverToolDescriptor,
     type DriverToolExecutionResult,
 } from "@portable-devshell/harness-driver-core";
-
 import type { EventStore } from "../storage/EventStore.js";
-
 export const MAX_AGENT_POLL_TIMEOUT_MS = 25_000;
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
 export const MAX_BRIDGE_TOOL_OUTPUT_BYTES = 24 * 1024;
@@ -31,7 +29,6 @@ export const DETACHED_TASK_HINT =
     '\n[Tip: call tool_search("task") and tool_call to inspect/manage background tasks.]';
 export const VALID_EXPOSURES = new Set(["eager", "deferred", "deferred-proxy"]);
 const BRIDGE_OFFLOAD_DIR_PREFIX = "devshell-harness-bridge-";
-
 export interface BridgeScopeGrant {
     readonly threadId: string;
     readonly sid: string;
@@ -159,7 +156,6 @@ export interface BridgeOutputCapOptions {
     readonly toolName?: string;
     readonly baseDir?: string;
 }
-
 export const okJson = (v: unknown): DriverToolExecutionResult => ({
     output: JSON.stringify(v, null, 2),
     raw: v as C.JsonValue,
@@ -176,7 +172,6 @@ export const checkOptEnum = <T extends string>(
               ok: false,
               err: `Invalid ${field} "${val}"; expected ${allowed.map((x) => `"${x}"`).join(", ")}.`,
           };
-
 function sliceUtf8(buf: Buffer, maxBytes: number, fromEnd: boolean): string {
     if (!fromEnd) {
         let end = Math.min(buf.length, Math.max(0, maxBytes));
@@ -187,7 +182,6 @@ function sliceUtf8(buf: Buffer, maxBytes: number, fromEnd: boolean): string {
     while (start > 0 && start < buf.length && (buf[start]! & 0xc0) === 0x80) start += 1;
     return buf.subarray(start).toString("utf8");
 }
-
 export function capBridgeJsonOutput(
     v: unknown,
     opts: BridgeOutputCapOptions = {},
@@ -224,7 +218,6 @@ export function capBridgeJsonOutput(
         raw: v as C.JsonValue,
     };
 }
-
 const MATCHER_PROP_DESCS: Readonly<Record<string, string>> = {
     on: "task: 'exit'|'pattern'; agent: 'idle'|'completed'|'failed'|'message'|'approval_needed'.",
     at: "ISO-8601 timestamp (kind='timer').",
@@ -281,7 +274,6 @@ function defTool(
         inputSchema: { type: "object", ...(req?.length ? { required: req } : {}), properties },
     };
 }
-
 export const UI_RENDER_TOOL = defTool(
     "ui_render",
     "Render an interactive UI card inline (metrics, tables, charts, controls, HTML/SVG).",
@@ -359,7 +351,6 @@ export const TOOL_CALL_DESCRIPTOR = defTool(
     "name:s arguments:o",
     "name",
 );
-
 export function partitionTools(
     scope: BridgeScopeGrant,
     all: readonly DriverToolDescriptor[],
@@ -384,7 +375,6 @@ export function partitionTools(
     }
     return { direct, deferred };
 }
-
 export function buildToolSearchDescriptor(
     deferred: readonly DriverToolDescriptor[],
     mode: "deferred" | "deferred-proxy",
@@ -423,7 +413,6 @@ export function buildToolSearchDescriptor(
         "query",
     );
 }
-
 export function packToolSearch(params: {
     query: string;
     candidates: readonly DriverToolDescriptor[];
@@ -474,7 +463,6 @@ export function packToolSearch(params: {
     const payload = make(tools, omittedSchemas, omittedMatches);
     return { output: JSON.stringify(payload), raw: payload };
 }
-
 export function scoreToolsForQuery(
     all: readonly DriverToolDescriptor[],
     query: string,

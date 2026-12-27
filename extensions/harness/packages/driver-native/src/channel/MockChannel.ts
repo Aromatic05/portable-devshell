@@ -12,23 +12,19 @@ import {
     type ModelStreamChunk,
     type ModelStreamRequest,
 } from "./Types.js";
-
 export interface MockModelChannelOptions {
     turns?: readonly (readonly ModelStreamChunk[])[];
     chunkDelayMs?: number;
 }
-
 export class MockModelChannel implements ModelChannel {
     private readonly scriptedTurns?: readonly (readonly ModelStreamChunk[])[];
     private readonly chunkDelayMs: number;
     private turnIndex = 0;
     readonly recordedRequests: ModelStreamRequest[] = [];
-
     constructor(options: MockModelChannelOptions = {}) {
         this.scriptedTurns = options.turns;
         this.chunkDelayMs = options.chunkDelayMs ?? 0;
     }
-
     async *stream(req: ModelStreamRequest): AsyncIterable<ModelStreamChunk> {
         this.recordedRequests.push({
             ...req,
@@ -53,7 +49,6 @@ export class MockModelChannel implements ModelChannel {
             yield chunk;
         }
     }
-
     private generateInteractiveChunks(req: ModelStreamRequest): ModelStreamChunk[] {
         const last = req.messages[req.messages.length - 1];
         const prompt =

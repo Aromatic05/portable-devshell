@@ -6,9 +6,7 @@ import {
     formatErrorMessage,
     isRecord,
 } from "@portable-devshell/harness-driver-core";
-
 import type { EventStore } from "../storage/EventStore.js";
-
 export const OUTBOUND_TIMEOUT_MS = 10_000;
 export const BOT_TEST_TIMEOUT_MS = 5_000;
 const MAX_RECENT_DELIVERIES = 20;
@@ -16,7 +14,6 @@ export const DEFAULT_SUBSCRIPTIONS: readonly C.BotEventSubscription[] = [
     "turn.completed",
     "approval.requested",
 ];
-
 export interface ChannelAdapterMetrics {
     readonly messagesIn: number;
     readonly messagesOut: number;
@@ -99,7 +96,6 @@ export interface BotTestResult {
     readonly detail: string;
     readonly status: C.BotRuntimeStatus;
 }
-
 export class MetricsTracker {
     messagesIn = 0;
     messagesOut = 0;
@@ -133,7 +129,6 @@ export class MetricsTracker {
         };
     }
 }
-
 export const pickDefaults = (opts: {
     defaultProjectId?: string;
     defaultDriverInstanceId?: string;
@@ -146,7 +141,6 @@ export const pickDefaults = (opts: {
         approvalProfile: opts.defaultApprovalProfile,
         executionMode: opts.defaultExecutionMode,
     });
-
 export async function createFallbackThread(
     host: ChannelAdapterHost,
     defaults: AdapterDefaults,
@@ -177,7 +171,6 @@ export async function createFallbackThread(
     if (!threadId) throw new Error(`Failed to create thread for ${label}.`);
     return threadId;
 }
-
 const resolveSecret = (
     secret: string | undefined,
     secretRef: string | undefined,
@@ -185,7 +178,6 @@ const resolveSecret = (
 ): string | undefined =>
     secret?.trim() ||
     (secretRef?.trim() ? env[secretRef.trim()]?.trim() || secretRef.trim() : undefined);
-
 export class WebhookChannelAdapter implements ChannelAdapter {
     readonly id: string;
     readonly kind: C.ChannelKind = "webhook";
@@ -198,7 +190,6 @@ export class WebhookChannelAdapter implements ChannelAdapter {
     readonly #metrics = new MetricsTracker();
     #host?: ChannelAdapterHost;
     #connected = false;
-
     constructor(opts: WebhookChannelAdapterOptions) {
         this.id = opts.id;
         this.name = opts.name;
@@ -208,7 +199,6 @@ export class WebhookChannelAdapter implements ChannelAdapter {
         this.#subs = new Set(opts.eventSubscriptions ?? DEFAULT_SUBSCRIPTIONS);
         this.#fetch = opts.fetch ?? globalThis.fetch;
     }
-
     async start(host: ChannelAdapterHost): Promise<void> {
         this.#host = host;
         this.#connected = true;
@@ -231,12 +221,10 @@ export class WebhookChannelAdapter implements ChannelAdapter {
                   : "Inbound webhook disabled (secret unset)",
         };
     }
-
     #webhookHeaders = (): Record<string, string> => ({
         "content-type": "application/json",
         ...(this.#secret ? { "x-webhook-secret": this.#secret } : {}),
     });
-
     async test(): Promise<BotTestResult> {
         const st: C.BotRuntimeStatus = this.#connected ? "running" : "stopped";
         if (this.#outboundUrl) {
@@ -279,7 +267,6 @@ export class WebhookChannelAdapter implements ChannelAdapter {
                   status: "unconfigured",
               };
     }
-
     async handleWebhook(
         payload: C.JsonValue,
         headers: Readonly<Record<string, string | undefined>>,
@@ -361,7 +348,6 @@ export class WebhookChannelAdapter implements ChannelAdapter {
             throw error;
         }
     }
-
     async sendMessage(
         targetChatId: string | undefined,
         text: string,
@@ -385,7 +371,6 @@ export class WebhookChannelAdapter implements ChannelAdapter {
             targetChatId,
         );
     }
-
     async onEvent(envelope: C.StoredEventEnvelope): Promise<void> {
         if (!this.#connected || !this.#outboundUrl) return;
         const ev = envelope.event;
@@ -409,7 +394,6 @@ export class WebhookChannelAdapter implements ChannelAdapter {
                 `Delivered ${ev.type}`,
             );
     }
-
     async #postOutbound(
         body: unknown,
         okSummary: string,

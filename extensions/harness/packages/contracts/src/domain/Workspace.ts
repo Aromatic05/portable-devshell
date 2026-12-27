@@ -12,7 +12,6 @@ import type {
     ThreadOrigin,
     WorktreeSubmodulesMode,
 } from "./Primitives.js";
-
 export interface ThreadPendingHandoff {
     readonly reason: HandoffReason;
     readonly fromDriverInstanceId: string;
@@ -21,7 +20,6 @@ export interface ThreadPendingHandoff {
     readonly sourceSeq: number;
     readonly createdAt: string;
 }
-
 export interface HandoffNoticeMeta {
     readonly reason: HandoffReason;
     readonly fromDriverInstanceId: string;
@@ -32,7 +30,6 @@ export interface HandoffNoticeMeta {
     readonly toModel?: string;
     readonly sourceSeq: number;
 }
-
 export interface ProjectScriptRecord {
     readonly id: string;
     readonly name: string;
@@ -43,13 +40,11 @@ export interface ProjectScriptRecord {
     readonly stopOnSettle?: boolean;
     readonly previewUrl?: string;
 }
-
 export interface ProjectAttachedEnvironment {
     readonly instance: string;
     readonly workspace?: string;
     readonly label?: string;
 }
-
 export interface ProjectRecord {
     id: string;
     name: string;
@@ -75,7 +70,6 @@ export interface ProjectRecord {
     createdAt: string;
     updatedAt: string;
 }
-
 export interface SessionRecord {
     sid: string;
     projectId: string;
@@ -84,21 +78,18 @@ export interface SessionRecord {
     updatedAt: string;
     archived?: boolean;
 }
-
 export interface ThreadPlanStep {
     readonly id: string;
     readonly title: string;
     readonly status: "pending" | "in_progress" | "done" | "blocked";
     readonly detail?: string;
 }
-
 export interface ThreadToolSurfaceStats {
     readonly directCount: number;
     readonly searchableCount: number;
     readonly exposureMode: McpToolExposureMode;
     readonly devshellEnabled: boolean;
 }
-
 export interface ThreadRecord {
     id: string;
     sid: string;
@@ -150,7 +141,6 @@ export interface ThreadRecord {
     createdAt: string;
     updatedAt: string;
 }
-
 export interface ThreadSearchHit extends ThreadRecord {
     readonly matchExcerpt?: string;
     readonly matchSource?: "title" | "path" | "message";

@@ -3,7 +3,6 @@ import type { DriverKind, ExecutionMode, JsonValue } from "./domain/Primitives.j
 export type ApprovalProfile = "plan" | "supervised" | "workspace-auto" | "full-auto";
 export type WorkspaceScope = "worktree-only" | "project-root" | "unrestricted";
 export type PermissionRuleScope = "session" | "project";
-
 export interface PermissionRule {
     readonly id: string;
     readonly scope: PermissionRuleScope;
@@ -15,13 +14,11 @@ export interface PermissionRule {
     readonly label?: string;
     readonly createdAt: string;
 }
-
 export interface SuggestedPermissionRule {
     readonly toolName: string;
     readonly pattern?: string;
     readonly label: string;
 }
-
 export interface CapabilityBoundary {
     readonly executionMode: ExecutionMode;
     readonly allowedInstances?: readonly string[];
@@ -31,26 +28,22 @@ export interface CapabilityBoundary {
     readonly maxDepth: number;
     readonly maxAutoWakeups?: number;
 }
-
 export interface EffectivePermissionPolicy {
     readonly approvalProfile: ApprovalProfile;
     readonly boundary: CapabilityBoundary;
     readonly rules: readonly PermissionRule[];
 }
-
 export const APPROVAL_PROFILE_RANK: Readonly<Record<ApprovalProfile, number>> = {
     plan: 0,
     supervised: 1,
     "workspace-auto": 2,
     "full-auto": 3,
 };
-
 export const WORKSPACE_SCOPE_RANK: Readonly<Record<WorkspaceScope, number>> = {
     "worktree-only": 0,
     "project-root": 1,
     unrestricted: 2,
 };
-
 function attenuateAllowedList<T>(
     parent: readonly T[] | undefined,
     requested: readonly T[] | undefined,
@@ -60,7 +53,6 @@ function attenuateAllowedList<T>(
     const parentSet = new Set(parent);
     return [...new Set(requested.filter((item) => parentSet.has(item)))];
 }
-
 export function attenuateApprovalProfile(
     parent: ApprovalProfile,
     requested?: ApprovalProfile,
@@ -68,7 +60,6 @@ export function attenuateApprovalProfile(
     if (requested === undefined) return parent;
     return APPROVAL_PROFILE_RANK[requested] < APPROVAL_PROFILE_RANK[parent] ? requested : parent;
 }
-
 export function attenuateCapabilityBoundary(
     parent: CapabilityBoundary,
     requested?: Partial<CapabilityBoundary>,
@@ -99,7 +90,6 @@ export function attenuateCapabilityBoundary(
               : requested?.maxAutoWakeups !== undefined
                 ? Math.max(0, requested.maxAutoWakeups)
                 : undefined;
-
     return {
         executionMode,
         workspaceScope,
@@ -110,7 +100,6 @@ export function attenuateCapabilityBoundary(
         ...(maxAutoWakeups !== undefined ? { maxAutoWakeups } : {}),
     };
 }
-
 export function attenuatePermissionPolicy(
     parent: EffectivePermissionPolicy,
     requested?: {
@@ -136,7 +125,6 @@ export function attenuatePermissionPolicy(
         rules,
     };
 }
-
 export function matchesGlobPattern(pattern: string, value: string): boolean {
     let p = 0;
     let v = 0;
@@ -159,10 +147,8 @@ export function matchesGlobPattern(pattern: string, value: string): boolean {
     while (p < pattern.length && pattern[p] === "*") p += 1;
     return p === pattern.length;
 }
-
 const trimString = (v: JsonValue | undefined): string | undefined =>
     typeof v === "string" && v.trim().length > 0 ? v.trim() : undefined;
-
 export function extractCommandOrTargetText(input: JsonValue | undefined): string {
     if (typeof input === "string") return input.trim();
     if (!input || typeof input !== "object" || Array.isArray(input)) return "";
@@ -184,12 +170,10 @@ export function extractCommandOrTargetText(input: JsonValue | undefined): string
     }
     return "";
 }
-
 export interface ShellCommandAnalysis {
     readonly segments: readonly string[];
     readonly hasDangerousSubstitution: boolean;
 }
-
 export function analyzeShellCommand(command: string): ShellCommandAnalysis {
     const segments: string[] = [];
     let hasDangerousSubstitution = false;
@@ -197,18 +181,15 @@ export function analyzeShellCommand(command: string): ShellCommandAnalysis {
     let inDouble = false;
     let escaped = false;
     let cur = "";
-
     const flush = (requireNonEmpty: boolean): void => {
         const trimmed = cur.trim();
         cur = "";
         if (trimmed) segments.push(trimmed);
         else if (requireNonEmpty) hasDangerousSubstitution = true;
     };
-
     for (let i = 0; i < command.length; i += 1) {
         const ch = command[i]!;
         const next = command[i + 1];
-
         if (escaped) {
             cur += ch;
             escaped = false;
@@ -236,7 +217,6 @@ export function analyzeShellCommand(command: string): ShellCommandAnalysis {
             cur += ch;
             continue;
         }
-
         if (ch === "'") {
             inSingle = true;
             cur += ch;
@@ -287,17 +267,14 @@ export function analyzeShellCommand(command: string): ShellCommandAnalysis {
         }
         cur += ch;
     }
-
     if (inSingle || inDouble || escaped) hasDangerousSubstitution = true;
     const tail = cur.trim();
     if (tail) segments.push(tail);
     else if (segments.length > 0 && /(?:&&|\|\||\||\|&|(?<![<>])&)\s*$/u.test(command.trimEnd())) {
         hasDangerousSubstitution = true;
     }
-
     return { segments, hasDangerousSubstitution };
 }
-
 function isShellCommandCall(toolName: string, input?: JsonValue): boolean {
     if (SHELL_TOOLS.has(toolName.toLowerCase())) return true;
     return (
@@ -307,7 +284,6 @@ function isShellCommandCall(toolName: string, input?: JsonValue): boolean {
         (typeof input.command === "string" || typeof input.cmd === "string")
     );
 }
-
 export function evaluatePermissionRules(
     rules: readonly PermissionRule[],
     toolName: string,
@@ -315,11 +291,9 @@ export function evaluatePermissionRules(
 ): "allow" | "deny" | undefined {
     const matchingRules = rules.filter((rule) => matchesGlobPattern(rule.toolName, toolName));
     if (matchingRules.length === 0) return undefined;
-
     const targetText = extractCommandOrTargetText(input);
     const isShell = isShellCommandCall(toolName, input) && targetText.length > 0;
     const shell = isShell ? analyzeShellCommand(targetText) : undefined;
-
     for (const rule of matchingRules) {
         if (rule.action !== "deny") continue;
         if (!rule.pattern) return "deny";
@@ -328,11 +302,9 @@ export function evaluatePermissionRules(
             return "deny";
         }
     }
-
     const allowRules = matchingRules.filter((rule) => rule.action === "allow");
     if (allowRules.length === 0) return undefined;
     if (allowRules.some((rule) => !rule.pattern)) return "allow";
-
     if (shell) {
         if (shell.hasDangerousSubstitution || shell.segments.length === 0) return undefined;
         const allSegmentsAllowed = shell.segments.every((seg) =>
@@ -340,12 +312,10 @@ export function evaluatePermissionRules(
         );
         return allSegmentsAllowed ? "allow" : undefined;
     }
-
     return allowRules.some((rule) => matchesGlobPattern(rule.pattern!, targetText))
         ? "allow"
         : undefined;
 }
-
 const SHELL_TOOLS = new Set(["ds_bash_run", "bash_run", "bash", "shell", "exec", "run_command"]);
 const FILE_EDIT_TOOLS = new Set([
     "ds_file_edit",
@@ -368,7 +338,6 @@ const FILE_READ_TOOLS = new Set([
     "read",
 ]);
 const SAFE_COMMAND_TOKEN_PATTERN = /^[A-Za-z0-9._/@:-]+$/u;
-
 export function suggestPermissionRule(
     toolName: string,
     input?: JsonValue,
@@ -376,7 +345,6 @@ export function suggestPermissionRule(
     const normalized = toolName.toLowerCase();
     if (FILE_EDIT_TOOLS.has(normalized)) return { toolName, label: "Allow workspace file edits" };
     if (FILE_READ_TOOLS.has(normalized)) return { toolName, label: "Allow workspace file reads" };
-
     const hasCommandInput =
         input !== null &&
         typeof input === "object" &&

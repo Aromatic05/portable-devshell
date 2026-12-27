@@ -23,7 +23,6 @@ import type {
     ThreadRecord,
     ThreadToolSurfaceStats,
 } from "../domain/Workspace.js";
-
 export interface InstanceStatusEntry {
     name: string;
     ready: boolean;
@@ -31,13 +30,11 @@ export interface InstanceStatusEntry {
     homeDirectory?: string;
     remoteAllowed?: boolean;
 }
-
 export interface DirectoryEntry {
     name: string;
     path: string;
     kind: "directory" | "file";
 }
-
 export interface DirectoryBrowseResponse {
     instance: string;
     path: string;
@@ -46,14 +43,12 @@ export interface DirectoryBrowseResponse {
     entries: DirectoryEntry[];
     exists: boolean;
 }
-
 export interface VcsBranchInfo {
     name: string;
     current: boolean;
     remote?: boolean;
     worktreePath?: string;
 }
-
 export interface VcsStatusResponse {
     isGitRepo: boolean;
     currentBranch?: string;
@@ -62,14 +57,12 @@ export interface VcsStatusResponse {
     readonly ahead?: number;
     readonly behind?: number;
 }
-
 export interface ListeningPortEntry {
     readonly port: number;
     readonly pid?: number;
     readonly command?: string;
     readonly url: string;
 }
-
 export type ThreadBackgroundKind =
     | "subagent"
     | "task"
@@ -81,9 +74,7 @@ export type ThreadBackgroundKind =
     | "approval"
     | "question"
     | "queue";
-
 export type ThreadBackgroundStatus = "running" | "waiting" | "queued" | "done" | "failed";
-
 export interface ThreadBackgroundItem {
     readonly id: string;
     readonly kind: ThreadBackgroundKind;
@@ -95,21 +86,18 @@ export interface ThreadBackgroundItem {
     readonly threadId?: string;
     readonly url?: string;
 }
-
 export interface ThreadActivitySnapshot {
     readonly subagents: readonly ThreadBackgroundItem[];
     readonly backgroundTasks: readonly ThreadBackgroundItem[];
     readonly ports: readonly ListeningPortEntry[];
     readonly totalToolCalls: number;
 }
-
 export interface VcsMutationResult {
     readonly ok: boolean;
     readonly summary: string;
     readonly commitHash?: string;
     readonly prUrl?: string;
 }
-
 export interface ShellSnapshot {
     eventLogId: string;
     seq: number;
@@ -130,7 +118,6 @@ export interface ShellSnapshot {
     readonly triggers?: readonly TriggerRecord[];
     readonly channelBindings?: readonly SessionChannelBinding[];
 }
-
 export interface ThreadDetailSnapshot {
     eventLogId: string;
     seq: number;

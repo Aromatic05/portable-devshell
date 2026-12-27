@@ -17,11 +17,8 @@ import {
     type DriverToolDescriptor,
     type WorkspaceInstructionDoc,
 } from "@portable-devshell/harness-driver-core";
-
 export { setBoundedMapEntry };
-
 const FILE_READ_TOOLS = ["ds_file_read", "ds_file_glob", "ds_file_grep"] as const;
-
 type WorkspaceCtx = {
     readonly checkedAtMs: number;
     readonly instructions: readonly WorkspaceInstructionDoc[];
@@ -32,15 +29,12 @@ type WorkspaceCtx = {
     }[];
     readonly gitBranch?: string;
 };
-
 const workspaceCache = new Map<string, WorkspaceCtx>();
 const fileMtimeCache = new Map<string, { readonly mtimeMs: number; readonly content: string }>();
-
 export function clearWorkspacePromptCache(): void {
     workspaceCache.clear();
     fileMtimeCache.clear();
 }
-
 async function readCachedFile(path: string, maxChars?: number): Promise<string | undefined> {
     try {
         const st = await stat(path);
@@ -60,7 +54,6 @@ async function readCachedFile(path: string, maxChars?: number): Promise<string |
         return undefined;
     }
 }
-
 async function readLocalGitBranch(cwd: string): Promise<string | undefined> {
     try {
         const dotGit = join(cwd, ".git");
@@ -80,10 +73,8 @@ async function readLocalGitBranch(cwd: string): Promise<string | undefined> {
         return undefined;
     }
 }
-
 const MAX_SKILL_FILE_BYTES = 64 * 1024;
 const WORKSPACE_SKILL_DIRS = [".agents", ".agent", ".claude", ".gemini"] as const;
-
 function parseFrontmatter(raw: string, fallback: string) {
     const t = raw.trimStart();
     const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(t);
@@ -101,7 +92,6 @@ function parseFrontmatter(raw: string, fallback: string) {
         userInvocable: inv !== "false" && inv !== "no",
     };
 }
-
 async function readSafeWorkspaceSkill(
     skillPath: string,
     realRoot: string,
@@ -118,16 +108,13 @@ async function readSafeWorkspaceSkill(
         return undefined;
     }
 }
-
 async function discoverWorkspaceContext(cwd: string): Promise<WorkspaceCtx> {
     const now = Date.now();
     const cached = workspaceCache.get(cwd);
     if (cached && now - cached.checkedAtMs < 30_000) return cached;
-
     const instructions = await discoverWorkspaceInstructions(cwd, {
         readText: (fullPath) => readCachedFile(fullPath),
     });
-
     const skillsMap = new Map<string, { name: string; description: string; path: string }>();
     const [gitBranch] = await Promise.all([
         readLocalGitBranch(cwd),
@@ -166,7 +153,6 @@ async function discoverWorkspaceContext(cwd: string): Promise<WorkspaceCtx> {
             }
         })(),
     ]);
-
     const next: WorkspaceCtx = {
         checkedAtMs: now,
         instructions,
@@ -176,7 +162,6 @@ async function discoverWorkspaceContext(cwd: string): Promise<WorkspaceCtx> {
     setBoundedMapEntry(workspaceCache, cwd, next, 64);
     return next;
 }
-
 function buildCoreGuidelines(names: ReadonlySet<string>): string {
     const reads = FILE_READ_TOOLS.filter((n) => names.has(n));
     return [
@@ -200,11 +185,9 @@ function buildCoreGuidelines(names: ReadonlySet<string>): string {
         .filter((l, i) => i === 1 || Boolean(l))
         .join("\n");
 }
-
 export const DEFAULT_NATIVE_SYSTEM_PROMPT = buildCoreGuidelines(
     new Set([...FILE_READ_TOOLS, "ds_file_edit"]),
 );
-
 const STATIC_TOOL_GUIDANCE: ReadonlyArray<readonly [string, string]> = [
     [
         "ds_file_edit",
@@ -235,7 +218,6 @@ const STATIC_TOOL_GUIDANCE: ReadonlyArray<readonly [string, string]> = [
         "- `ask_user`: Ask the user a concise clarifying question (with optional choices) when blocked by genuine ambiguity.",
     ],
 ];
-
 function buildToolGuidance(names: ReadonlySet<string>): string | undefined {
     if (!names.size) return undefined;
     const reads = FILE_READ_TOOLS.filter((n) => names.has(n));
@@ -256,7 +238,6 @@ function buildToolGuidance(names: ReadonlySet<string>): string | undefined {
     }
     return lines.length ? `## Tool Usage Guidance\n${lines.join("\n")}` : undefined;
 }
-
 function buildAttachedEnvs(
     primaryInst: string,
     primaryWs: string | undefined,
@@ -280,7 +261,6 @@ function buildAttachedEnvs(
     if (!list.length) return undefined;
     return `## Attached Environments\n${[primary, ...list].join(", ")} — pass \`instance\` on supported \`ds_*\` tools to target a remote environment (omit \`instance\` for the primary workspace; never pass a filesystem path as \`instance\`).`;
 }
-
 export interface BuildNativeSystemPromptOptions {
     baseSystemPrompt?: string;
     thread: ThreadRecord;
@@ -293,7 +273,6 @@ export interface BuildNativeSystemPromptOptions {
     enableProgrammaticToolCalling?: boolean;
     driverPromptConfig?: DriverPromptConfig;
 }
-
 export async function buildNativeSystemPrompt(
     opts: BuildNativeSystemPromptOptions,
 ): Promise<string> {
@@ -329,7 +308,6 @@ export async function buildNativeSystemPrompt(
             ? `- Git Worktree: branch=${wt.branch}, path=${wt.path}${wt.baseRef ? `, baseRef=${wt.baseRef}` : ""}`
             : ctx?.gitBranch && `- Git Branch: ${ctx.gitBranch}`,
     ].filter(Boolean);
-
     return [
         customBase || buildCoreGuidelines(names),
         buildToolGuidance(names),

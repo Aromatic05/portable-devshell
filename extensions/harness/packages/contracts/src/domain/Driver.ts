@@ -12,7 +12,6 @@ export interface ModelDescriptor {
     readonly defaultEffort?: ReasoningEffort;
     readonly supportsVision?: boolean;
 }
-
 export interface SlashCommandDescriptor {
     readonly name: string;
     readonly description: string;
@@ -21,7 +20,6 @@ export interface SlashCommandDescriptor {
     readonly scope?: "harness" | "provider" | "repo" | "project" | "personal" | "system" | "plugin";
     readonly skillPath?: string;
 }
-
 export interface UsageQuotaWindow {
     readonly id: string;
     readonly kind: "session" | "weekly" | "monthly" | "other";
@@ -31,7 +29,6 @@ export interface UsageQuotaWindow {
     readonly resetsAt?: string;
     readonly windowDurationMins?: number;
 }
-
 export interface DriverUsageLimits {
     readonly checkedAt: string;
     readonly nextAllowedAt?: string;
@@ -42,19 +39,16 @@ export interface DriverUsageLimits {
     readonly message?: string;
     readonly accountEmail?: string;
 }
-
 export interface DriverAuthStatus {
     readonly status: "authenticated" | "unauthenticated" | "unknown";
     readonly label?: string;
     readonly email?: string;
     readonly endpoint?: string;
 }
-
 export interface FavoriteModelRef {
     readonly driverInstanceId: string;
     readonly model: string;
 }
-
 export interface DriverCapabilities {
     streaming: boolean;
     thinking: boolean;
@@ -73,7 +67,6 @@ export interface DriverCapabilities {
     readonly nativeSessions?: boolean;
     readonly vision?: boolean;
 }
-
 export interface PromptSectionToggles {
     readonly globalPrompt?: boolean;
     readonly projectInstructions?: boolean;
@@ -82,13 +75,11 @@ export interface PromptSectionToggles {
     readonly memory?: boolean;
     readonly skills?: boolean;
 }
-
 export interface DriverPromptConfig {
     readonly basePrompt?: string;
     readonly appendix?: string;
     readonly sections?: PromptSectionToggles;
 }
-
 export interface PromptPreviewPart {
     readonly id: string;
     readonly source:
@@ -107,7 +98,6 @@ export interface PromptPreviewPart {
     readonly chars: number;
     readonly estimatedTokens: number;
 }
-
 export interface PromptPreviewResponse {
     readonly driverId: string;
     readonly driverKind: DriverKind;
@@ -122,7 +112,6 @@ export interface PromptPreviewResponse {
         readonly preview: string;
     }[];
 }
-
 export interface DriverInstanceConfig {
     id: string;
     name: string;
@@ -142,7 +131,6 @@ export interface DriverInstanceConfig {
     readonly extraEnv?: Readonly<Record<string, string>>;
     readonly promptConfig?: DriverPromptConfig;
 }
-
 export interface DriverStatusEntry {
     config: DriverInstanceConfig;
     capabilities: DriverCapabilities;

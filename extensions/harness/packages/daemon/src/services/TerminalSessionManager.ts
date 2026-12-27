@@ -90,7 +90,6 @@ export interface TerminalClientMessage {
     readonly cols?: number;
     readonly rows?: number;
 }
-
 export class TerminalSessionManager {
     readonly #sessions = new Map<string, ManagedTerminalSession>();
     readonly #maxScrollbackBytes: number;

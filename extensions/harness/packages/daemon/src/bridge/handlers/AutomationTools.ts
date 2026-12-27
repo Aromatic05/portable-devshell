@@ -1,30 +1,17 @@
 import type * as C from "@portable-devshell/harness-contracts";
-import {
-    asBoolean,
-    asNumber,
-    asString,
-    compactObj,
-    formatErrorMessage,
-    type DriverToolExecutionResult,
-} from "@portable-devshell/harness-driver-core";
-
-import { validateEventMatcher } from "../../CommandValidation.js";
+import * as Core from "@portable-devshell/harness-driver-core";
+import { validateEventMatcher } from "../../orchestrator/CommandValidation.js";
 import { resolveAuthorizedChannelSend } from "../PolicyGuard.js";
-import {
-    checkOptEnum,
-    errRes,
-    okJson,
-    type BridgeScopeGrant,
-    type ScopedBridgeHost,
-} from "../ToolCatalog.js";
-
+import * as T from "../ToolCatalog.js";
+const { asBoolean, asNumber, asString, compactObj, formatErrorMessage } = Core;
+const { checkOptEnum, errRes, okJson } = T;
 export async function handleEventWait(
-    host: ScopedBridgeHost,
-    scope: BridgeScopeGrant,
+    host: T.ScopedBridgeHost,
+    scope: T.BridgeScopeGrant,
     input: Record<string, unknown>,
     signal: AbortSignal,
     onProgress?: (chunk: string) => void,
-): Promise<DriverToolExecutionResult> {
+): Promise<Core.DriverToolExecutionResult> {
     if (!host.waitForEvents) return errRes("event_wait is not available on this bridge host.");
     if (!Array.isArray(input.events) || !input.events.length)
         return errRes('event_wait requires a non-empty array "events".');
@@ -56,12 +43,11 @@ export async function handleEventWait(
         return errRes(formatErrorMessage(e));
     }
 }
-
 export async function handleTriggerManage(
-    host: ScopedBridgeHost,
-    scope: BridgeScopeGrant,
+    host: T.ScopedBridgeHost,
+    scope: T.BridgeScopeGrant,
     input: Record<string, unknown>,
-): Promise<DriverToolExecutionResult> {
+): Promise<Core.DriverToolExecutionResult> {
     const action = asString(input.action)?.trim();
     if (action === "list") {
         return okJson({
@@ -138,12 +124,11 @@ export async function handleTriggerManage(
         return errRes(formatErrorMessage(e));
     }
 }
-
 export async function handleChannel(
-    host: ScopedBridgeHost,
-    scope: BridgeScopeGrant,
+    host: T.ScopedBridgeHost,
+    scope: T.BridgeScopeGrant,
     input: Record<string, unknown>,
-): Promise<DriverToolExecutionResult> {
+): Promise<Core.DriverToolExecutionResult> {
     const action = asString(input.action)?.trim();
     if (action === "list") {
         return okJson({

@@ -14,7 +14,6 @@ import {
 } from "../context/ContextCompiler.js";
 import { ASK_USER_TOOL_NAME, runAskUser } from "./AskUserTool.js";
 import { validateAndCoerceToolArgs } from "./SchemaValidator.js";
-
 const PARALLEL_SAFE_LIST =
     "tool_search ds_file_read ds_file_glob ds_file_grep ds_task_inspect ds_environ_info ds_instance_list agent_inspect".split(
         " ",
@@ -35,14 +34,11 @@ export const WORKSPACE_AUTO_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
     ...PLAN_MODE_READ_ONLY_TOOLS,
     "ds_file_edit",
 ]);
-
 const REFRESH_TRIGGERS = new Set(["agent_spawn", "agent_manage"]);
 const DOOM_EXEMPT = new Set(["agent_poll", "ds_task_input"]);
 const SKIPPED_DUE_TO_STEER = "Skipped because the user sent a new steering message.";
 const MAX_DOOM_GUARD_TRIGGERS = 3;
-
 export type PendingCall = Omit<Extract<ModelStreamChunk, { type: "tool_call" }>, "type">;
-
 interface ToolOutcome {
     call: PendingCall;
     source: C.ToolCallStepItem["source"];
@@ -52,13 +48,11 @@ interface ToolOutcome {
     durationMs: number;
     aborted?: boolean;
 }
-
 export interface StepRunnerOptions {
     maxRetries?: number;
     retryBaseDelayMs?: number;
     requireApprovalForTools?: readonly string[] | ((tool: Core.DriverToolDescriptor) => boolean);
 }
-
 export interface TurnState {
     opts: StepRunnerOptions;
     ctx: Core.DriverTurnContext;
@@ -92,10 +86,8 @@ export interface TurnState {
         guardTriggers: number;
     };
 }
-
 export const emitWarn = (ctx: Core.DriverTurnContext, text: string) =>
     ctx.emit({ type: "notice", level: "warning", text });
-
 export const snapUsage = (u: TurnState["usage"]): C.TokenUsage | undefined =>
     u.has
         ? {
@@ -109,7 +101,6 @@ export const snapUsage = (u: TurnState["usage"]): C.TokenUsage | undefined =>
               }),
           }
         : undefined;
-
 export const addStep = (t: TurnState, item: Record<string, unknown>) =>
     t.history.push({
         threadId: t.ctx.thread.id,
@@ -118,10 +109,8 @@ export const addStep = (t: TurnState, item: Record<string, unknown>) =>
         createdAt: new Date().toISOString(),
         ...item,
     } as C.StepItem);
-
 const proxiedName = (name: string, input?: C.JsonValue) =>
     name === "tool_call" && Core.isRecord(input) ? Core.asOptionalString(input.name) : undefined;
-
 const unwrapToolCall = (
     name: string,
     input?: C.JsonValue,
@@ -132,7 +121,6 @@ const unwrapToolCall = (
     if (!inner || inner === "tool_call") return undefined;
     return { name: inner, input: input.arguments as C.JsonValue | undefined };
 };
-
 const inToolSet = (allowed: ReadonlySet<string>, name: string, input?: C.JsonValue): boolean => {
     const resolved = unwrapToolCall(name, input);
     if (!resolved) return false;
@@ -145,7 +133,6 @@ const inToolSet = (allowed: ReadonlySet<string>, name: string, input?: C.JsonVal
     }
     return allowed.has(resolved.name);
 };
-
 function stableJson(v: C.JsonValue): string {
     if (v === null || typeof v !== "object") return JSON.stringify(v);
     if (Array.isArray(v)) return `[${v.map(stableJson).join(",")}]`;
@@ -154,14 +141,12 @@ function stableJson(v: C.JsonValue): string {
         .map((k) => `${JSON.stringify(k)}:${stableJson(v[k])}`)
         .join(",")}}`;
 }
-
 function updateDoomLoop(
     s: TurnState["doom"],
     o: ToolOutcome,
 ): { readonly message: string; readonly fatal: boolean } | undefined {
     const eff = proxiedName(o.call.name, o.call.arguments) ?? o.call.name;
     let triggerMsg: string | undefined;
-
     if (DOOM_EXEMPT.has(eff)) {
         [s.callSig, s.calls] = ["", 0];
         s.recentSigs.length = 0;
@@ -175,7 +160,6 @@ function updateDoomLoop(
         const sig = `${o.call.name}:${o.errorText.slice(0, 200)}`;
         [s.errs, s.errSig] = [sig === s.errSig ? s.errs + 1 : 1, sig];
     } else [s.errSig, s.errs] = ["", 0];
-
     if (s.calls >= 3) {
         const n = s.calls;
         s.calls = 0;
@@ -197,7 +181,6 @@ function updateDoomLoop(
         s.errs = 0;
         triggerMsg = `Tool "${o.call.name}" failed with the same error ${n} consecutive times. Stop retrying the identical action; inspect the root cause, adjust your inputs/strategy, or report the blocker.`;
     }
-
     if (!triggerMsg) return undefined;
     s.guardTriggers += 1;
     if (s.guardTriggers >= MAX_DOOM_GUARD_TRIGGERS) {
@@ -214,7 +197,6 @@ function updateDoomLoop(
         fatal: false,
     };
 }
-
 function needsApproval(
     t: TurnState,
     name: string,
@@ -240,7 +222,6 @@ function needsApproval(
         input,
     );
 }
-
 export function upsertCurrentUserMessage(t: TurnState): void {
     const { turnId, inputText, attachments } = t.ctx;
     let idx = -1;
@@ -268,7 +249,6 @@ export function upsertCurrentUserMessage(t: TurnState): void {
     });
     if (Object.keys(patch).length) t.history[idx] = { ...cur, ...patch };
 }
-
 export async function streamStep(
     t: TurnState,
     messages: readonly CompiledMessage[],
@@ -373,7 +353,6 @@ export async function streamStep(
         }
     }
 }
-
 async function runTool(t: TurnState, call: PendingCall): Promise<ToolOutcome> {
     const desc = t.toolMap.get(call.name);
     const source = desc?.source ?? "bridge";
@@ -389,7 +368,6 @@ async function runTool(t: TurnState, call: PendingCall): Promise<ToolOutcome> {
         ...Core.compactObj(extra),
     });
     const aborted = () => done("cancelled", { errorText: "Aborted", aborted: true });
-
     if (call.parseError) {
         const raw = call.rawArguments ? ` (raw: ${call.rawArguments.slice(0, 200)})` : "";
         return done("failed", {
@@ -457,13 +435,11 @@ async function runTool(t: TurnState, call: PendingCall): Promise<ToolOutcome> {
             : done("failed", { errorText: Core.formatErrorMessage(err) });
     }
 }
-
 export async function runStepTools(t: TurnState, calls: readonly PendingCall[], groupKey: string) {
     const { emit, turnId } = t.ctx;
     let shouldRefresh = false;
     let doomMsg: string | undefined;
     let doomFatal = false;
-
     const emitStart = (c: PendingCall): C.ToolCallStepItem["source"] => {
         const source = t.toolMap.get(c.name)?.source ?? "bridge";
         const p = proxiedName(c.name, c.arguments);
@@ -509,7 +485,6 @@ export async function runStepTools(t: TurnState, calls: readonly PendingCall[], 
         inToolSet(PARALLEL_SAFE_READ_ONLY_TOOLS, c.name, c.arguments) &&
         (t.profile !== "plan" || inToolSet(PLAN_MODE_READ_ONLY_TOOLS, c.name, c.arguments)) &&
         !needsApproval(t, c.name, t.toolMap.get(c.name), c.arguments);
-
     for (let idx = 0; idx < calls.length;) {
         if (t.signal.aborted) return { aborted: true, shouldRefresh, doomMsg, doomFatal };
         if (t.steerQueue.length) {

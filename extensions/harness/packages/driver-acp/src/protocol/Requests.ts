@@ -11,10 +11,8 @@ import {
     selectPermOutcome,
     type AcpPermOpt,
 } from "./ToolIdentity.js";
-
 const isScalar = (v: unknown): v is string | number | boolean =>
     typeof v === "string" || typeof v === "number" || typeof v === "boolean";
-
 function schemaOpts(target: Record<string, unknown>): C.UserQuestionOption[] | undefined {
     const opts: C.UserQuestionOption[] = [];
     if (Array.isArray(target.enum)) {
@@ -41,7 +39,6 @@ function schemaOpts(target: Record<string, unknown>): C.UserQuestionOption[] | u
     }
     return opts.length > 0 ? opts : undefined;
 }
-
 function parseElicitation(params: unknown) {
     const fallback = "ACP agent requested interactive user input (elicitation cancelled).";
     if (!Core.isRecord(params)) return { prompt: "Agent requested input", notice: fallback };
@@ -51,7 +48,6 @@ function parseElicitation(params: unknown) {
     const detT: string[] = [];
     let options: readonly C.UserQuestionOption[] | undefined;
     let multiSelect: boolean | undefined;
-
     for (const [k, f] of Object.entries(props ?? {})) {
         if (k.endsWith("_other") || !Core.isRecord(f)) continue;
         const t = Core.asOptionalString(f.title);
@@ -79,7 +75,6 @@ function parseElicitation(params: unknown) {
               : fallback;
     return { prompt, notice, ...Core.compactObj({ header, options, multiSelect }) };
 }
-
 async function pauseIdle<T>(ts: TurnState, fn: () => Promise<T>): Promise<T> {
     ts.pendingApprovals += 1;
     ts.idle?.(true);
@@ -90,7 +85,6 @@ async function pauseIdle<T>(ts: TurnState, fn: () => Promise<T>): Promise<T> {
         if (ts.pendingApprovals === 0) ts.idle?.(false);
     }
 }
-
 async function askUser(
     ts: TurnState,
     req: Core.DriverUserInputRequest,
@@ -100,7 +94,6 @@ async function askUser(
         ? pauseIdle(ts, () => fn(req)).catch(() => ({ cancelled: true }))
         : { cancelled: true };
 }
-
 export async function onRequest(ts: TurnState, method: string, params: unknown): Promise<unknown> {
     ts.idle?.();
     const dead = ts.aborted || ts.handle.exited || ts.abortCtrl.signal.aborted;
@@ -130,7 +123,6 @@ export async function onRequest(ts: TurnState, method: string, params: unknown):
     if (method !== "session/request_permission")
         throw new Core.JsonRpcError(-32601, `Method not found: ${method}`);
     if (dead) return CANCEL_OUTCOME;
-
     const payload = Core.isRecord(params) ? params : {};
     const tc = pickRec(payload, "toolCall") ?? {};
     const id = extractAcpToolIdentity(tc, ts.mcp, "permission");
@@ -140,7 +132,6 @@ export async function onRequest(ts: TurnState, method: string, params: unknown):
         if (Core.isRecord(o) && optionId)
             opts.push({ optionId, name: Core.asString(o.name), kind: Core.asString(o.kind) });
     }
-
     if (
         (Core.asOptionalString(tc.toolCallId) ?? "").startsWith("interaction_") ||
         id.toolName === "ask_question"
@@ -178,7 +169,6 @@ export async function onRequest(ts: TurnState, method: string, params: unknown):
         }
         return CANCEL_OUTCOME;
     }
-
     const helper =
         id.toolName === "ask_question" ||
         id.toolName === "update_steps" ||
@@ -194,7 +184,6 @@ export async function onRequest(ts: TurnState, method: string, params: unknown):
     }
     if (ts.handle.isAgySession && evalAgyPerm(ts, tc, id.toolName) === "allow")
         return selectPermOutcome("approve", opts);
-
     const decision: C.ApprovalDecision = await pauseIdle(ts, () =>
         ts.ctx.requestApproval({
             source: "driver",

@@ -7,7 +7,6 @@ import {
     type CodexTurnRuntime,
 } from "../policy/ApprovalPolicy.js";
 import { asRec } from "../process/WarmHandle.js";
-
 const {
     asBoolean,
     asOptionalString,
@@ -20,7 +19,6 @@ const {
     pickString,
     toJsonValue,
 } = Core;
-
 function parseSchemaFieldOptions(prop: Record<string, unknown>) {
     const out: Array<{ id: string; label: string; description?: string }> = [];
     const seen = new Set<string>();
@@ -53,7 +51,6 @@ function parseSchemaFieldOptions(prop: Record<string, unknown>) {
     }
     return out;
 }
-
 function coerceFormVal(
     type: string | undefined,
     res: { answer?: string; selectedOptionIds?: readonly string[] },
@@ -75,7 +72,6 @@ function coerceFormVal(
     }
     return val;
 }
-
 async function handleElicitationForm(
     payload: Record<string, unknown>,
     formProps: Record<string, unknown>,
@@ -109,7 +105,6 @@ async function handleElicitationForm(
     }
     return reply("accept", content);
 }
-
 async function handleRequestUserInput(
     payload: Record<string, unknown>,
     ask: Core.DriverTurnContext["requestUserInput"],
@@ -144,7 +139,6 @@ async function handleRequestUserInput(
     }
     return { answers };
 }
-
 export async function handleCodexRpcRequest(
     method: string,
     params: unknown,
@@ -177,7 +171,6 @@ export async function handleCodexRpcRequest(
     const formProps = rawProps && Object.keys(rawProps).length > 0 ? rawProps : undefined;
     const runForm = (meta: boolean) =>
         handleElicitationForm(payload, formProps!, meta, context.requestUserInput, isInactive);
-
     if (method === "item/tool/requestUserInput")
         return handleRequestUserInput(payload, context.requestUserInput, isInactive);
     if (method === "elicitation/create") {

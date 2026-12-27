@@ -29,14 +29,12 @@ const MIME_TYPES: Readonly<Record<string, string>> = Object.fromEntries(
         .split("|")
         .map((e) => e.split(":") as [string, string]),
 );
-
 interface StaticCacheEntry {
     readonly mtimeMs: number;
     readonly raw: Buffer;
     br?: Buffer;
     gzip?: Buffer;
 }
-
 function injectBaseHref(html: string, baseHref: string): string {
     if (/<base\b/iu.test(html)) return html;
     const tag = `<base href="${baseHref}" />`;
@@ -45,21 +43,17 @@ function injectBaseHref(html: string, baseHref: string): string {
         return html.replace(/<html\b[^>]*>/iu, (m) => `${m}<head>${tag}</head>`);
     return `${tag}${html}`;
 }
-
 export class StaticAssetServer {
     readonly #rootDir: string;
     readonly #cache = new Map<string, StaticCacheEntry>();
     #cacheBytes = 0;
-
     constructor(rootDir: string) {
         this.#rootDir = resolve(rootDir);
     }
-
     clear(): void {
         this.#cache.clear();
         this.#cacheBytes = 0;
     }
-
     async serve(
         req: IncomingMessage,
         route: string,
@@ -146,10 +140,8 @@ export class StaticAssetServer {
         else res.end(body);
         return true;
     }
-
     #entryBytes = (e: StaticCacheEntry): number =>
         e.raw.byteLength + (e.br?.byteLength ?? 0) + (e.gzip?.byteLength ?? 0);
-
     #evict(): void {
         while (
             this.#cache.size > STATIC_CACHE_MAX_ENTRIES ||
@@ -162,7 +154,6 @@ export class StaticAssetServer {
             if (evicted) this.#cacheBytes -= this.#entryBytes(evicted);
         }
     }
-
     #put(key: string, entry: StaticCacheEntry): void {
         const prev = this.#cache.get(key);
         if (prev) {

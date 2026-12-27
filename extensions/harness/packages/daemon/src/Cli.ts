@@ -12,7 +12,7 @@ import type { DriverStatusEntry } from "@portable-devshell/harness-contracts";
 import { compactObj, formatErrorMessage } from "@portable-devshell/harness-driver-core";
 
 import { seedDemoWorkspace } from "./DemoSeed.js";
-import { HarnessOrchestrator } from "./Orchestrator.js";
+import { HarnessOrchestrator } from "./orchestrator/Orchestrator.js";
 import {
     isProcessAlive,
     readRuntimeState,
@@ -22,10 +22,8 @@ import {
 } from "./RuntimeState.js";
 import { HarnessDaemonServer, type StartedHarnessDaemonServer } from "./server/Server.js";
 import { EventStore } from "./storage/EventStore.js";
-
 const execFileAsync = promisify(execFile);
 export const DEFAULT_HARNESS_PORT = 17920;
-const AUTO_PORT_SCAN_LIMIT = 20;
 const SUBCOMMANDS = new Set<DaemonCliSubcommand>([
     "up",
     "status",
@@ -59,7 +57,7 @@ export interface RunningHarnessDaemon {
     readonly controlConnector?: ControlIpcConnector;
     close(): Promise<void>;
 }
-const defaultWebDist = (): string | undefined => {
+const defaultWebDist = () => {
     const dir = resolve(dirname(fileURLToPath(import.meta.url)), "../../web/dist");
     return existsSync(dir) ? dir : undefined;
 };
@@ -68,10 +66,9 @@ export function parseDaemonCliArgs(
     env: NodeJS.ProcessEnv = process.env,
 ): DaemonCliOptions {
     const envDir = env.DEVSHELL_HARNESS_DATA_DIR?.trim() || env.DEVSHELL_HARNESS_HOME?.trim();
-    const state = {
-        command: (argv[0] && SUBCOMMANDS.has(argv[0] as DaemonCliSubcommand)
-            ? argv[0]
-            : "up") as DaemonCliSubcommand,
+    const hasSub = Boolean(argv[0] && SUBCOMMANDS.has(argv[0] as DaemonCliSubcommand));
+    const s = {
+        command: (hasSub ? argv[0] : "up") as DaemonCliSubcommand,
         host: env.DEVSHELL_HARNESS_HOST ?? "127.0.0.1",
         port: env.DEVSHELL_HARNESS_PORT
             ? Number.parseInt(env.DEVSHELL_HARNESS_PORT, 10)
@@ -89,56 +86,34 @@ export function parseDaemonCliArgs(
         watchStdin: false,
         jsonReady: false,
     };
-    const valHandlers: Record<string, (v: string) => void> = {
-        "--host": (v) => (state.host = v),
-        "--port": (v) => {
-            state.port = Number.parseInt(v, 10);
-            state.portExplicit = true;
-        },
-        "--data-dir": (v) => {
-            state.dataDir = v;
-            state.dataDirExplicit = true;
-        },
-        "--web-dist": (v) => (state.webDistDir = v),
-        "--gateway-token": (v) => {
-            state.gatewayToken = v;
-            state.tokenFromEnv = false;
-        },
-        "--control-url": (v) => (state.controlUrl = v),
-        "--control-token": (v) => (state.controlToken = v),
+    const vals: Record<string, (v: string) => void> = {
+        "--host": (v) => (s.host = v),
+        "--port": (v) => ((s.port = Number.parseInt(v, 10)), (s.portExplicit = true)),
+        "--data-dir": (v) => ((s.dataDir = v), (s.dataDirExplicit = true)),
+        "--web-dist": (v) => (s.webDistDir = v),
+        "--gateway-token": (v) => ((s.gatewayToken = v), (s.tokenFromEnv = false)),
+        "--control-url": (v) => (s.controlUrl = v),
+        "--control-token": (v) => (s.controlToken = v),
     };
-    for (
-        let i = argv[0] && SUBCOMMANDS.has(argv[0] as DaemonCliSubcommand) ? 1 : 0;
-        i < argv.length;
-        i += 1
-    ) {
+    for (let i = hasSub ? 1 : 0; i < argv.length; i += 1) {
         const arg = argv[i]!;
-        if (arg === "-h" || arg === "--help") state.command = "help";
-        else if (arg === "--seed-demo" || arg === "--demo") state.seedDemo = true;
-        else if (arg === "--open") state.openBrowser = true;
-        else if (arg === "--watch-stdin") state.watchStdin = true;
-        else if (arg === "--json") state.jsonReady = true;
-        else if (valHandlers[arg] && argv[i + 1] !== undefined) valHandlers[arg]!(argv[++i]!);
+        if (arg === "-h" || arg === "--help") s.command = "help";
+        else if (arg === "--seed-demo" || arg === "--demo") s.seedDemo = true;
+        else if (arg === "--open") s.openBrowser = true;
+        else if (arg === "--watch-stdin") s.watchStdin = true;
+        else if (arg === "--json") s.jsonReady = true;
+        else if (vals[arg] && argv[i + 1] !== undefined) vals[arg]!(argv[++i]!);
     }
-    if (!Number.isInteger(state.port) || state.port < 0 || state.port > 65535)
-        throw new Error(`Invalid --port value: ${String(state.port)}`);
+    if (!Number.isInteger(s.port) || s.port < 0 || s.port > 65535)
+        throw new Error(`Invalid --port value: ${String(s.port)}`);
     return {
-        command: state.command,
-        host: state.host,
-        port: state.port,
-        portExplicit: state.portExplicit,
-        dataDir: resolve(state.dataDir),
-        dataDirExplicit: state.dataDirExplicit,
-        tokenFromEnv: state.tokenFromEnv,
-        seedDemo: state.seedDemo,
-        openBrowser: state.openBrowser,
-        watchStdin: state.watchStdin,
-        jsonReady: state.jsonReady,
+        ...s,
+        dataDir: resolve(s.dataDir),
         ...compactObj({
-            webDistDir: state.webDistDir ? resolve(state.webDistDir) : undefined,
-            gatewayToken: state.gatewayToken,
-            controlUrl: state.controlUrl,
-            controlToken: state.controlToken,
+            webDistDir: s.webDistDir ? resolve(s.webDistDir) : undefined,
+            gatewayToken: s.gatewayToken,
+            controlUrl: s.controlUrl,
+            controlToken: s.controlToken,
         }),
     };
 }
@@ -157,7 +132,7 @@ export async function startHarnessDaemon(options: DaemonCliOptions): Promise<Run
     if (options.seedDemo && !store.listProjects().length)
         await seedDemoWorkspace(orchestrator, store);
     const gatewayToken = options.gatewayToken ?? randomBytes(18).toString("base64url");
-    const maxAttempts = options.portExplicit ? 1 : AUTO_PORT_SCAN_LIMIT;
+    const maxAttempts = options.portExplicit ? 1 : 20;
     let server: StartedHarnessDaemonServer | undefined;
     let lastError: unknown;
     for (let offset = 0; offset < maxAttempts; offset += 1) {
@@ -211,9 +186,9 @@ export async function startHarnessDaemon(options: DaemonCliOptions): Promise<Run
         },
     };
 }
-const authUrl = (base: string, token?: string): string =>
+const authUrl = (base: string, token?: string) =>
     token ? `${base}/?token=${encodeURIComponent(token)}` : `${base}/`;
-const formatDriver = (e: DriverStatusEntry): string =>
+const formatDriver = (e: DriverStatusEntry) =>
     `    ${e.config.id.padEnd(16)} ${e.available ? "ready" : "unavailable"}${e.version ? (/^\d/u.test(e.version) ? ` v${e.version}` : ` ${e.version}`) : ""}${!e.available && e.detail ? ` (${e.detail})` : ""}`;
 function openExternalUrl(targetUrl: string): void {
     const cmd =
@@ -253,12 +228,12 @@ export async function discoverRunningRuntimeState(
     return undefined;
 }
 async function runSubcommand(options: DaemonCliOptions): Promise<void> {
-    if (options.command === "help") {
-        process.stdout.write(
+    const out = (json: unknown, text: string) =>
+        void process.stdout.write(options.jsonReady ? `${JSON.stringify(json)}\n` : text);
+    if (options.command === "help")
+        return void process.stdout.write(
             `Usage: devshell-harness [up|status|open|stop|doctor] [options]\n\nCommands:\n  up (default)   Start the DevShell Harness daemon & WebUI\n  status         Show running daemon status and WebUI URL\n  open           Open the authenticated WebUI URL in your browser\n  stop           Stop the running daemon cleanly\n  doctor         Check Node.js, node:sqlite, Control IPC, and installed CLIs\n\nOptions:\n  --host <host>           Bind host (default: 127.0.0.1)\n  --port <port>           Bind port (default: ${DEFAULT_HARNESS_PORT}, auto-increments if busy)\n  --data-dir <dir>        Data directory (default: ~/.devshell/extensions/harness)\n  --web-dist <dir>        WebUI static bundle directory\n  --demo, --seed-demo     Seed demo workspace when empty\n  --open                  Open WebUI in default browser on startup\n  --watch-stdin           Exit when stdin closes\n  --json                  Machine-readable single-line JSON output\n`,
         );
-        return;
-    }
     if (options.command === "doctor") {
         const sqliteAvailable = await import("node:sqlite").then(
             () => true,
@@ -270,37 +245,28 @@ async function runSubcommand(options: DaemonCliOptions): Promise<void> {
         const controlConnected = await conn.probe().catch(() => false);
         await conn.close().catch(() => undefined);
         const clis = await Promise.all(
-            (["claude", "codex", "agy", "opencode"] as const).map(
-                async (
-                    name,
-                ): Promise<{
-                    name: string;
-                    available: boolean;
-                    version?: string;
-                    detail?: string;
-                }> => {
-                    try {
-                        const { stdout, stderr } = await execFileAsync(name, ["--version"], {
-                            timeout: 4_000,
-                            maxBuffer: 128 * 1024,
-                        });
-                        const version = `${stdout}\n${stderr}`
-                            .split(/\r?\n/u)
-                            .map((l) => l.trim())
-                            .find(Boolean);
-                        return { name, available: true, ...compactObj({ version }) };
-                    } catch (err) {
-                        return {
-                            name,
-                            available: false,
-                            detail:
-                                (err as NodeJS.ErrnoException | undefined)?.code === "ENOENT"
-                                    ? "not installed"
-                                    : formatErrorMessage(err),
-                        };
-                    }
-                },
-            ),
+            (["claude", "codex", "agy", "opencode"] as const).map(async (name) => {
+                try {
+                    const { stdout, stderr } = await execFileAsync(name, ["--version"], {
+                        timeout: 4_000,
+                        maxBuffer: 128 * 1024,
+                    });
+                    const version = `${stdout}\n${stderr}`
+                        .split(/\r?\n/u)
+                        .map((l) => l.trim())
+                        .find(Boolean);
+                    return { name, available: true as const, ...compactObj({ version }) };
+                } catch (err) {
+                    return {
+                        name,
+                        available: false as const,
+                        detail:
+                            (err as NodeJS.ErrnoException | undefined)?.code === "ENOENT"
+                                ? "not installed"
+                                : formatErrorMessage(err),
+                    };
+                }
+            }),
         );
         const report = {
             nodeVersion: process.version,
@@ -310,33 +276,30 @@ async function runSubcommand(options: DaemonCliOptions): Promise<void> {
             webDistAvailable: Boolean(options.webDistDir && existsSync(options.webDistDir)),
             clis,
         };
-        process.stdout.write(
-            options.jsonReady
-                ? `${JSON.stringify(report)}\n`
-                : [
-                      "DevShell Harness Doctor",
-                      `  Node.js:      ${report.nodeVersion}`,
-                      `  node:sqlite:  ${sqliteAvailable ? "ok" : "MISSING (Node >=24 required)"}`,
-                      `  Control IPC:  ${controlConnected ? "connected" : "offline (standalone mode available)"}`,
-                      `  WebUI dist:   ${report.webDistAvailable ? options.webDistDir : "not built"}`,
-                      `  Data Dir:     ${report.dataDir}`,
-                      "  Agent CLIs:",
-                      ...clis.map(
-                          (c) =>
-                              `    ${c.name.padEnd(10)} ${c.available ? `ok (${c.version ?? "installed"})` : `missing (${c.detail ?? "not found"})`}`,
-                      ),
-                  ].join("\n") + "\n",
+        return out(
+            report,
+            [
+                "DevShell Harness Doctor",
+                `  Node.js:      ${report.nodeVersion}`,
+                `  node:sqlite:  ${sqliteAvailable ? "ok" : "MISSING (Node >=24 required)"}`,
+                `  Control IPC:  ${controlConnected ? "connected" : "offline (standalone mode available)"}`,
+                `  WebUI dist:   ${report.webDistAvailable ? options.webDistDir : "not built"}`,
+                `  Data Dir:     ${report.dataDir}`,
+                "  Agent CLIs:",
+                ...clis.map(
+                    (c) =>
+                        `    ${c.name.padEnd(10)} ${c.available ? `ok (${c.version ?? "installed"})` : `missing (${c.detail ?? "not found"})`}`,
+                ),
+            ].join("\n") + "\n",
         );
-        return;
     }
     const found = await discoverRunningRuntimeState(options);
     const state = found?.state;
     if (options.command === "status") {
         if (!state)
-            return void process.stdout.write(
-                options.jsonReady
-                    ? `${JSON.stringify({ running: false, dataDir: options.dataDir })}\n`
-                    : `DevShell Harness is not running (dataDir: ${options.dataDir}).\n`,
+            return out(
+                { running: false, dataDir: options.dataDir },
+                `DevShell Harness is not running (dataDir: ${options.dataDir}).\n`,
             );
         const health = await fetch(`${state.url}/api/health`, {
             signal: AbortSignal.timeout(3_000),
@@ -344,12 +307,19 @@ async function runSubcommand(options: DaemonCliOptions): Promise<void> {
             .then((r) => (r.ok ? (r.json() as Promise<Record<string, unknown>>) : undefined))
             .catch(() => undefined);
         const webUrl = authUrl(state.url, state.token);
-        process.stdout.write(
-            options.jsonReady
-                ? `${JSON.stringify({ running: true, pid: state.pid, url: state.url, webUrl, port: state.port, dataDir: state.dataDir, startedAt: state.startedAt, health })}\n`
-                : `DevShell Harness Daemon (running)\n  Web UI:   ${webUrl}\n  PID:      ${state.pid}\n  Control:  ${health?.controlConnected === true ? "connected" : "standalone"}\n  Data Dir: ${state.dataDir}\n  Started:  ${state.startedAt}\n`,
+        return out(
+            {
+                running: true,
+                pid: state.pid,
+                url: state.url,
+                webUrl,
+                port: state.port,
+                dataDir: state.dataDir,
+                startedAt: state.startedAt,
+                health,
+            },
+            `DevShell Harness Daemon (running)\n  Web UI:   ${webUrl}\n  PID:      ${state.pid}\n  Control:  ${health?.controlConnected === true ? "connected" : "standalone"}\n  Data Dir: ${state.dataDir}\n  Started:  ${state.startedAt}\n`,
         );
-        return;
     }
     if (options.command === "open") {
         if (!state) {
@@ -360,19 +330,15 @@ async function runSubcommand(options: DaemonCliOptions): Promise<void> {
             return;
         }
         const webUrl = authUrl(state.url, state.token);
-        if (options.jsonReady) process.stdout.write(`${JSON.stringify({ url: webUrl })}\n`);
-        else {
-            process.stdout.write(`${webUrl}\n`);
-            openExternalUrl(webUrl);
-        }
+        out({ url: webUrl }, `${webUrl}\n`);
+        if (!options.jsonReady) openExternalUrl(webUrl);
         return;
     }
     if (options.command === "stop") {
         if (!state)
-            return void process.stdout.write(
-                options.jsonReady
-                    ? `${JSON.stringify({ stopped: false, reason: "not_running" })}\n`
-                    : "DevShell Harness is not running.\n",
+            return out(
+                { stopped: false, reason: "not_running" },
+                "DevShell Harness is not running.\n",
             );
         try {
             process.kill(state.pid, "SIGTERM");
@@ -384,10 +350,11 @@ async function runSubcommand(options: DaemonCliOptions): Promise<void> {
             await new Promise((r) => setTimeout(r, 100));
         const stopped = !isProcessAlive(state.pid);
         if (stopped) await removeRuntimeState(found.dataDir, state.pid).catch(() => undefined);
-        if (options.jsonReady)
-            process.stdout.write(`${JSON.stringify({ stopped, pid: state.pid })}\n`);
-        else if (stopped)
-            process.stdout.write(`Stopped DevShell Harness daemon (pid ${state.pid}).\n`);
+        if (options.jsonReady || stopped)
+            out(
+                { stopped, pid: state.pid },
+                `Stopped DevShell Harness daemon (pid ${state.pid}).\n`,
+            );
         else {
             process.stderr.write(
                 `Timed out waiting for DevShell Harness daemon (pid ${state.pid}) to stop.\n`,
@@ -423,7 +390,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
         if (options.openBrowser) openExternalUrl(webUrl);
     }
     let shuttingDown = false;
-    const shutdown = (reason: string): void => {
+    const shutdown = (reason: string) => {
         if (shuttingDown) return;
         shuttingDown = true;
         if (!options.jsonReady)
@@ -438,7 +405,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
         process.stdin.once("close", () => shutdown("stdin-close"));
     }
 }
-const isDirectEntry = (): boolean => {
+const isDirectEntry = () => {
     const entry = process.argv[1];
     if (!entry) return false;
     try {

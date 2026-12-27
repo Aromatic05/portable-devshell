@@ -4,22 +4,8 @@ import { DEFAULT_GLOBAL_SETTINGS } from "@portable-devshell/harness-contracts";
 import type * as C from "@portable-devshell/harness-contracts";
 import { compactObj } from "@portable-devshell/harness-driver-core";
 
-import {
-    ACTIVE_RUN_STATES,
-    decodeEntity,
-    escapeLike,
-    GLOBAL_SETTINGS_ROW_ID,
-    json,
-    mergeGlobalSettings,
-    num,
-    optStr,
-    SCHEMAS,
-    str,
-    stripDiffSummaryPatch,
-    toFtsQuery,
-    type SqlDb,
-} from "./Schema.js";
-
+import * as S from "./Schema.js";
+const { decodeEntity, escapeLike, json, num, optStr, SCHEMAS, str } = S;
 export interface SearchMemoriesQuery {
     scope?: C.MemoryScope;
     projectId?: string;
@@ -50,9 +36,8 @@ export interface ThreadDetailExtras {
     preparedCompactionReady?: boolean;
     pendingHandoff?: C.ThreadPendingHandoff;
 }
-
 export function searchThreadsRepo(
-    db: SqlDb,
+    db: S.SqlDb,
     query: string,
     filter: SearchThreadsFilter = {},
 ): C.ThreadRecord[] {
@@ -73,8 +58,8 @@ export function searchThreadsRepo(
         baseParams.push(filter.lifecycle);
     }
     if (filter.activeOnly === true) {
-        baseClauses.push(`t.run_state IN (${ACTIVE_RUN_STATES.map(() => "?").join(", ")})`);
-        baseParams.push(...ACTIVE_RUN_STATES);
+        baseClauses.push(`t.run_state IN (${S.ACTIVE_RUN_STATES.map(() => "?").join(", ")})`);
+        baseParams.push(...S.ACTIVE_RUN_STATES);
     }
     const run = (extra?: string, extraParams: SQLInputValue[] = []) => {
         const all = extra ? [...baseClauses, extra] : baseClauses;
@@ -90,7 +75,7 @@ export function searchThreadsRepo(
     };
     if (!trimmed || trimmed === "*") return run();
     const like = `%${escapeLike(trimmed)}%`;
-    const ftsExpr = db.ftsAvailable ? toFtsQuery(trimmed) : "";
+    const ftsExpr = db.ftsAvailable ? S.toFtsQuery(trimmed) : "";
     if (ftsExpr) {
         try {
             const hits = run(
@@ -107,9 +92,8 @@ export function searchThreadsRepo(
         [like, like, like, like, like],
     );
 }
-
 export function listItemsPageRepo(
-    db: SqlDb,
+    db: S.SqlDb,
     threadId: string,
     opts: { beforeSeq?: number; limit?: number } = {},
 ): { items: C.StepItem[]; hasMore: boolean; oldestSeq?: number } {
@@ -122,11 +106,10 @@ export function listItemsPageRepo(
     const hasMore = rows.length > limit;
     const items = (hasMore ? rows.slice(0, limit) : rows)
         .reverse()
-        .map((r) => stripDiffSummaryPatch(json<C.StepItem>(r.payload_json)));
+        .map((r) => S.stripDiffSummaryPatch(json<C.StepItem>(r.payload_json)));
     return { items, hasMore, ...compactObj({ oldestSeq: items[0]?.seq }) };
 }
-
-export function runStepRetentionRepo(db: SqlDb, nowMs = Date.now()): { prunedItems: number } {
+export function runStepRetentionRepo(db: S.SqlDb, nowMs = Date.now()): { prunedItems: number } {
     const TWO_DAYS = 2 * 86_400_000;
     const THIRTY_DAYS = 30 * 86_400_000;
     const MAX_BYTES = 8 * 1024;
@@ -173,8 +156,7 @@ export function runStepRetentionRepo(db: SqlDb, nowMs = Date.now()): { prunedIte
     });
     return { prunedItems };
 }
-
-export function searchMemoriesRepo(db: SqlDb, query: SearchMemoriesQuery = {}): C.MemoryRecord[] {
+export function searchMemoriesRepo(db: S.SqlDb, query: SearchMemoriesQuery = {}): C.MemoryRecord[] {
     if (query.includeInherited && !query.scope && (query.projectId || query.threadId)) {
         const base = compactObj({ query: query.query, limit: query.limit });
         const byId = new Map<string, C.MemoryRecord>();
@@ -211,7 +193,7 @@ export function searchMemoriesRepo(db: SqlDb, query: SearchMemoriesQuery = {}): 
         }
     const searchText = query.query?.trim() ?? "";
     if (searchText) {
-        const ftsExpr = toFtsQuery(searchText);
+        const ftsExpr = S.toFtsQuery(searchText);
         if (db.ftsAvailable && ftsExpr) {
             try {
                 const rows = db.all(
@@ -243,32 +225,30 @@ export function searchMemoriesRepo(db: SqlDb, query: SearchMemoriesQuery = {}): 
         )
         .map((r) => decodeEntity<C.MemoryRecord>(r, SCHEMAS.memories));
 }
-
-export function getGlobalSettingsRepo(db: SqlDb): C.GlobalSettings {
+export function getGlobalSettingsRepo(db: S.SqlDb): C.GlobalSettings {
     const row = db.get(
         "SELECT settings_json, updated_at FROM global_settings WHERE id = ?",
-        GLOBAL_SETTINGS_ROW_ID,
+        S.GLOBAL_SETTINGS_ROW_ID,
     );
     if (!row) return { ...DEFAULT_GLOBAL_SETTINGS };
     try {
         const parsed = JSON.parse(str(row.settings_json)) as Partial<C.GlobalSettings>;
-        return mergeGlobalSettings(
+        return S.mergeGlobalSettings(
             parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : undefined,
             optStr(row.updated_at),
         );
     } catch {
-        return mergeGlobalSettings(undefined, optStr(row.updated_at));
+        return S.mergeGlobalSettings(undefined, optStr(row.updated_at));
     }
 }
-
 export function saveGlobalSettingsRepo(
-    db: SqlDb,
+    db: S.SqlDb,
     raw: Partial<C.GlobalSettings>,
 ): C.GlobalSettings {
     const updatedAt = new Date().toISOString();
-    const next = mergeGlobalSettings(raw, updatedAt);
+    const next = S.mergeGlobalSettings(raw, updatedAt);
     db.upsert("global_settings", "id", {
-        id: GLOBAL_SETTINGS_ROW_ID,
+        id: S.GLOBAL_SETTINGS_ROW_ID,
         settings_json: JSON.stringify(next),
         updated_at: updatedAt,
     });

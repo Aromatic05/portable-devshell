@@ -23,12 +23,10 @@ const INHIBIT_CMD: Partial<Record<NodeJS.Platform, readonly [string, readonly st
         ],
     ],
 };
-
 export class KeepAwake {
     readonly #holders = new Set<string>();
     #enabled: boolean;
     #child?: ChildProcess;
-
     constructor(options: { enabled?: boolean } = {}) {
         this.#enabled = options.enabled ?? true;
     }
@@ -54,7 +52,6 @@ export class KeepAwake {
         this.#holders.clear();
         this.#stop();
     }
-
     #sync(): void {
         if (
             !this.#enabled ||
@@ -87,7 +84,6 @@ export class KeepAwake {
             }
     }
 }
-
 export interface RepoHarnessConfig {
     readonly sourceFile?: string;
     readonly scripts?: readonly C.ProjectScriptRecord[];
@@ -96,13 +92,11 @@ export interface RepoHarnessConfig {
     readonly worktreeSparsePatternsPath?: string;
     readonly worktreeRetentionLimit?: number;
 }
-
 const optStr = (v: unknown): string | undefined =>
     typeof v === "string" && v.trim() ? v.trim() : undefined;
 const optBool = (v: unknown): boolean | undefined => (typeof v === "boolean" ? v : undefined);
 const optEnum = <T extends string>(v: unknown, allowed: ReadonlySet<string>): T | undefined =>
     typeof v === "string" && allowed.has(v) ? (v as T) : undefined;
-
 export async function loadRepoConfig(repoPath: string): Promise<RepoHarnessConfig | undefined> {
     for (const file of REPO_CONFIG_FILES) {
         let raw: string, parsed: unknown;
@@ -159,10 +153,8 @@ export async function loadRepoConfig(repoPath: string): Promise<RepoHarnessConfi
     }
     return undefined;
 }
-
 export type LightweightTextKind =
     "thread_title" | "commit_message" | "branch_name" | "pr_description" | "next_prompt";
-
 const TEXT_GEN: Record<
     LightweightTextKind,
     readonly [sys: string, maxLen: number, singleLine: boolean]
@@ -193,7 +185,6 @@ const TEXT_GEN: Record<
         true,
     ],
 };
-
 function heuristicText(kind: LightweightTextKind, text: string): string {
     const clean = text
         .replace(/```[\s\S]*?```/gu, " ")
@@ -245,7 +236,6 @@ function heuristicText(kind: LightweightTextKind, text: string): string {
         ? lines.map((l) => (l.startsWith("-") ? l : `- ${l.slice(0, 100)}`)).join("\n")
         : "- Workspace updates";
 }
-
 export async function generateLightweightText(
     kind: LightweightTextKind,
     input: { readonly text: string; readonly instructions?: string },
@@ -272,7 +262,6 @@ export async function generateLightweightText(
     }
     return heuristicText(kind, input.text);
 }
-
 export async function scanListeningPorts(
     pids?: readonly number[],
 ): Promise<C.ListeningPortEntry[]> {

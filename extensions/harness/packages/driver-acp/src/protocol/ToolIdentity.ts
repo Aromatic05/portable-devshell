@@ -7,13 +7,11 @@ import { pickRec, type AcpToolId, type TurnState } from "../process/WarmHandle.j
 
 const DIFF_SINGLE_OPS = new Set(["add", "delete", "modify", "copy"]);
 const PATH_KEYS = ["path", "filePath", "file_path", "TargetFile", "AbsolutePath", "target_file"];
-
 export type AcpPermOpt = { optionId: string; name?: string; kind?: string };
 export const CANCEL_OUTCOME = { outcome: { outcome: "cancelled" } } as const;
 export const selectOptOutcome = (optionId: string) => ({
     outcome: { outcome: "selected", optionId },
 });
-
 export function resolveToolSource(name: string, mcp?: Core.DriverMcpInjection): C.ToolCallSource {
     if (
         mcp &&
@@ -24,7 +22,6 @@ export function resolveToolSource(name: string, mcp?: Core.DriverMcpInjection): 
         return "bridge";
     return name.startsWith("mcp__") || name.startsWith("mcp_") ? "mcp" : "builtin";
 }
-
 export function extractAcpToolIdentity(
     toolCall: Record<string, unknown>,
     mcp?: Core.DriverMcpInjection,
@@ -49,18 +46,15 @@ export function extractAcpToolIdentity(
         }
         return { toolName, source: forced ?? resolveToolSource(toolName, mcp), summary };
     };
-
     const metaMcp = pickRec(meta, "mcp");
     const srv = Core.asOptionalString(rawIn?.ServerName) ?? Core.asOptionalString(metaMcp?.server);
     const tool = Core.asOptionalString(rawIn?.ToolName) ?? Core.asOptionalString(metaMcp?.tool);
     if (srv && tool) return make(`mcp__${srv}__${tool}`, title ?? `Call mcp__${srv}__${tool}`);
-
     const explicit =
         Core.pickString(toolCall, "toolName", "name") ??
         Core.pickString(meta, "toolName", "tool_name") ??
         Core.asOptionalString(pickRec(meta, "claudeCode")?.toolName);
     if (explicit) return make(explicit, title ?? `Approve ACP permission for "${explicit}"`);
-
     if (title && typeof rawIn?.CommandLine !== "string") {
         const rest = /^(?:Run|Running)\s+mcp_([A-Za-z0-9_-]+)\??$/u.exec(title)?.[1];
         if (rest) {
@@ -76,7 +70,6 @@ export function extractAcpToolIdentity(
     const toolName = title || kind || fallbackName;
     return make(toolName, title ?? `Approve ACP permission for "${toolName}"`);
 }
-
 export const isBridgePerm = (
     tc: Record<string, unknown>,
     toolName: string,
@@ -85,7 +78,6 @@ export const isBridgePerm = (
     mcp !== undefined &&
     typeof pickRec(tc, "rawInput")?.CommandLine !== "string" &&
     resolveToolSource(toolName, mcp) === "bridge";
-
 export function selectPermOutcome(
     decision: C.ApprovalDecision,
     opts: readonly AcpPermOpt[],
@@ -100,7 +92,6 @@ export function selectPermOutcome(
         : pick(["reject_once", "reject_always"]);
     return chosen ? selectOptOutcome(chosen.optionId) : CANCEL_OUTCOME;
 }
-
 function isValidPath(v: unknown): v is string {
     if (typeof v !== "string" || !v.trim() || v.includes("\0")) return false;
     return (
@@ -110,7 +101,6 @@ function isValidPath(v: unknown): v is string {
             !(sep === "/" && v.includes("\\")))
     );
 }
-
 function extractChangedPaths(tc: Record<string, unknown>): readonly string[] | "unknown" {
     const paths = new Set<string>();
     let ok = true;
@@ -118,11 +108,9 @@ function extractChangedPaths(tc: Record<string, unknown>): readonly string[] | "
         if (isValidPath(v)) paths.add(v);
         else ok = false;
     };
-
     if (Array.isArray(tc.locations))
         for (const l of tc.locations) add(Core.isRecord(l) ? l.path : undefined);
     else if (tc.locations != null) ok = false;
-
     if (Array.isArray(tc.content)) {
         for (const e of tc.content) {
             if (!Core.isRecord(e)) ok = false;
@@ -147,12 +135,10 @@ function extractChangedPaths(tc: Record<string, unknown>): readonly string[] | "
             }
         }
     } else if (tc.content != null) ok = false;
-
     const rawIn = pickRec(tc, "rawInput");
     for (const k of PATH_KEYS) if (rawIn?.[k] != null) add(rawIn[k]);
     return ok && paths.size <= 256 ? [...paths] : "unknown";
 }
-
 export function evalAgyPerm(
     ts: TurnState,
     tc: Record<string, unknown>,
@@ -162,11 +148,9 @@ export function evalAgyPerm(
     if (auto && isBridgePerm(tc, toolName, ts.mcp)) return "allow";
     if (ts.profile === "full-auto") return ts.handle.currentModeId === "auto" ? "ask" : "allow";
     if (ts.profile !== "workspace-auto") return "ask";
-
     const kind = Core.asOptionalString(tc.kind)?.toLowerCase() ?? "";
     if (kind === "read" || kind === "search" || kind === "think") return "allow";
     if (kind !== "edit" && kind !== "delete" && kind !== "move") return "ask";
-
     const paths = extractChangedPaths(tc);
     if (paths === "unknown" || paths.length === 0) return "ask";
     if (

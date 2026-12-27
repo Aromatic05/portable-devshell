@@ -6,18 +6,10 @@ import type { Duplex } from "node:stream";
 import { compactObj } from "@portable-devshell/harness-driver-core";
 import { WebSocketServer } from "ws";
 
-import type { HarnessOrchestrator } from "../Orchestrator.js";
+import type { HarnessOrchestrator } from "../orchestrator/Orchestrator.js";
 import { TerminalSessionManager } from "../services/TerminalSessionManager.js";
 
-import {
-    constantTimeEqual,
-    errInfo,
-    extractGatewayToken,
-    headerStr,
-    isAllowedOrigin,
-    stripBasePrefix,
-    writeJson,
-} from "./HttpUtils.js";
+import * as H from "./HttpUtils.js";
 import { handleHttpRequest } from "./routes/ApiRouter.js";
 import { StaticAssetServer } from "./StaticAssets.js";
 import { ClientHub } from "./ws/ClientHub.js";
@@ -27,12 +19,10 @@ import {
     attachWsClient,
 } from "./ws/RpcGateway.js";
 import { attachTerminalClient } from "./ws/TerminalGateway.js";
-
 export const DAEMON_SERVER_VERSION = "0.1.0";
 const WS_MAX_PAYLOAD = 4 * 1024 * 1024;
 const WS_HEARTBEAT_MS = 30_000;
 const WS_DEFLATE_THRESHOLD = 1024;
-
 export interface HarnessDaemonServerOptions {
     readonly orchestrator: HarnessOrchestrator;
     readonly host?: string;
@@ -53,7 +43,6 @@ export interface StartedHarnessDaemonServer {
     readonly gatewayToken?: string;
     close(): Promise<void>;
 }
-
 export class HarnessDaemonServer {
     readonly #orch: HarnessOrchestrator;
     readonly #host: string;
@@ -71,7 +60,6 @@ export class HarnessDaemonServer {
     #terminalWss?: WebSocketServer;
     #heartbeatTimer?: ReturnType<typeof setInterval>;
     #unsubscribeStore?: () => void;
-
     constructor(opts: HarnessDaemonServerOptions) {
         this.#orch = opts.orchestrator;
         this.#host = opts.host ?? "127.0.0.1";
@@ -82,7 +70,6 @@ export class HarnessDaemonServer {
         this.#dataDir = opts.dataDir ? resolve(opts.dataDir) : opts.orchestrator.dataDir;
         this.#hub = new ClientHub(this.#orch);
     }
-
     async start(): Promise<StartedHarnessDaemonServer> {
         const routerCtx = {
             orch: this.#orch,
@@ -98,30 +85,29 @@ export class HarnessDaemonServer {
         };
         const httpServer = createServer((req, res) => {
             void handleHttpRequest(routerCtx, req, res).catch((err: unknown) => {
-                if (!res.headersSent) writeJson(res, 500, { ok: false, ...errInfo(err) });
+                if (!res.headersSent) H.writeJson(res, 500, { ok: false, ...H.errInfo(err) });
             });
         });
-        const wss = new WebSocketServer({
+        const wsOpts = {
             noServer: true,
             maxPayload: WS_MAX_PAYLOAD,
             perMessageDeflate: { threshold: WS_DEFLATE_THRESHOLD },
-        });
+        };
+        const wss = new WebSocketServer(wsOpts);
         const rpcWss = new WebSocketServer({
-            noServer: true,
-            maxPayload: WS_MAX_PAYLOAD,
-            perMessageDeflate: { threshold: WS_DEFLATE_THRESHOLD },
+            ...wsOpts,
             handleProtocols: (p) =>
                 p.has(HARNESS_DEVSHELL_RPC_SUBPROTOCOL) ? HARNESS_DEVSHELL_RPC_SUBPROTOCOL : false,
         });
         const terminalWss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD });
         httpServer.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-            if (!this.#isTrustedProxy(req) && !isAllowedOrigin(req)) {
+            if (!this.#isTrustedProxy(req) && !H.isAllowedOrigin(req)) {
                 socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
                 socket.destroy();
                 return;
             }
             const url = this.#parseUrl(req);
-            const path = stripBasePrefix(url.pathname, this.#basePath);
+            const path = H.stripBasePrefix(url.pathname, this.#basePath);
             const ok = this.#isAuthorized(req, url);
             if (path === "/ws")
                 return wss.handleUpgrade(req, socket, head, (ws) =>
@@ -199,7 +185,6 @@ export class HarnessDaemonServer {
             close: async () => await this.close(),
         };
     }
-
     async close(): Promise<void> {
         if (this.#heartbeatTimer) {
             clearInterval(this.#heartbeatTimer);
@@ -221,18 +206,15 @@ export class HarnessDaemonServer {
             await new Promise<void>((r) => s.close(() => r()));
         }
     }
-
     #parseUrl = (req: IncomingMessage): URL =>
         new URL(req.url ?? "/", `http://${req.headers.host ?? `${this.#host}:${this.#port}`}`);
-
     #isAuthorized = (req: IncomingMessage, url: URL): boolean => {
         if (!this.#gatewayToken) return true;
-        const tok = extractGatewayToken(req, url);
-        return Boolean(tok && constantTimeEqual(this.#gatewayToken, tok));
+        const tok = H.extractGatewayToken(req, url);
+        return Boolean(tok && H.constantTimeEqual(this.#gatewayToken, tok));
     };
-
     #isTrustedProxy = (req: IncomingMessage): boolean => {
-        const tok = headerStr(req, "x-devshell-gateway-token");
-        return Boolean(this.#gatewayToken && tok && constantTimeEqual(this.#gatewayToken, tok));
+        const tok = H.headerStr(req, "x-devshell-gateway-token");
+        return Boolean(this.#gatewayToken && tok && H.constantTimeEqual(this.#gatewayToken, tok));
     };
 }

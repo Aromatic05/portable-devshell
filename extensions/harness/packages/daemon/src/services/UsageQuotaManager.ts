@@ -4,19 +4,8 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import type * as C from "@portable-devshell/harness-contracts";
-import {
-    asBoolean,
-    asNumber,
-    asString,
-    compactObj,
-    formatErrorMessage,
-    isRecord,
-    KeyedLockMap,
-    SingleFlightMap,
-    writeAtomicFile0600,
-    type EngineDriver,
-} from "@portable-devshell/harness-driver-core";
-
+import * as Core from "@portable-devshell/harness-driver-core";
+const { asBoolean, asNumber, asString, compactObj, formatErrorMessage, isRecord } = Core;
 export const DEFAULT_USAGE_COOLDOWN_MS = 30 * 60_000;
 export const MIN_USAGE_COOLDOWN_MS = 15 * 60_000;
 export const DEFAULT_USAGE_ERROR_COOLDOWN_MS = 15 * 60_000;
@@ -63,23 +52,17 @@ const RATE_LIMIT_RE =
     /\b429\b|too\s+many\s+requests|rate[\s_-]*limit|quota[\s_-]*exceeded|throttl/iu;
 const FAILURE_RE =
     /\bfail(?:ed|ure)?\b|\berror\b|\btimeout\b|\btimed\s+out\b|\bdenied\b|\brefused\b|\bunauth(?:orized|enticated)?\b|\babort(?:ed)?\b|\bunavailable\b/iu;
-const HOME_ENV_KEYS = [
-    "HOME",
-    "XDG_CONFIG_HOME",
-    "CLAUDE_CONFIG_DIR",
-    "CODEX_HOME",
-    "GEMINI_HOME",
-    "ANTHROPIC_BASE_URL",
-    "OPENAI_BASE_URL",
-    "DEVSHELL_HOME",
-] as const;
+const HOME_ENV_KEYS =
+    "HOME XDG_CONFIG_HOME CLAUDE_CONFIG_DIR CODEX_HOME GEMINI_HOME ANTHROPIC_BASE_URL OPENAI_BASE_URL DEVSHELL_HOME".split(
+        " ",
+    );
 const VALID_KINDS = new Set(["session", "weekly", "monthly", "other"]);
-const parseTs = (iso?: string): number => {
+const parseTs = (iso?: string) => {
     const ms = iso ? Date.parse(iso) : NaN;
     return Number.isFinite(ms) ? ms : 0;
 };
 export const writeAtomicJson0600 = (filePath: string, payload: unknown): Promise<void> =>
-    writeAtomicFile0600(filePath, `${JSON.stringify(payload, null, 2)}\n`);
+    Core.writeAtomicFile0600(filePath, `${JSON.stringify(payload, null, 2)}\n`);
 export function computeUsageCredentialHash(
     config: C.DriverInstanceConfig,
     env: NodeJS.ProcessEnv = process.env,
@@ -122,17 +105,9 @@ function mergeWindows(
     incoming: readonly C.UsageQuotaWindow[],
 ): C.UsageQuotaWindow[] {
     if (!incoming.length) return [...existing];
-    const out = existing.map((w) => ({ ...w }));
-    const idx = new Map(out.map((w, i) => [w.id, i]));
-    for (const w of incoming) {
-        const i = idx.get(w.id);
-        if (i !== undefined) out[i] = { ...w };
-        else {
-            idx.set(w.id, out.length);
-            out.push({ ...w });
-        }
-    }
-    return out;
+    const map = new Map(existing.map((w) => [w.id, { ...w }]));
+    for (const w of incoming) map.set(w.id, { ...w });
+    return [...map.values()];
 }
 const sameWindows = (a: readonly C.UsageQuotaWindow[], b: readonly C.UsageQuotaWindow[]): boolean =>
     a.length === b.length &&
@@ -151,27 +126,27 @@ const sameWindows = (a: readonly C.UsageQuotaWindow[], b: readonly C.UsageQuotaW
 function parseLimits(raw: unknown): C.DriverUsageLimits | undefined {
     if (!isRecord(raw) || typeof raw.checkedAt !== "string") return undefined;
     const windows: C.UsageQuotaWindow[] = [];
-    for (const item of Array.isArray(raw.windows) ? raw.windows : []) {
+    for (const it of Array.isArray(raw.windows) ? raw.windows : []) {
         if (
-            !isRecord(item) ||
-            typeof item.id !== "string" ||
-            typeof item.label !== "string" ||
-            typeof item.usedPercent !== "number" ||
-            typeof item.remainingPercent !== "number"
+            !isRecord(it) ||
+            typeof it.id !== "string" ||
+            typeof it.label !== "string" ||
+            typeof it.usedPercent !== "number" ||
+            typeof it.remainingPercent !== "number"
         )
             continue;
         windows.push({
-            id: item.id,
+            id: it.id,
             kind:
-                typeof item.kind === "string" && VALID_KINDS.has(item.kind)
-                    ? (item.kind as C.UsageQuotaWindow["kind"])
+                typeof it.kind === "string" && VALID_KINDS.has(it.kind)
+                    ? (it.kind as C.UsageQuotaWindow["kind"])
                     : "other",
-            label: item.label,
-            usedPercent: item.usedPercent,
-            remainingPercent: item.remainingPercent,
+            label: it.label,
+            usedPercent: it.usedPercent,
+            remainingPercent: it.remainingPercent,
             ...compactObj({
-                resetsAt: asString(item.resetsAt),
-                windowDurationMins: asNumber(item.windowDurationMins),
+                resetsAt: asString(it.resetsAt),
+                windowDurationMins: asNumber(it.windowDurationMins),
             }),
         });
     }
@@ -221,15 +196,14 @@ export const usageRefreshResultToJson = (
 ): C.JsonValue => JSON.parse(JSON.stringify({ driverInstanceId, ...r })) as C.JsonValue;
 const attachCooldown = (
     limits: C.DriverUsageLimits,
-    state: PersistedUsageState,
+    st: PersistedUsageState,
 ): C.DriverUsageLimits => ({
     ...limits,
     ...compactObj({
-        nextAllowedAt: state.nextAllowedAt ?? limits.nextAllowedAt,
-        backoffUntil: state.backoffUntil ?? limits.backoffUntil,
+        nextAllowedAt: st.nextAllowedAt ?? limits.nextAllowedAt,
+        backoffUntil: st.backoffUntil ?? limits.backoffUntil,
     }),
 });
-
 export class UsageQuotaManager {
     readonly #cacheDir: string;
     readonly #cooldownMs: number;
@@ -239,30 +213,30 @@ export class UsageQuotaManager {
     readonly #now: () => number;
     readonly #env: NodeJS.ProcessEnv;
     readonly #memoryCache = new Map<string, PersistedUsageState>();
-    readonly #inFlight = new SingleFlightMap<string, UsageRefreshResult>();
-    readonly #hashLocks = new KeyedLockMap<string>();
-    constructor(options: UsageQuotaManagerOptions) {
-        this.#cacheDir = join(options.dataDir, "cache", "usage");
-        const minCd = Math.max(0, options.minCooldownMs ?? MIN_USAGE_COOLDOWN_MS);
-        this.#cooldownMs = Math.max(options.cooldownMs ?? DEFAULT_USAGE_COOLDOWN_MS, minCd);
+    readonly #inFlight = new Core.SingleFlightMap<string, UsageRefreshResult>();
+    readonly #hashLocks = new Core.KeyedLockMap<string>();
+    constructor(opts: UsageQuotaManagerOptions) {
+        this.#cacheDir = join(opts.dataDir, "cache", "usage");
+        const minCd = Math.max(0, opts.minCooldownMs ?? MIN_USAGE_COOLDOWN_MS);
+        this.#cooldownMs = Math.max(opts.cooldownMs ?? DEFAULT_USAGE_COOLDOWN_MS, minCd);
         this.#errorCooldownMs = Math.max(
-            options.errorCooldownMs ?? DEFAULT_USAGE_ERROR_COOLDOWN_MS,
+            opts.errorCooldownMs ?? DEFAULT_USAGE_ERROR_COOLDOWN_MS,
             minCd,
         );
-        this.#backoffScheduleMs = options.backoffScheduleMs?.length
-            ? options.backoffScheduleMs
+        this.#backoffScheduleMs = opts.backoffScheduleMs?.length
+            ? opts.backoffScheduleMs
             : RATE_LIMIT_BACKOFF_SCHEDULE_MS;
-        this.#probeTimeoutMs = options.probeTimeoutMs ?? DEFAULT_USAGE_PROBE_TIMEOUT_MS;
-        this.#now = options.now ?? (() => Date.now());
-        this.#env = options.env ?? process.env;
+        this.#probeTimeoutMs = opts.probeTimeoutMs ?? DEFAULT_USAGE_PROBE_TIMEOUT_MS;
+        this.#now = opts.now ?? (() => Date.now());
+        this.#env = opts.env ?? process.env;
     }
     get cacheDir(): string {
         return this.#cacheDir;
     }
-    getCredentialHash = (config: C.DriverInstanceConfig): string =>
-        computeUsageCredentialHash(config, this.#env);
-    getCacheFilePath = (config: C.DriverInstanceConfig): string =>
-        join(this.#cacheDir, `${this.getCredentialHash(config)}.json`);
+    getCredentialHash = (c: C.DriverInstanceConfig): string =>
+        computeUsageCredentialHash(c, this.#env);
+    getCacheFilePath = (c: C.DriverInstanceConfig): string =>
+        join(this.#cacheDir, `${this.getCredentialHash(c)}.json`);
     async hydrate(): Promise<void> {
         const entries = await readdir(this.#cacheDir).catch(() => [] as string[]);
         await Promise.all(
@@ -291,16 +265,16 @@ export class UsageQuotaManager {
         }
         return state?.limits ? attachCooldown(state.limits, state) : undefined;
     }
-    getCachedQuotaSummary = (config: C.DriverInstanceConfig): string | undefined =>
-        formatQuotaSummary(this.getCachedLimits(config));
+    getCachedQuotaSummary = (c: C.DriverInstanceConfig): string | undefined =>
+        formatQuotaSummary(this.getCachedLimits(c));
     async recordPassiveUpdate(
         config: C.DriverInstanceConfig,
         incoming: C.DriverUsageLimits,
     ): Promise<PassiveUsageUpdateResult> {
         const hash = this.getCredentialHash(config);
-        return await this.#hashLocks.run(hash, async () => {
-            const existing = (await this.#readStateAsync(hash)) ?? this.#memoryCache.get(hash);
-            const prev = existing?.limits;
+        return this.#hashLocks.run(hash, async () => {
+            const ex = (await this.#readStateAsync(hash)) ?? this.#memoryCache.get(hash);
+            const prev = ex?.limits;
             const merged = mergeWindows(prev?.windows ?? [], incoming.windows);
             const nextEmail = incoming.accountEmail ?? prev?.accountEmail;
             const nextMsg = incoming.message ?? prev?.message;
@@ -313,7 +287,7 @@ export class UsageQuotaManager {
                 prev.message === nextMsg &&
                 prev.unsupported === nextUnsup
             ) {
-                const attached = attachCooldown(prev, existing!);
+                const attached = attachCooldown(prev, ex!);
                 return {
                     changed: false,
                     limits: attached,
@@ -326,25 +300,21 @@ export class UsageQuotaManager {
                 windows: merged,
                 source: "passive_stream",
                 ...compactObj({
-                    nextAllowedAt: existing?.nextAllowedAt,
-                    backoffUntil: existing?.backoffUntil,
+                    nextAllowedAt: ex?.nextAllowedAt,
+                    backoffUntil: ex?.backoffUntil,
                     unsupported: nextUnsup,
                     message: nextMsg,
                     accountEmail: nextEmail,
                 }),
             };
-            const state: PersistedUsageState = {
+            await this.#persist(hash, {
                 checkedAt,
                 lastSuccessAt: checkedAt,
-                consecutiveErrors: existing?.consecutiveErrors ?? 0,
+                consecutiveErrors: ex?.consecutiveErrors ?? 0,
                 limits,
                 source: "passive_stream",
-                ...compactObj({
-                    nextAllowedAt: existing?.nextAllowedAt,
-                    backoffUntil: existing?.backoffUntil,
-                }),
-            };
-            await this.#persist(hash, state);
+                ...compactObj({ nextAllowedAt: ex?.nextAllowedAt, backoffUntil: ex?.backoffUntil }),
+            });
             return {
                 changed: true,
                 limits,
@@ -354,24 +324,24 @@ export class UsageQuotaManager {
     }
     async refreshUsage(
         config: C.DriverInstanceConfig,
-        driver?: EngineDriver,
+        driver?: Core.EngineDriver,
         signal?: AbortSignal,
     ): Promise<UsageRefreshResult> {
         const hash = this.getCredentialHash(config);
         if (!config.enabled || !driver?.probeUsage) {
-            const existing = (await this.#readStateAsync(hash)) ?? this.#memoryCache.get(hash);
+            const ex = (await this.#readStateAsync(hash)) ?? this.#memoryCache.get(hash);
             const limits: C.DriverUsageLimits = {
                 checkedAt: new Date(this.#now()).toISOString(),
-                windows: existing?.limits?.windows ?? [],
+                windows: ex?.limits?.windows ?? [],
                 source: "active_probe",
                 unsupported: true,
                 message: !config.enabled
                     ? "Driver is disabled."
                     : "Driver does not support active usage probing.",
                 ...compactObj({
-                    nextAllowedAt: existing?.nextAllowedAt,
-                    backoffUntil: existing?.backoffUntil,
-                    accountEmail: existing?.limits?.accountEmail,
+                    nextAllowedAt: ex?.nextAllowedAt,
+                    backoffUntil: ex?.backoffUntil,
+                    accountEmail: ex?.limits?.accountEmail,
                 }),
             };
             return {
@@ -382,34 +352,29 @@ export class UsageQuotaManager {
                 ...compactObj({ quotaSummary: formatQuotaSummary(limits) }),
             };
         }
-        return await this.#inFlight.run(hash, () =>
-            this.#executeRefresh(hash, config, driver, signal),
-        );
+        return this.#inFlight.run(hash, () => this.#executeRefresh(hash, config, driver, signal));
     }
     async #executeRefresh(
         hash: string,
         config: C.DriverInstanceConfig,
-        driver: EngineDriver,
+        driver: Core.EngineDriver,
         signal?: AbortSignal,
     ): Promise<UsageRefreshResult> {
         const gate = await this.#hashLocks.run(hash, async () => {
-            const persisted = (await this.#readStateAsync(hash)) ?? this.#memoryCache.get(hash);
-            if (persisted) this.#memoryCache.set(hash, persisted);
+            const p = (await this.#readStateAsync(hash)) ?? this.#memoryCache.get(hash);
+            if (p) this.#memoryCache.set(hash, p);
             const nowMs = this.#now();
-            const blockedUntilMs = Math.max(
-                parseTs(persisted?.nextAllowedAt),
-                parseTs(persisted?.backoffUntil),
-            );
-            if (blockedUntilMs > nowMs) {
-                const nextAllowedAt = new Date(blockedUntilMs).toISOString();
+            const until = Math.max(parseTs(p?.nextAllowedAt), parseTs(p?.backoffUntil));
+            if (until > nowMs) {
+                const nextAllowedAt = new Date(until).toISOString();
                 const limits: C.DriverUsageLimits = {
-                    ...(persisted?.limits ?? {
-                        checkedAt: persisted?.checkedAt ?? new Date(nowMs).toISOString(),
+                    ...(p?.limits ?? {
+                        checkedAt: p?.checkedAt ?? new Date(nowMs).toISOString(),
                         windows: [],
                         source: "active_probe" as const,
                     }),
                     nextAllowedAt,
-                    ...compactObj({ backoffUntil: persisted?.backoffUntil }),
+                    ...compactObj({ backoffUntil: p?.backoffUntil }),
                 };
                 return {
                     blocked: true as const,
@@ -420,7 +385,7 @@ export class UsageQuotaManager {
                         nextAllowedAt,
                         limits,
                         ...compactObj({
-                            backoffUntil: persisted?.backoffUntil,
+                            backoffUntil: p?.backoffUntil,
                             quotaSummary: formatQuotaSummary(limits),
                         }),
                     },
@@ -436,7 +401,7 @@ export class UsageQuotaManager {
             this.#probeTimeoutMs,
         );
         timer.unref?.();
-        const onAbort = (): void => ctrl.abort(signal?.reason);
+        const onAbort = () => ctrl.abort(signal?.reason);
         signal?.addEventListener("abort", onAbort, { once: true });
         try {
             const probed = await driver.probeUsage!(config, ctrl.signal);
@@ -446,9 +411,9 @@ export class UsageQuotaManager {
                 const postIso = new Date(postMs).toISOString();
                 if (!probed.windows.length && !probed.unsupported && probed.message) {
                     if (isRateLimitError(probed.message))
-                        return await this.#recordErrorLocked(hash, latest, probed.message, true);
+                        return this.#recordErrorLocked(hash, latest, probed.message, true);
                     if (FAILURE_RE.test(probed.message))
-                        return await this.#recordErrorLocked(hash, latest, probed.message, false);
+                        return this.#recordErrorLocked(hash, latest, probed.message, false);
                 }
                 const nextAllowedAt = new Date(postMs + this.#cooldownMs).toISOString();
                 const probedAt = probed.checkedAt || postIso;
@@ -497,15 +462,14 @@ export class UsageQuotaManager {
                 };
             });
         } catch (error) {
-            return await this.#hashLocks.run(hash, async () => {
-                const latest = (await this.#readStateAsync(hash)) ?? this.#memoryCache.get(hash);
-                return await this.#recordErrorLocked(
+            return await this.#hashLocks.run(hash, async () =>
+                this.#recordErrorLocked(
                     hash,
-                    latest,
+                    (await this.#readStateAsync(hash)) ?? this.#memoryCache.get(hash),
                     formatErrorMessage(error),
                     isRateLimitError(error),
-                );
-            });
+                ),
+            );
         } finally {
             clearTimeout(timer);
             signal?.removeEventListener("abort", onAbort);
@@ -517,13 +481,13 @@ export class UsageQuotaManager {
     }
     async #recordErrorLocked(
         hash: string,
-        persisted: PersistedUsageState | undefined,
+        p: PersistedUsageState | undefined,
         message: string,
         rateLimited: boolean,
     ): Promise<UsageRefreshResult> {
         const nowMs = this.#now();
         const nowIso = new Date(nowMs).toISOString();
-        const consecutiveErrors = (persisted?.consecutiveErrors ?? 0) + 1;
+        const consecutiveErrors = (p?.consecutiveErrors ?? 0) + 1;
         const backoffMs = rateLimited
             ? (this.#backoffScheduleMs[
                   Math.min(consecutiveErrors - 1, this.#backoffScheduleMs.length - 1)
@@ -531,17 +495,17 @@ export class UsageQuotaManager {
             : 0;
         const backoffUntil = rateLimited
             ? new Date(nowMs + backoffMs).toISOString()
-            : persisted?.backoffUntil;
+            : p?.backoffUntil;
         const nextAllowedAt = new Date(
             nowMs + Math.max(this.#errorCooldownMs, backoffMs),
         ).toISOString();
         const limits: C.DriverUsageLimits = {
             checkedAt: nowIso,
             nextAllowedAt,
-            windows: persisted?.limits?.windows ?? [],
-            source: persisted?.limits?.source ?? "active_probe",
+            windows: p?.limits?.windows ?? [],
+            source: p?.limits?.source ?? "active_probe",
             message,
-            ...compactObj({ backoffUntil, accountEmail: persisted?.limits?.accountEmail }),
+            ...compactObj({ backoffUntil, accountEmail: p?.limits?.accountEmail }),
         };
         await this.#persist(hash, {
             checkedAt: nowIso,
@@ -549,7 +513,7 @@ export class UsageQuotaManager {
             consecutiveErrors,
             limits,
             source: limits.source,
-            ...compactObj({ lastSuccessAt: persisted?.lastSuccessAt, backoffUntil }),
+            ...compactObj({ lastSuccessAt: p?.lastSuccessAt, backoffUntil }),
         });
         return {
             skipped: false,

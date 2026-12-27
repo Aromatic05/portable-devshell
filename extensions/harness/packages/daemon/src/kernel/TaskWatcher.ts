@@ -4,7 +4,6 @@ import { compactObj, isRecord } from "@portable-devshell/harness-driver-core";
 export const DEFAULT_TASK_POLL_INITIAL_MS = 400;
 export const DEFAULT_TASK_POLL_MAX_MS = 2_000;
 const DONE_TASK_STATUSES = new Set(["exited", "completed", "failed", "cancelled"]);
-
 export interface TaskInspectObservation {
     readonly status: "running" | "completed" | "failed" | "exited" | "cancelled" | "unknown";
     readonly exitCode?: number;
@@ -12,14 +11,12 @@ export interface TaskInspectObservation {
     readonly error?: string;
     readonly raw?: C.JsonValue;
 }
-
 export type TaskInspector = (params: {
     readonly threadId: string;
     readonly taskId: string;
     readonly instance?: string;
     readonly signal: AbortSignal;
 }) => Promise<TaskInspectObservation | undefined>;
-
 const STATUS_MAP: Readonly<Record<string, TaskInspectObservation["status"]>> = {
     running: "running",
     alive: "running",
@@ -33,7 +30,6 @@ const STATUS_MAP: Readonly<Record<string, TaskInspectObservation["status"]>> = {
     canceled: "cancelled",
     killed: "cancelled",
 };
-
 export function parseTaskInspectToolResult(result: {
     readonly text: string;
     readonly structured?: C.JsonValue;
@@ -96,7 +92,6 @@ export function parseTaskInspectToolResult(result: {
         }),
     };
 }
-
 interface TaskWatchState {
     readonly key: string;
     readonly threadId: string;
@@ -110,7 +105,6 @@ interface TaskWatchState {
     finished: boolean;
     inFlight: boolean;
 }
-
 export type TaskEventCallback = (params: {
     readonly taskId: string;
     readonly instance?: string;
@@ -120,7 +114,6 @@ export type TaskEventCallback = (params: {
     readonly output?: string;
     readonly payload?: C.JsonValue;
 }) => void;
-
 export class TaskWatcherPool {
     readonly #watchers = new Map<string, TaskWatchState>();
     readonly #inspectTask?: TaskInspector;
@@ -128,7 +121,6 @@ export class TaskWatcherPool {
     readonly #maxMs: number;
     readonly #onTaskEvent: TaskEventCallback;
     #closed = false;
-
     constructor(opts: {
         inspectTask?: TaskInspector;
         initialMs: number;
@@ -140,11 +132,9 @@ export class TaskWatcherPool {
         this.#maxMs = opts.maxMs;
         this.#onTaskEvent = opts.onTaskEvent;
     }
-
     reopen(): void {
         this.#closed = false;
     }
-
     close(): void {
         this.#closed = true;
         for (const w of this.#watchers.values()) {
@@ -154,7 +144,6 @@ export class TaskWatcherPool {
         }
         this.#watchers.clear();
     }
-
     acquire(threadId: string, taskId: string, instance?: string): string {
         const key = `${threadId}::${instance ?? ""}::${taskId}`;
         const existing = this.#watchers.get(key);
@@ -178,7 +167,6 @@ export class TaskWatcherPool {
         if (this.#inspectTask) this.#schedule(state, 0);
         return key;
     }
-
     release(key: string): void {
         const state = this.#watchers.get(key);
         if (!state) return;
@@ -189,7 +177,6 @@ export class TaskWatcherPool {
             this.#watchers.delete(key);
         }
     }
-
     #schedule(state: TaskWatchState, delayMs: number): void {
         if (state.finished || this.#closed) return;
         state.timer = setTimeout(() => {
@@ -198,7 +185,6 @@ export class TaskWatcherPool {
         }, delayMs);
         state.timer.unref?.();
     }
-
     async #pollOnce(state: TaskWatchState): Promise<void> {
         if (state.finished || state.inFlight || this.#closed || !this.#inspectTask) return;
         state.inFlight = true;

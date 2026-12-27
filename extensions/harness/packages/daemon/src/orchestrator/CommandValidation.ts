@@ -4,9 +4,7 @@ import type {
     HarnessCommand,
 } from "@portable-devshell/harness-contracts";
 import { compactObj, isRecord } from "@portable-devshell/harness-driver-core";
-
-import { OrchestratorError } from "./Orchestrator.js";
-
+import { OrchestratorError } from "./Queues.js";
 const E_RAW: Record<string, string> = {
     approvalDecision: "approve approve_once approve_session approve_rule approve_project_rule deny",
     approvalProfile: "plan supervised workspace-auto full-auto",

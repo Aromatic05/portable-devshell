@@ -1,27 +1,12 @@
 import { isAbsolute } from "node:path";
 
-import {
-    extractRequestedInstance,
-    isInstanceAllowed,
-} from "@portable-devshell/harness-bridge-devshell";
-import {
-    evaluatePermissionRules,
-    extractCommandOrTargetText,
-    suggestPermissionRule,
-} from "@portable-devshell/harness-contracts";
-import type * as C from "@portable-devshell/harness-contracts";
-import {
-    asString,
-    compactObj,
-    formatErrorMessage,
-    isPathWithinRootReal,
-    isRecord,
-} from "@portable-devshell/harness-driver-core";
-
+import * as BS from "@portable-devshell/harness-bridge-devshell";
+import * as C from "@portable-devshell/harness-contracts";
+import * as Core from "@portable-devshell/harness-driver-core";
 import type { EventStore } from "../storage/EventStore.js";
-
 import type { BridgeScopeGrant, ScopedBridgeHost } from "./ToolCatalog.js";
-
+const { asString, compactObj, formatErrorMessage, isPathWithinRootReal, isRecord } = Core;
+const { evaluatePermissionRules, extractCommandOrTargetText, suggestPermissionRule } = C;
 export const READ_ONLY_TOOLS = new Set([
     "ds_file_read",
     "ds_file_glob",
@@ -36,13 +21,11 @@ const MUTATING_NATIVE_BRIDGE_ACTIONS: Readonly<Record<string, ReadonlySet<string
     memory: new Set(["upsert", "delete"]),
     board: new Set(["post"]),
 };
-
 function isMutatingNativeBridgeCall(toolName: string, input: Record<string, unknown>): boolean {
     if (toolName === "agent_spawn") return true;
     const action = asString(input.action)?.trim();
     return Boolean(action && MUTATING_NATIVE_BRIDGE_ACTIONS[toolName]?.has(action));
 }
-
 export function extractInputPaths(input: C.JsonValue): string[] {
     if (!isRecord(input)) return [];
     const paths: string[] = [];
@@ -95,7 +78,6 @@ export function extractInputPaths(input: C.JsonValue): string[] {
     }
     return paths;
 }
-
 export function resolveEffectivePolicy(
     host: ScopedBridgeHost,
     scope: BridgeScopeGrant,
@@ -117,7 +99,6 @@ export function resolveEffectivePolicy(
         rules,
     };
 }
-
 async function requestApprovalOrDeny(
     host: ScopedBridgeHost,
     scope: BridgeScopeGrant,
@@ -139,7 +120,6 @@ async function requestApprovalOrDeny(
         ? `Execution of "${label}" was denied by approval policy.`
         : undefined;
 }
-
 export async function enforceBridgePolicy(
     host: ScopedBridgeHost,
     scope: BridgeScopeGrant,
@@ -150,14 +130,14 @@ export async function enforceBridgePolicy(
     const primary = scope.primaryInstance ?? scope.toolSurface?.session.instance ?? "local";
     let reqInst: string | undefined;
     try {
-        reqInst = extractRequestedInstance({ toolName, input: rawInput });
+        reqInst = BS.extractRequestedInstance({ toolName, input: rawInput });
     } catch (e) {
         return formatErrorMessage(e) || "Unknown or unavailable instance.";
     }
     const allowedInst = policy.boundary.allowedInstances ?? scope.allowedInstances;
     if (
         allowedInst &&
-        !isInstanceAllowed(reqInst, { allowedInstances: allowedInst, primaryInstance: primary })
+        !BS.isInstanceAllowed(reqInst, { allowedInstances: allowedInst, primaryInstance: primary })
     ) {
         return "Unknown or unavailable instance.";
     }
@@ -193,7 +173,6 @@ export async function enforceBridgePolicy(
         : `Execute bridge tool ${toolName}`;
     return await requestApprovalOrDeny(host, scope, toolName, toolName, summary, rawInput);
 }
-
 export async function enforceNativeBridgePolicy(
     host: ScopedBridgeHost,
     scope: BridgeScopeGrant,
@@ -218,7 +197,6 @@ export async function enforceNativeBridgePolicy(
         : `Execute bridge tool ${label}`;
     return await requestApprovalOrDeny(host, scope, toolName, label, summary, rawInput);
 }
-
 export interface AuthorizedChannelSendInboundContext {
     readonly channelId: string;
     readonly bindingId: string;
@@ -236,7 +214,6 @@ export type AuthorizedChannelSendResolution =
           readonly channelId: string;
           readonly bindingId?: string;
       };
-
 export function resolveAuthorizedChannelSend(
     store: EventStore,
     threadId: string,
@@ -262,7 +239,6 @@ export function resolveAuthorizedChannelSend(
         channelId,
         ...compactObj({ bindingId }),
     });
-
     if (input.isReply) {
         if (!inboundCtx) {
             return deny(
@@ -289,7 +265,6 @@ export function resolveAuthorizedChannelSend(
             ...compactObj({ chatId: inboundCtx.chatId ?? binding.targetChatId }),
         };
     }
-
     let binding: C.SessionChannelBinding | undefined;
     if (reqBindingId) {
         binding = bindings.find((b) => b.id === reqBindingId);

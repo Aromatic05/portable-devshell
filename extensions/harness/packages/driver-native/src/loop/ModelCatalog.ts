@@ -18,16 +18,13 @@ export const NATIVE_DRIVER_CAPABILITIES: C.DriverCapabilities = {
     availableCommands: true,
     vision: true,
 };
-
 export const NATIVE_MODES: readonly C.ApprovalProfile[] = [
     "plan",
     "supervised",
     "workspace-auto",
     "full-auto",
 ];
-
 export const NATIVE_REASONING_LEVELS: readonly C.ReasoningEffort[] = Core.REASONING_EFFORT_ORDER;
-
 export const NATIVE_BUILTIN_MODEL_DESCRIPTORS: readonly C.ModelDescriptor[] = (
     [
         ["native-mock", "Native Mock", 128_000, ["low", "medium", "high"], "medium"],
@@ -48,7 +45,6 @@ export const NATIVE_BUILTIN_MODEL_DESCRIPTORS: readonly C.ModelDescriptor[] = (
     defaultEffort,
     supportsVision: true,
 }));
-
 export const NATIVE_SLASH_COMMANDS: readonly C.SlashCommandDescriptor[] = [
     {
         name: "tool",
@@ -57,7 +53,6 @@ export const NATIVE_SLASH_COMMANDS: readonly C.SlashCommandDescriptor[] = [
         argumentHint: "<toolName> [jsonArgs]",
     },
 ];
-
 export function isLocalBaseUrl(rawUrl: string): boolean {
     try {
         return ["localhost", "127.0.0.1", "::1", "[::1]"].includes(
@@ -67,7 +62,6 @@ export function isLocalBaseUrl(rawUrl: string): boolean {
         return false;
     }
 }
-
 export function findKnownContextWindow(modelId: string): number | undefined {
     const b = NATIVE_BUILTIN_MODEL_DESCRIPTORS.find((d) => d.id === modelId);
     if (b?.contextWindow !== undefined) return b.contextWindow;
@@ -78,7 +72,6 @@ export function findKnownContextWindow(modelId: string): number | undefined {
     if (n.startsWith("k3") || n.startsWith("kimi")) return 262_144;
     return /^(?:gpt-4o|o3|o4|deepseek-|qwen)/u.test(n) ? 128_000 : undefined;
 }
-
 export function buildNativeModelDescriptors(
     inst: C.DriverInstanceConfig,
 ): readonly C.ModelDescriptor[] {
@@ -101,7 +94,6 @@ export function buildNativeModelDescriptors(
         NATIVE_BUILTIN_MODEL_DESCRIPTORS.forEach((b) => add(b.id));
     return out;
 }
-
 export function parseModelsResponse(raw: unknown): C.ModelDescriptor[] {
     if (!Core.isRecord(raw) || !Array.isArray(raw.data)) return [];
     const hasImg = (a: unknown) =>
@@ -151,7 +143,6 @@ export function parseModelsResponse(raw: unknown): C.ModelDescriptor[] {
     }
     return out;
 }
-
 export function resolveApiKey(
     inst: C.DriverInstanceConfig,
     env: Readonly<Record<string, string | undefined>>,
@@ -165,7 +156,6 @@ export function resolveApiKey(
           ? get("OPENAI_API_KEY")
           : undefined;
 }
-
 export const defaultModelForInstance = (i: C.DriverInstanceConfig) =>
     i.model ??
     i.models?.[0] ??

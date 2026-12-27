@@ -1,6 +1,5 @@
 export type JsonObject = { [key: string]: JsonValue };
 export type JsonValue = string | number | boolean | null | JsonObject | JsonValue[];
-
 export type DriverKind = "native" | "claude" | "codex" | "acp";
 export type ApiProtocol = "openai-responses" | "anthropic-messages" | "openai-chat" | "mock";
 export type ExecutionMode = "local-hybrid" | "devshell-strict" | "devshell-disabled";
@@ -42,7 +41,6 @@ export type AgentEventKind = "spawned" | "completed" | "failed" | "interrupted" 
 export type SystemNoticeLevel = "info" | "warning" | "error";
 export type DiffFileStatus = "added" | "modified" | "deleted" | "renamed";
 export type ChannelKind = "telegram" | "feishu" | "discord" | "qq" | "webhook" | "custom";
-
 export interface AttachmentRecord {
     readonly id: string;
     readonly name: string;
@@ -52,7 +50,6 @@ export interface AttachmentRecord {
     readonly url?: string;
     readonly previewDataUrl?: string;
 }
-
 export interface AttachmentRef {
     id?: string;
     name: string;
@@ -62,13 +59,11 @@ export interface AttachmentRef {
     size?: number;
     previewDataUrl?: string;
 }
-
 export interface WorktreeSpec {
     branch: string;
     path: string;
     baseRef?: string;
 }
-
 export interface TargetSpec {
     instance: string;
     path: string;

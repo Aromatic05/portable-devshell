@@ -8,12 +8,9 @@ import {
     isRecord,
 } from "@portable-devshell/harness-driver-core";
 import type { RawData } from "ws";
-
 export { constantTimeEqual };
-
 const BODY_TIMEOUT_MS = 15_000;
 const JSON_GZIP_MIN_BYTES = 2048;
-
 export const ERR_HTTP_STATUS: Readonly<Record<string, number>> = {
     "thread.not_found": 404,
     "project.not_found": 404,
@@ -26,11 +23,9 @@ export const ERR_HTTP_STATUS: Readonly<Record<string, number>> = {
     "exec.busy": 409,
     "control.offline": 503,
 };
-
 export class HttpBodyError extends Error {
     readonly statusCode: number;
     readonly code: string;
-
     constructor(statusCode: number, code: string, message: string) {
         super(message);
         this.name = "HttpBodyError";
@@ -38,17 +33,14 @@ export class HttpBodyError extends Error {
         this.code = code;
     }
 }
-
 export function firstHeader(headers: IncomingHttpHeaders, name: string): string | undefined {
     const raw = headers[name.toLowerCase()];
     return Array.isArray(raw) ? raw[0] : raw;
 }
-
 export const headerStr = (req: IncomingMessage, name: string): string | undefined => {
     const v = firstHeader(req.headers, name);
     return typeof v === "string" && v.trim() ? v.trim() : undefined;
 };
-
 export interface ReadRawBodyOptions {
     readonly maxBytes?: number;
     readonly timeoutMs?: number;
@@ -56,7 +48,6 @@ export interface ReadRawBodyOptions {
     readonly tooLargeMessage?: string;
     readonly onTooLarge?: "destroy" | "pause";
 }
-
 export async function readRawBody(
     req: IncomingMessage,
     options: ReadRawBodyOptions = {},
@@ -110,13 +101,11 @@ export async function readRawBody(
         req.on("aborted", onAborted);
     });
 }
-
 export interface ReadJsonBodyOptions {
     readonly maxBytes?: number;
     readonly timeoutMs?: number;
     readonly allowEmpty?: boolean;
 }
-
 export async function readJsonBody(
     req: IncomingMessage,
     options: ReadJsonBodyOptions = {},
@@ -137,7 +126,6 @@ export async function readJsonBody(
         throw new HttpBodyError(400, "invalid_json", "Invalid JSON request body.");
     }
 }
-
 export const errInfo = (err: unknown): { code: string; message: string } => {
     if (
         err instanceof Error &&
@@ -151,7 +139,6 @@ export const errInfo = (err: unknown): { code: string; message: string } => {
     }
     return { code: "command.failed", message: err instanceof Error ? err.message : String(err) };
 };
-
 export function acceptsEncoding(header: string | undefined, enc: "br" | "gzip"): boolean {
     if (!header) return false;
     for (const part of header.split(",")) {
@@ -166,7 +153,6 @@ export function acceptsEncoding(header: string | undefined, enc: "br" | "gzip"):
     }
     return false;
 }
-
 export function writeJson(
     res: ServerResponse,
     status: number,
@@ -185,14 +171,12 @@ export function writeJson(
     });
     res.end(body);
 }
-
 export const writeErr = (
     res: ServerResponse,
     status: number,
     code: string,
     message: string,
 ): void => writeJson(res, status, { ok: false, code, message });
-
 export async function readBodyOr400(
     req: IncomingMessage,
     res: ServerResponse,
@@ -212,7 +196,6 @@ export async function readBodyOr400(
         return { ok: false };
     }
 }
-
 export async function runApi(
     res: ServerResponse,
     fn: () => Promise<unknown>,
@@ -229,7 +212,6 @@ export async function runApi(
         }
     }
 }
-
 export function isAllowedOrigin(req: IncomingMessage): boolean {
     const raw = headerStr(req, "origin");
     if (!raw) return true;
@@ -245,7 +227,6 @@ export function isAllowedOrigin(req: IncomingMessage): boolean {
         return false;
     }
 }
-
 export function extractGatewayToken(req: IncomingMessage, url: URL): string | undefined {
     const m = /^Bearer\s+(.+)$/iu.exec(headerStr(req, "authorization") ?? "");
     return (
@@ -255,7 +236,6 @@ export function extractGatewayToken(req: IncomingMessage, url: URL): string | un
         undefined
     );
 }
-
 export function stripBasePrefix(pathname: string, basePath?: string): string {
     for (const p of [
         ...(basePath ? [basePath.replace(/\/+$/u, "")] : []),
@@ -267,12 +247,10 @@ export function stripBasePrefix(pathname: string, basePath?: string): string {
     }
     return pathname;
 }
-
 export const sanitizePrefix = (raw: string | undefined): string | undefined =>
     !raw || !raw.startsWith("/") || raw.startsWith("//") || /[\s<>"'`\\]/u.test(raw)
         ? undefined
         : raw.replace(/\/+$/u, "") || undefined;
-
 export const rawToStr = (d: RawData): string =>
     typeof d === "string"
         ? d
@@ -281,7 +259,6 @@ export const rawToStr = (d: RawData): string =>
           : Array.isArray(d)
             ? Buffer.concat(d).toString("utf8")
             : Buffer.from(d).toString("utf8");
-
 export const parseCursor = (v: unknown): C.ReplayCursor | undefined =>
     isRecord(v) &&
     typeof v.eventLogId === "string" &&

@@ -1,6 +1,6 @@
 import { WebSocket } from "ws";
 
-import type { HarnessOrchestrator } from "../../Orchestrator.js";
+import type { HarnessOrchestrator } from "../../orchestrator/Orchestrator.js";
 import type { TerminalSessionManager } from "../../services/TerminalSessionManager.js";
 import { errInfo } from "../HttpUtils.js";
 

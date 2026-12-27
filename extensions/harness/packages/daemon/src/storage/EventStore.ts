@@ -7,56 +7,19 @@ import { DEFAULT_GLOBAL_SETTINGS } from "@portable-devshell/harness-contracts";
 import type * as C from "@portable-devshell/harness-contracts";
 import { compactObj } from "@portable-devshell/harness-driver-core";
 
-import {
-    deriveEventScope,
-    queryEventsAfter,
-    queryPollEventsAfter,
-    validateCursor,
-    type EventScope,
-    type EventStoreListener,
-    type EventStoreOptions,
-    type ListEventsFilter,
-    type ListEventsResult,
-    type ListPollEventsResult,
-} from "./EventLog.js";
+import * as Log from "./EventLog.js";
 import { applyProjection, recoverInterruptedRuns } from "./ProjectionApplier.js";
-import {
-    getGlobalSettingsRepo,
-    listItemsPageRepo,
-    runStepRetentionRepo,
-    saveGlobalSettingsRepo,
-    searchMemoriesRepo,
-    searchThreadsRepo,
-    type SearchMemoriesQuery,
-    type SearchThreadsFilter,
-    type ShellRuntimeInfo,
-    type ThreadDetailExtras,
-} from "./Repositories.js";
-import {
-    buildDefaultDriverConfigs,
-    BUILTIN_DRIVER_IDS,
-    decodeEntity,
-    DEFAULT_THREAD_DETAIL_ITEM_LIMIT,
-    json,
-    MIGRATION_DRIVER_GLOBAL_DEFAULTS_V1,
-    num,
-    optJson,
-    optStr,
-    orderDriverConfigs,
-    SCHEMAS,
-    SqlDb,
-    str,
-} from "./Schema.js";
-
+import * as Repo from "./Repositories.js";
+import * as S from "./Schema.js";
+const { decodeEntity, json, num, optJson, optStr, SCHEMAS, str } = S;
 export class EventStore {
-    readonly #db: SqlDb;
+    readonly #db: S.SqlDb;
     readonly #maxEvents: number;
-    readonly #listeners = new Set<EventStoreListener>();
+    readonly #listeners = new Set<Log.EventStoreListener>();
     #eventLogId = "";
     #seq = 0;
     #closed = false;
-
-    constructor(options: EventStoreOptions = {}) {
+    constructor(options: Log.EventStoreOptions = {}) {
         const dbPath = options.dbPath ?? ":memory:";
         if (dbPath !== ":memory:") mkdirSync(dirname(dbPath), { recursive: true });
         this.#maxEvents = options.maxEvents ?? 50_000;
@@ -64,20 +27,19 @@ export class EventStore {
         raw.exec(
             "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = ON;",
         );
-        this.#db = new SqlDb(raw);
+        this.#db = new S.SqlDb(raw);
         this.#db.initSchema();
         this.#loadMeta();
         this.#seedDefaultDrivers(options.env ?? process.env);
         this.#migrateBuiltinDriverGlobalDefaults();
     }
-
     get eventLogId(): string {
         return this.#eventLogId;
     }
     get latestSeq(): number {
         return this.#seq;
     }
-    subscribe(listener: EventStoreListener): () => void {
+    subscribe(listener: Log.EventStoreListener): () => void {
         this.#listeners.add(listener);
         return () => this.#listeners.delete(listener);
     }
@@ -85,54 +47,52 @@ export class EventStore {
         const row = this.#db.get("SELECT MIN(seq) AS min_seq FROM events");
         return row?.min_seq != null ? num(row.min_seq) : undefined;
     }
-
-    appendEvent(event: C.HarnessEvent, scope: EventScope = {}): C.StoredEventEnvelope {
-        const timestamp = new Date().toISOString();
-        const derived = deriveEventScope(event, scope);
-        let envelope!: C.StoredEventEnvelope;
+    appendEvent(event: C.HarnessEvent, scope: Log.EventScope = {}): C.StoredEventEnvelope {
+        const ts = new Date().toISOString();
+        const derived = Log.deriveEventScope(event, scope);
+        let env!: C.StoredEventEnvelope;
         this.#db.tx(() => {
-            const nextSeq = this.#seq + 1;
-            envelope = {
-                seq: nextSeq,
+            const seq = this.#seq + 1;
+            env = {
+                seq,
                 eventLogId: this.#eventLogId,
-                timestamp,
+                timestamp: ts,
                 ...compactObj({ ...derived }),
                 event,
             };
             this.#db.run(
                 "INSERT INTO events (seq, event_log_id, timestamp, project_id, sid, thread_id, event_type, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                nextSeq,
+                seq,
                 this.#eventLogId,
-                timestamp,
-                envelope.projectId ?? null,
-                envelope.sid ?? null,
-                envelope.threadId ?? null,
+                ts,
+                env.projectId ?? null,
+                env.sid ?? null,
+                env.threadId ?? null,
                 event.type,
                 JSON.stringify(event),
             );
-            this.#db.setMeta("last_seq", String(nextSeq));
-            applyProjection(this.#db, event, envelope);
-            this.#seq = nextSeq;
+            this.#db.setMeta("last_seq", String(seq));
+            applyProjection(this.#db, event, env);
+            this.#seq = seq;
         });
         if (this.#maxEvents > 0 && this.#seq % 1000 === 0) {
             this.pruneOldEvents(this.#maxEvents);
             this.pruneOldIdempotencyKeys(2_000);
         }
-        for (const listener of this.#listeners) {
+        for (const fn of this.#listeners) {
             try {
-                listener(envelope);
+                fn(env);
             } catch {
                 /* isolate listener errors */
             }
         }
-        return envelope;
+        return env;
     }
-
     pruneOldEvents = (maxKeep: number): number => {
-        const cutoff = this.#seq - maxKeep;
-        return maxKeep < 0 || cutoff <= 0
+        const cut = this.#seq - maxKeep;
+        return maxKeep < 0 || cut <= 0
             ? 0
-            : num(this.#db.run("DELETE FROM events WHERE seq <= ?", cutoff).changes);
+            : num(this.#db.run("DELETE FROM events WHERE seq <= ?", cut).changes);
     };
     pruneOldIdempotencyKeys = (maxKeep = 2_000): number =>
         maxKeep < 0
@@ -143,14 +103,13 @@ export class EventStore {
                       maxKeep,
                   ).changes,
               );
-
     listEventsAfter(
         eventLogId: string,
         seq: number,
-        filter: ListEventsFilter = {},
-    ): ListEventsResult {
-        return validateCursor(this.#db, this.#eventLogId, this.#seq, eventLogId, seq)
-            ? { valid: true, events: queryEventsAfter(this.#db, seq, filter) }
+        filter: Log.ListEventsFilter = {},
+    ): Log.ListEventsResult {
+        return Log.validateCursor(this.#db, this.#eventLogId, this.#seq, eventLogId, seq)
+            ? { valid: true, events: Log.queryEventsAfter(this.#db, seq, filter) }
             : { valid: false, events: [] };
     }
     listPollEventsAfter(
@@ -158,13 +117,12 @@ export class EventStore {
         afterSeq: number,
         targetThreadIds: readonly string[],
         limit = 200,
-    ): ListPollEventsResult {
-        return validateCursor(this.#db, this.#eventLogId, this.#seq, eventLogId, afterSeq)
-            ? queryPollEventsAfter(this.#db, afterSeq, this.#seq, targetThreadIds, limit)
+    ): Log.ListPollEventsResult {
+        return Log.validateCursor(this.#db, this.#eventLogId, this.#seq, eventLogId, afterSeq)
+            ? Log.queryPollEventsAfter(this.#db, afterSeq, this.#seq, targetThreadIds, limit)
             : { valid: false, events: [], highestScannedSeq: afterSeq };
     }
-
-    getShellSnapshot(runtime: ShellRuntimeInfo): C.ShellSnapshot {
+    getShellSnapshot(rt: Repo.ShellRuntimeInfo): C.ShellSnapshot {
         return {
             eventLogId: this.#eventLogId,
             seq: this.#seq,
@@ -173,28 +131,27 @@ export class EventStore {
             threads: this.listThreads(),
             pendingApprovals: this.listPendingApprovals(),
             pendingQuestions: this.listPendingQuestions(),
-            drivers: runtime.drivers,
-            instances: runtime.instances,
-            channels: runtime.channels,
-            controlConnected: runtime.controlConnected,
+            drivers: rt.drivers,
+            instances: rt.instances,
+            channels: rt.channels,
+            controlConnected: rt.controlConnected,
             favoriteModels: this.listFavoriteModels(),
-            skills: runtime.skills ?? [],
+            skills: rt.skills ?? [],
             globalSettings: this.getGlobalSettings(),
             triggers: this.listTriggers(),
             channelBindings: this.listChannelBindings(),
-            ...compactObj({ bots: runtime.bots, botAdapters: runtime.botAdapters }),
+            ...compactObj({ bots: rt.bots, botAdapters: rt.botAdapters }),
         };
     }
-
     getThreadDetail(
         threadId: string,
         diff: C.DiffFileRecord[] = [],
-        extras: ThreadDetailExtras = {},
+        extras: Repo.ThreadDetailExtras = {},
     ): C.ThreadDetailSnapshot | undefined {
         const thread = this.getThread(threadId);
         if (!thread) return undefined;
         const page = this.listItemsPage(threadId, {
-            limit: extras.itemLimit ?? DEFAULT_THREAD_DETAIL_ITEM_LIMIT,
+            limit: extras.itemLimit ?? S.DEFAULT_THREAD_DETAIL_ITEM_LIMIT,
         });
         const pendingHandoff = extras.pendingHandoff ?? thread.pendingHandoff;
         return {
@@ -224,18 +181,15 @@ export class EventStore {
             }),
         };
     }
-
     #jsonRow<T>(sql: string, col: string, ...p: SQLInputValue[]): T | undefined {
         const r = this.#db.get(sql, ...p);
         return r ? json<T>(r[col]) : undefined;
     }
-
     getThreadAvailableCommands = (id: string): C.SlashCommandDescriptor[] =>
         optJson(
             this.#db.get("SELECT available_commands_json FROM threads WHERE id = ?", id)
                 ?.available_commands_json,
         ) ?? [];
-
     getProject = (id: string) => this.#db.getEntity<C.ProjectRecord>("projects", id);
     listProjects = () => this.#db.listEntities<C.ProjectRecord>("projects", [], "created_at ASC");
     getSession = (sid: string) => this.#db.getEntity<C.SessionRecord>("sessions", sid);
@@ -250,10 +204,10 @@ export class EventStore {
             ],
             "created_at ASC",
         );
-    listChildThreads = (parentId: string) =>
+    listChildThreads = (pid: string) =>
         this.#db.listEntities<C.ThreadRecord>(
             "threads",
-            [["parent_thread_id", parentId]],
+            [["parent_thread_id", pid]],
             "created_at ASC",
         );
     listSessionThreads = (sid: string) => this.listThreads({ sid });
@@ -275,7 +229,8 @@ export class EventStore {
         );
         return r ? decodeEntity<C.ThreadRecord>(r, SCHEMAS.threads) : undefined;
     }
-    searchThreads = (q: string, f?: SearchThreadsFilter) => searchThreadsRepo(this.#db, q, f);
+    searchThreads = (q: string, f?: Repo.SearchThreadsFilter) =>
+        Repo.searchThreadsRepo(this.#db, q, f);
     getTurn = (id: string) => this.#db.getEntity<C.TurnRecord>("turns", id);
     listTurns = (tid: string) =>
         this.#db.listEntities<C.TurnRecord>(
@@ -303,14 +258,13 @@ export class EventStore {
             )
             .map((r) => json<C.StepItem>(r.payload_json));
     listItemsPage = (tid: string, opts?: { beforeSeq?: number; limit?: number }) =>
-        listItemsPageRepo(this.#db, tid, opts);
-    runStepRetention = (nowMs?: number) => runStepRetentionRepo(this.#db, nowMs);
+        Repo.listItemsPageRepo(this.#db, tid, opts);
+    runStepRetention = (nowMs?: number) => Repo.runStepRetentionRepo(this.#db, nowMs);
     nextItemSeq = (tid: string): number =>
         num(
             this.#db.get("SELECT COALESCE(MAX(seq), 0) AS m FROM items WHERE thread_id = ?", tid)
                 ?.m,
         ) + 1;
-
     computeRollbackDelta(threadId: string, targetTurnId: string) {
         const turns = this.listTurns(threadId);
         const idx = turns.findIndex((t) => t.id === targetTurnId);
@@ -331,7 +285,6 @@ export class EventStore {
             : [];
         return { removedTurnIds, removedItemIds };
     }
-
     getApproval = (id: string) => this.#db.getEntity<C.ApprovalRecord>("approvals", id);
     listPendingApprovals = (tid?: string) =>
         this.#db.listEntities<C.ApprovalRecord>(
@@ -382,12 +335,11 @@ export class EventStore {
         }
         return [...merged.values()];
     }
-    upsertPermissionRule(rule: C.PermissionRule): C.PermissionRule {
-        this.#db.upsertEntity("permission_rules", rule);
-        return rule;
-    }
+    upsertPermissionRule = (rule: C.PermissionRule): C.PermissionRule => (
+        this.#db.upsertEntity("permission_rules", rule),
+        rule
+    );
     deletePermissionRule = (id: string) => this.#db.deleteBy("permission_rules", "id", id);
-
     listFavoriteModels = (): C.FavoriteModelRef[] =>
         this.#db
             .all(
@@ -415,7 +367,6 @@ export class EventStore {
             );
         return { added: !exists, favoriteModels: this.listFavoriteModels() };
     }
-
     getMemory = (id: string) => this.#db.getEntity<C.MemoryRecord>("memories", id);
     findMemoryByKey(
         scope: C.MemoryScope,
@@ -440,7 +391,7 @@ export class EventStore {
         );
         return r ? decodeEntity<C.MemoryRecord>(r, SCHEMAS.memories) : undefined;
     }
-    searchMemories = (q?: SearchMemoriesQuery) => searchMemoriesRepo(this.#db, q);
+    searchMemories = (q?: Repo.SearchMemoriesQuery) => Repo.searchMemoriesRepo(this.#db, q);
     listBoardPosts = (sid: string, limit = 50): C.BoardPostRecord[] =>
         this.#db
             .all(
@@ -455,9 +406,8 @@ export class EventStore {
             [["thread_id", tid]],
             "created_at ASC, rowid ASC",
         );
-
     listDriverConfigs = (): C.DriverInstanceConfig[] =>
-        orderDriverConfigs(
+        S.orderDriverConfigs(
             this.#db
                 .all("SELECT config_json FROM drivers ORDER BY id ASC")
                 .map((r) => json<C.DriverInstanceConfig>(r.config_json)),
@@ -474,7 +424,7 @@ export class EventStore {
             config_json: JSON.stringify(config),
             updated_at: new Date().toISOString(),
         });
-        if (BUILTIN_DRIVER_IDS.has(config.id)) {
+        if (S.BUILTIN_DRIVER_IDS.has(config.id)) {
             const del = this.#getDeletedBuiltins();
             if (del.delete(config.id))
                 this.#db.setMeta("deleted_builtin_drivers", JSON.stringify([...del]));
@@ -483,20 +433,18 @@ export class EventStore {
     }
     deleteDriverConfig(id: string): boolean {
         const deleted = this.#db.deleteBy("drivers", "id", id);
-        if (deleted && BUILTIN_DRIVER_IDS.has(id)) {
+        if (deleted && S.BUILTIN_DRIVER_IDS.has(id)) {
             const del = this.#getDeletedBuiltins();
             del.add(id);
             this.#db.setMeta("deleted_builtin_drivers", JSON.stringify([...del]));
         }
         return deleted;
     }
-
-    getGlobalSettings = (): C.GlobalSettings => getGlobalSettingsRepo(this.#db);
+    getGlobalSettings = (): C.GlobalSettings => Repo.getGlobalSettingsRepo(this.#db);
     updateGlobalSettings = (patch: C.GlobalSettingsPatch): C.GlobalSettings =>
-        saveGlobalSettingsRepo(this.#db, { ...this.getGlobalSettings(), ...patch });
+        Repo.saveGlobalSettingsRepo(this.#db, { ...this.getGlobalSettings(), ...patch });
     resetGlobalSettings = (): C.GlobalSettings =>
-        saveGlobalSettingsRepo(this.#db, DEFAULT_GLOBAL_SETTINGS);
-
+        Repo.saveGlobalSettingsRepo(this.#db, DEFAULT_GLOBAL_SETTINGS);
     listBotConfigs = (): C.BotConfigRecord[] =>
         this.#db
             .all("SELECT config_json FROM bots ORDER BY created_at ASC, id ASC")
@@ -507,7 +455,7 @@ export class EventStore {
             "config_json",
             id,
         );
-    upsertBotConfig(c: C.BotConfigRecord): C.BotConfigRecord {
+    upsertBotConfig = (c: C.BotConfigRecord): C.BotConfigRecord => (
         this.#db.upsert(
             "bots",
             "id",
@@ -518,11 +466,10 @@ export class EventStore {
                 updated_at: c.updatedAt,
             },
             ["created_at"],
-        );
-        return c;
-    }
+        ),
+        c
+    );
     deleteBotConfig = (id: string) => this.#db.deleteBy("bots", "id", id);
-
     listTriggers = (f?: { threadId?: string; enabled?: boolean; callbackId?: string }) =>
         this.#db.listEntities<C.TriggerRecord>(
             "triggers",
@@ -534,12 +481,12 @@ export class EventStore {
             "created_at ASC, id ASC",
         );
     getTrigger = (id: string) => this.#db.getEntity<C.TriggerRecord>("triggers", id);
-    findTriggersByCallbackId = (callbackId: string) =>
-        this.listTriggers({ callbackId, enabled: true });
-    upsertTrigger(r: C.TriggerRecord): C.TriggerRecord {
-        this.#db.upsertEntity("triggers", r);
-        return r;
-    }
+    findTriggersByCallbackId = (cid: string) =>
+        this.listTriggers({ callbackId: cid, enabled: true });
+    upsertTrigger = (r: C.TriggerRecord): C.TriggerRecord => (
+        this.#db.upsertEntity("triggers", r),
+        r
+    );
     deleteTrigger = (id: string) => this.#db.deleteBy("triggers", "id", id);
     markTriggerFired(
         id: string,
@@ -575,7 +522,6 @@ export class EventStore {
         this.#updateTriggerCol(id, "next_fire_at", nextFireAt);
     updateTriggerError = (id: string, lastError: string | null) =>
         this.#updateTriggerCol(id, "last_error", lastError);
-
     listChannelBindings = (f?: { threadId?: string; channelId?: string }) =>
         this.#db.listEntities<C.SessionChannelBinding>(
             "channel_bindings",
@@ -587,14 +533,13 @@ export class EventStore {
         );
     getChannelBinding = (id: string) =>
         this.#db.getEntity<C.SessionChannelBinding>("channel_bindings", id);
-    upsertChannelBinding(r: C.SessionChannelBinding): C.SessionChannelBinding {
-        this.#db.upsertEntity("channel_bindings", r);
-        return r;
-    }
+    upsertChannelBinding = (r: C.SessionChannelBinding): C.SessionChannelBinding => (
+        this.#db.upsertEntity("channel_bindings", r),
+        r
+    );
     deleteChannelBinding = (id: string) => this.#db.deleteBy("channel_bindings", "id", id);
-    deleteChannelBindingsByChannel = (channelId: string) =>
-        num(this.#db.run("DELETE FROM channel_bindings WHERE channel_id = ?", channelId).changes);
-
+    deleteChannelBindingsByChannel = (cid: string) =>
+        num(this.#db.run("DELETE FROM channel_bindings WHERE channel_id = ?", cid).changes);
     getIdempotentResult = (key: string) =>
         this.#jsonRow<C.JsonValue>(
             "SELECT result_json FROM idempotency_keys WHERE key = ?",
@@ -609,17 +554,14 @@ export class EventStore {
             new Date().toISOString(),
         );
     }
-
     recoverInterruptedRuns = () =>
         recoverInterruptedRuns(this.#db, (ev, scope) => this.appendEvent(ev, scope));
-
     close(): void {
         if (this.#closed) return;
         this.#closed = true;
         this.#listeners.clear();
         this.#db.raw.close();
     }
-
     #loadMeta(): void {
         const logVal = optStr(
             this.#db.get("SELECT value FROM meta WHERE key = 'event_log_id'")?.value,
@@ -631,8 +573,10 @@ export class EventStore {
                 str(this.#db.get("SELECT value FROM meta WHERE key = 'last_seq'")?.value),
                 10,
             ) || 0;
-        const maxSeq = num(this.#db.get("SELECT COALESCE(MAX(seq), 0) AS m FROM events")?.m);
-        this.#seq = Math.max(metaSeq, maxSeq);
+        this.#seq = Math.max(
+            metaSeq,
+            num(this.#db.get("SELECT COALESCE(MAX(seq), 0) AS m FROM events")?.m),
+        );
     }
     #getDeletedBuiltins(): Set<string> {
         const parsed = optJson<unknown>(
@@ -646,7 +590,7 @@ export class EventStore {
         const existing = new Set(this.#db.all("SELECT id FROM drivers").map((r) => str(r.id)));
         const deleted = this.#getDeletedBuiltins();
         const now = new Date().toISOString();
-        for (const cfg of buildDefaultDriverConfigs(env)) {
+        for (const cfg of S.buildDefaultDriverConfigs(env)) {
             if (deleted.has(cfg.id)) continue;
             if (existing.has(cfg.id)) {
                 if (cfg.id === "native-default" && cfg.apiProtocol !== "mock") {
@@ -678,13 +622,13 @@ export class EventStore {
         if (
             this.#db.get(
                 "SELECT value FROM meta WHERE key = ?",
-                MIGRATION_DRIVER_GLOBAL_DEFAULTS_V1,
+                S.MIGRATION_DRIVER_GLOBAL_DEFAULTS_V1,
             )
         )
             return;
         const now = new Date().toISOString();
         this.#db.tx(() => {
-            for (const id of BUILTIN_DRIVER_IDS) {
+            for (const id of S.BUILTIN_DRIVER_IDS) {
                 const s = this.getDriverConfig(id);
                 if (!s) continue;
                 const stripA = s.defaultApprovalProfile === "workspace-auto";
@@ -705,7 +649,7 @@ export class EventStore {
                     id,
                 );
             }
-            this.#db.setMeta(MIGRATION_DRIVER_GLOBAL_DEFAULTS_V1, "1");
+            this.#db.setMeta(S.MIGRATION_DRIVER_GLOBAL_DEFAULTS_V1, "1");
         });
     }
 }

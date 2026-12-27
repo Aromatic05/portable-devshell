@@ -2,7 +2,6 @@ export type EffectLane = "driver" | "vcs" | "wakeup" | "channel";
 export interface EffectWorkerOptions {
     onError?: (lane: EffectLane, key: string, error: unknown) => void;
 }
-
 export class EffectWorker {
     readonly #chains = new Map<string, Promise<void>>();
     readonly #active = new Set<Promise<void>>();

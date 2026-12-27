@@ -13,7 +13,6 @@ export interface MemoryRecord {
     createdAt: string;
     updatedAt: string;
 }
-
 export interface BoardPostRecord {
     id: string;
     sid: string;
@@ -22,7 +21,6 @@ export interface BoardPostRecord {
     content: string;
     createdAt: string;
 }
-
 export interface DiffFileRecord {
     path: string;
     status: DiffFileStatus;
@@ -31,7 +29,6 @@ export interface DiffFileRecord {
     patch: string;
     readonly staged?: boolean;
 }
-
 export interface DiffCommentRecord {
     id: string;
     threadId: string;

@@ -1,36 +1,19 @@
 import { randomUUID } from "node:crypto";
 
-import { extractUiPlainText } from "@portable-devshell/harness-contracts";
-import type * as C from "@portable-devshell/harness-contracts";
-import {
-    asNumber,
-    asString,
-    asStringArray,
-    compactObj,
-    formatErrorMessage,
-    isRecord,
-    type DriverToolExecutionResult,
-} from "@portable-devshell/harness-driver-core";
-
-import {
-    MAX_UI_RENDER_BYTES,
-    errRes,
-    okJson,
-    type BridgeScopeGrant,
-    type ScopedBridgeHost,
-} from "../ToolCatalog.js";
-
+import * as C from "@portable-devshell/harness-contracts";
+import * as Core from "@portable-devshell/harness-driver-core";
+import * as T from "../ToolCatalog.js";
+const { asNumber, asString, asStringArray, compactObj, formatErrorMessage, isRecord } = Core;
+const { errRes, okJson } = T;
 const VALID_SCOPES = new Set(["global", "project", "thread"]);
 const isMemoryScope = (v: string | undefined): v is C.MemoryScope =>
     v !== undefined && VALID_SCOPES.has(v);
-
-export const canReadMemory = (scope: BridgeScopeGrant, m: C.MemoryRecord): boolean =>
+export const canReadMemory = (scope: T.BridgeScopeGrant, m: C.MemoryRecord): boolean =>
     m.scope === "global" ||
     (m.scope === "project" ? m.projectId === scope.projectId : m.threadId === scope.threadId);
-
 function findAccessibleMemory(
-    host: ScopedBridgeHost,
-    scope: BridgeScopeGrant,
+    host: T.ScopedBridgeHost,
+    scope: T.BridgeScopeGrant,
     input: Record<string, unknown>,
     action: "get" | "delete",
 ): { ok: true; memory: C.MemoryRecord } | { ok: false; err: string } {
@@ -59,12 +42,11 @@ function findAccessibleMemory(
     );
     return found ? { ok: true, memory: found } : { ok: false, err: "Memory not found." };
 }
-
 export async function handleMemory(
-    host: ScopedBridgeHost,
-    scope: BridgeScopeGrant,
+    host: T.ScopedBridgeHost,
+    scope: T.BridgeScopeGrant,
     input: Record<string, unknown>,
-): Promise<DriverToolExecutionResult> {
+): Promise<Core.DriverToolExecutionResult> {
     const action = asString(input.action)?.trim();
     if (action === "search") {
         const reqScope = asString(input.scope);
@@ -136,12 +118,11 @@ export async function handleMemory(
     }
     return errRes('memory requires action: "search", "get", "upsert", or "delete".');
 }
-
 export async function handleUiRender(
-    host: ScopedBridgeHost,
-    scope: BridgeScopeGrant,
+    host: T.ScopedBridgeHost,
+    scope: T.BridgeScopeGrant,
     input: Record<string, unknown>,
-): Promise<DriverToolExecutionResult> {
+): Promise<Core.DriverToolExecutionResult> {
     if (!isRecord(input.root) || typeof input.root.type !== "string" || !input.root.type.trim())
         return errRes('ui_render requires "root" to be an object with a non-empty string "type".');
     let state: C.UiStateMap | undefined;
@@ -159,9 +140,9 @@ export async function handleUiRender(
         state,
         root: input.root as unknown as C.UiNode,
     }) as C.UiRenderSpec;
-    if (Buffer.byteLength(JSON.stringify(spec), "utf8") > MAX_UI_RENDER_BYTES)
-        return errRes(`ui_render spec exceeds ${MAX_UI_RENDER_BYTES}-byte limit.`);
-    const plainText = extractUiPlainText(spec);
+    if (Buffer.byteLength(JSON.stringify(spec), "utf8") > T.MAX_UI_RENDER_BYTES)
+        return errRes(`ui_render spec exceeds ${T.MAX_UI_RENDER_BYTES}-byte limit.`);
+    const plainText = C.extractUiPlainText(spec);
     let itemId: string;
     if (host.emitUiRender) {
         itemId = (await host.emitUiRender(scope, spec, plainText)).itemId;
@@ -190,12 +171,11 @@ export async function handleUiRender(
         summary: spec.title ?? spec.summary ?? "Rendered interactive UI",
     });
 }
-
 export async function handleBoard(
-    host: ScopedBridgeHost,
-    scope: BridgeScopeGrant,
+    host: T.ScopedBridgeHost,
+    scope: T.BridgeScopeGrant,
     input: Record<string, unknown>,
-): Promise<DriverToolExecutionResult> {
+): Promise<Core.DriverToolExecutionResult> {
     const action = asString(input.action)?.trim();
     if (action === "read") {
         return okJson({

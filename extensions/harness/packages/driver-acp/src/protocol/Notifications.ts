@@ -18,7 +18,6 @@ import {
     parseUsage,
 } from "./SessionParsers.js";
 import { extractAcpToolIdentity } from "./ToolIdentity.js";
-
 function startTool(
     ts: TurnState,
     callId: string,
@@ -55,7 +54,6 @@ function startTool(
     });
     return e;
 }
-
 function maybePlan(ts: TurnState, callId: string, toolName: string, rawIn: unknown): void {
     const t = toolName.trim();
     const norm = !t.startsWith("mcp__") && t.includes(":") ? t.slice(t.lastIndexOf(":") + 1) : t;
@@ -68,7 +66,6 @@ function maybePlan(ts: TurnState, callId: string, toolName: string, rawIn: unkno
     if (e) e.planSig = sig;
     ts.ctx.emit({ type: "plan_updated", steps });
 }
-
 export function onNotification(ts: TurnState, method: string, params: unknown): void {
     ts.idle?.();
     if (method !== "session/update" || !Core.isRecord(params)) return;
@@ -80,7 +77,6 @@ export function onNotification(ts: TurnState, method: string, params: unknown): 
     }
     if (!ts.suppress) emitUsage(ts, parseUsage(upd) ?? parseUsage(params));
     if (!kind) return;
-
     if (kind === "available_commands_update") {
         const rawCmds = upd.availableCommands ?? upd.available_commands;
         if (!Array.isArray(rawCmds)) return;
@@ -115,7 +111,6 @@ export function onNotification(ts: TurnState, method: string, params: unknown): 
         return;
     }
     if (ts.suppress) return;
-
     if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
         const delta = extractText(upd.content);
         if (!delta) return;
@@ -134,7 +129,6 @@ export function onNotification(ts: TurnState, method: string, params: unknown): 
         return;
     }
     if (kind !== "tool_call" && kind !== "tool_call_update") return;
-
     const callId = Core.asString(upd.toolCallId);
     if (!callId) return;
     const prev = ts.tools.get(callId);
@@ -142,14 +136,12 @@ export function onNotification(ts: TurnState, method: string, params: unknown): 
     const entry = prev ?? { identity: id, started: false, ended: false, progress: "" };
     if (!prev) ts.tools.set(callId, entry);
     else if (kind === "tool_call") entry.identity = id;
-
     if (kind === "tool_call") {
         startTool(ts, callId, id, upd.rawInput, true);
         maybePlan(ts, callId, id.toolName, upd.rawInput);
         return;
     }
     if (upd.rawInput !== undefined) maybePlan(ts, callId, id.toolName, upd.rawInput);
-
     const status = Core.asString(upd.status);
     if (status === "completed" || status === "failed" || status === "cancelled") {
         if (entry.ended) return;

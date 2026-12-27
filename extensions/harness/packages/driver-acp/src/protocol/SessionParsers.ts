@@ -11,13 +11,10 @@ import {
     type AcpSessionState,
     type TurnState,
 } from "../process/WarmHandle.js";
-
 const { asOptionalString, asString, compactObj, isRecord, pickNumber, pickString, toJsonValue } =
     Core;
 const PROMPT_CACHE_TTL_MS = 5 * 60_000;
-
 export const parseAcpPlanSteps = Core.parsePlanStepsFromPayload;
-
 export type ParsedUsage = {
     inputTokens?: number;
     outputTokens?: number;
@@ -27,7 +24,6 @@ export type ParsedUsage = {
     contextWindow?: number;
     isContextSnapshot?: boolean;
 };
-
 export function emitDiscoveredMeta(ctx: Core.DriverTurnContext, st: AcpSessionState): void {
     const cfgOpts = (k: string): AcpChoice[] =>
         st.configOptions.filter((o) => o.category === k || o.id === k).flatMap((o) => o.options);
@@ -76,7 +72,6 @@ export function emitDiscoveredMeta(ctx: Core.DriverTurnContext, st: AcpSessionSt
         }),
     });
 }
-
 export function resolveConcreteModel(
     desired: string,
     effort: C.ReasoningEffort | undefined,
@@ -95,7 +90,6 @@ export function resolveConcreteModel(
     }
     return ids.find((id) => id.toLowerCase().startsWith(`${desired.toLowerCase()}-`)) ?? desired;
 }
-
 export async function buildPromptBlocks(
     text: string,
     attachments?: readonly C.AttachmentRecord[],
@@ -114,7 +108,6 @@ export async function buildPromptBlocks(
     }
     return blocks;
 }
-
 function parseChoiceContextWindow(e: Record<string, unknown>): number | undefined {
     const keys = [
         "contextWindow",
@@ -125,7 +118,6 @@ function parseChoiceContextWindow(e: Record<string, unknown>): number | undefine
     const raw = pickNumber(e, ...keys) ?? pickNumber(pickRec(e, "_meta"), ...keys);
     return raw !== undefined && raw >= 1 ? Math.floor(raw) : undefined;
 }
-
 function parseChoices(rawList: unknown, idKeys: readonly string[]): AcpChoice[] {
     if (!Array.isArray(rawList)) return [];
     const out: AcpChoice[] = [];
@@ -148,7 +140,6 @@ function parseChoices(rawList: unknown, idKeys: readonly string[]): AcpChoice[] 
     }
     return out;
 }
-
 export function parseSessionState(raw: unknown): AcpSessionState {
     if (!isRecord(raw)) return EMPTY_STATE;
     const mObj = pickRec(raw, "models");
@@ -182,7 +173,6 @@ export function parseSessionState(raw: unknown): AcpSessionState {
         configOptions,
     };
 }
-
 export function parseCommands(raw: unknown): C.SlashCommandDescriptor[] {
     if (!Array.isArray(raw)) return [];
     const byName = new Map<string, C.SlashCommandDescriptor>();
@@ -203,7 +193,6 @@ export function parseCommands(raw: unknown): C.SlashCommandDescriptor[] {
     }
     return [...byName.values()];
 }
-
 export function extractText(content: unknown): string {
     if (typeof content === "string") return content;
     if (Array.isArray(content)) return content.map(extractText).filter(Boolean).join("\n");
@@ -213,14 +202,12 @@ export function extractText(content: unknown): string {
         ? extractText(content.content)
         : (asString(content.text) ?? asString(content.output) ?? "");
 }
-
 export function formatOut(rawOutput: unknown, content: unknown): string | undefined {
     const text = extractText(content);
     if (text) return text;
     if (rawOutput == null) return undefined;
     return typeof rawOutput === "string" ? rawOutput : JSON.stringify(toJsonValue(rawOutput));
 }
-
 export function buildAcpMcpServers(mcp?: Core.DriverMcpInjection): Array<{
     type: "http";
     name: string;
@@ -237,10 +224,8 @@ export function buildAcpMcpServers(mcp?: Core.DriverMcpInjection): Array<{
         },
     ];
 }
-
 const nonNegInt = (v: number | undefined) =>
     v !== undefined && v >= 0 ? Math.floor(v) : undefined;
-
 export function parseUsage(raw: unknown, allowShorthand = false): ParsedUsage | undefined {
     if (!isRecord(raw)) return undefined;
     const nested = pickRec(raw, "usage", "tokenUsage", "token_usage");
@@ -316,7 +301,6 @@ export function parseUsage(raw: unknown, allowShorthand = false): ParsedUsage | 
         isContextSnapshot: contextUsed !== undefined ? true : undefined,
     });
 }
-
 function computeAcpCacheExpiry(
     inputTokens: number,
     cachedTokens: number | undefined,
@@ -329,7 +313,6 @@ function computeAcpCacheExpiry(
     if (!wroteNew && !(refreshOnRead === true && cached > 0)) return undefined;
     return new Date(Date.now() + PROMPT_CACHE_TTL_MS).toISOString();
 }
-
 export function emitUsage(ts: TurnState, u: ParsedUsage | undefined, isFinal = false): void {
     if (!u) return;
     const contextWindow = resolveAgyContextWindow(ts) ?? u.contextWindow ?? ts.contextWindow;

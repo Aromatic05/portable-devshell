@@ -3,72 +3,22 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { HIDDEN_INTERNAL_BRIDGE_TOOLS } from "@portable-devshell/harness-bridge-devshell";
 import type * as C from "@portable-devshell/harness-contracts";
-import {
-    asString,
-    compactObj,
-    formatErrorMessage,
-    isRecord,
-    setBoundedMapEntry,
-    type DriverToolDescriptor,
-    type DriverToolExecutionResult,
-    type DriverToolExecutor,
-} from "@portable-devshell/harness-driver-core";
-
-import {
-    handleAgentInspect,
-    handleAgentInteract,
-    handleAgentManage,
-    handleAgentPoll,
-    handleAgentSpawn,
-} from "./handlers/AgentTools.js";
+import * as Core from "@portable-devshell/harness-driver-core";
+import * as Agent from "./handlers/AgentTools.js";
 import { handleChannel, handleEventWait, handleTriggerManage } from "./handlers/AutomationTools.js";
 import { handleBoard, handleMemory, handleUiRender } from "./handlers/MemoryTools.js";
 import { McpHttpSseTransport } from "./HttpSseTransport.js";
-import {
-    READ_ONLY_TOOLS,
-    enforceBridgePolicy,
-    enforceNativeBridgePolicy,
-    resolveEffectivePolicy,
-} from "./PolicyGuard.js";
-import {
-    AGENT_INSPECT_TOOL,
-    AGENT_INTERACT_TOOL,
-    AGENT_PEER_TOOLS,
-    AGENT_SPAWN_TOOL,
-    BOARD_TOOL,
-    CHANNEL_TOOL,
-    DETACHED_TASK_HINT,
-    DETACHED_TASK_RE,
-    EVENT_WAIT_TOOL,
-    MAX_BRIDGE_TOOL_OUTPUT_BYTES,
-    MEMORY_TOOL,
-    TOOL_CALL_DESCRIPTOR,
-    TOOL_CALL_NAME,
-    TOOL_SEARCH_NAME,
-    TRIGGER_MANAGE_TOOL,
-    UI_RENDER_TOOL,
-    buildToolSearchDescriptor,
-    capBridgeJsonOutput,
-    errRes,
-    packToolSearch,
-    partitionTools,
-    scoreToolsForQuery,
-    type BridgeScopeGrant,
-    type BridgeToolListOptions,
-    type IssuedBridgeScope,
-    type ScopedBridgeHost,
-} from "./ToolCatalog.js";
-
+import * as P from "./PolicyGuard.js";
+import * as T from "./ToolCatalog.js";
+const { asString, compactObj, formatErrorMessage, isRecord, setBoundedMapEntry } = Core;
 const MAX_DEFERRED_SESSIONS = 256;
-
 export class ScopedMcpBridge {
-    readonly #host: ScopedBridgeHost;
-    readonly #scopesByToken = new Map<string, BridgeScopeGrant>();
+    readonly #host: T.ScopedBridgeHost;
+    readonly #scopesByToken = new Map<string, T.BridgeScopeGrant>();
     readonly #tokensByThread = new Map<string, Set<string>>();
     readonly #loadedToolsBySession = new Map<string, Set<string>>();
     readonly #transport: McpHttpSseTransport;
-
-    constructor(host: ScopedBridgeHost) {
+    constructor(host: T.ScopedBridgeHost) {
         this.#host = host;
         this.#transport = new McpHttpSseTransport({
             resolveScope: (token) => this.resolveScope(token),
@@ -78,8 +28,7 @@ export class ScopedMcpBridge {
             onSessionClosed: (sessionId) => this.#loadedToolsBySession.delete(sessionId),
         });
     }
-
-    issueScope(grant: BridgeScopeGrant): IssuedBridgeScope {
+    issueScope(grant: T.BridgeScopeGrant): T.IssuedBridgeScope {
         const token = randomBytes(24).toString("base64url");
         this.#scopesByToken.set(token, grant);
         let set = this.#tokensByThread.get(grant.threadId);
@@ -87,9 +36,8 @@ export class ScopedMcpBridge {
         set.add(token);
         return { token, scope: grant };
     }
-
-    resolveScope = (token: string): BridgeScopeGrant | undefined => this.#scopesByToken.get(token);
-
+    resolveScope = (token: string): T.BridgeScopeGrant | undefined =>
+        this.#scopesByToken.get(token);
     revokeScope(token: string): void {
         const grant = this.#scopesByToken.get(token);
         if (!grant) return;
@@ -104,7 +52,6 @@ export class ScopedMcpBridge {
             }
         }
     }
-
     revokeThreadScopes(threadId: string): void {
         const tokens = this.#tokensByThread.get(threadId);
         if (tokens) {
@@ -116,33 +63,29 @@ export class ScopedMcpBridge {
         }
         this.#loadedToolsBySession.delete(`thread:${threadId}`);
     }
-
     notifyToolsListChanged = (threadId: string): void =>
         this.#transport.notifyToolsListChanged(threadId);
-
     handleHttpRequest = (req: IncomingMessage, res: ServerResponse): Promise<void> =>
         this.#transport.handleRequest(req, res);
-
     createDirectToolExecutor(
-        scope: BridgeScopeGrant,
-        options?: BridgeToolListOptions,
-    ): DriverToolExecutor {
+        scope: T.BridgeScopeGrant,
+        options?: T.BridgeToolListOptions,
+    ): Core.DriverToolExecutor {
         return {
             listTools: async () => this.listToolsForScope(scope, options),
-            callTool: async (name, input, signal, onProgress) =>
-                await this.callToolForScope(scope, name, input, signal, onProgress, options),
+            callTool: (name, input, signal, onProgress) =>
+                this.callToolForScope(scope, name, input, signal, onProgress, options),
         };
     }
-
-    listAllAvailableTools(scope: BridgeScopeGrant): readonly DriverToolDescriptor[] {
-        const policy = resolveEffectivePolicy(this.#host, scope);
+    listAllAvailableTools(scope: T.BridgeScopeGrant): readonly Core.DriverToolDescriptor[] {
+        const policy = P.resolveEffectivePolicy(this.#host, scope);
         const isPlan = policy.approvalProfile === "plan";
-        const tools: DriverToolDescriptor[] = [];
+        const tools: Core.DriverToolDescriptor[] = [];
         if (scope.executionMode !== "devshell-disabled" && scope.toolSurface) {
             for (const t of scope.toolSurface.tools) {
                 if (
                     HIDDEN_INTERNAL_BRIDGE_TOOLS.has(t.name) ||
-                    (isPlan && !READ_ONLY_TOOLS.has(t.name))
+                    (isPlan && !P.READ_ONLY_TOOLS.has(t.name))
                 )
                     continue;
                 tools.push({
@@ -153,35 +96,34 @@ export class ScopedMcpBridge {
                 });
             }
         }
-        tools.push(AGENT_INSPECT_TOOL, AGENT_INTERACT_TOOL, MEMORY_TOOL, UI_RENDER_TOOL);
+        tools.push(T.AGENT_INSPECT_TOOL, T.AGENT_INTERACT_TOOL, T.MEMORY_TOOL, T.UI_RENDER_TOOL);
         const canSpawn =
             !isPlan &&
             scope.canSpawn &&
             policy.boundary.canSpawn &&
             scope.currentDepth < scope.maxDepth &&
             policy.boundary.maxDepth > 0;
-        if (canSpawn) tools.push(AGENT_SPAWN_TOOL);
-        const hasSessionPeers =
+        if (canSpawn) tools.push(T.AGENT_SPAWN_TOOL);
+        const hasPeers =
             this.#host.store.listChildThreads(scope.threadId).length > 0 ||
             this.#host.store.listSessionThreads(scope.sid).length > 1 ||
             scope.parentPath !== undefined;
-        if (hasSessionPeers) tools.push(...AGENT_PEER_TOOLS);
-        if (canSpawn || hasSessionPeers) tools.push(BOARD_TOOL);
-        tools.push(EVENT_WAIT_TOOL, TRIGGER_MANAGE_TOOL, CHANNEL_TOOL);
+        if (hasPeers) tools.push(...T.AGENT_PEER_TOOLS);
+        if (canSpawn || hasPeers) tools.push(T.BOARD_TOOL);
+        tools.push(T.EVENT_WAIT_TOOL, T.TRIGGER_MANAGE_TOOL, T.CHANNEL_TOOL);
         return tools;
     }
-
     listToolsForScope(
-        scope: BridgeScopeGrant,
-        options?: BridgeToolListOptions,
-    ): readonly DriverToolDescriptor[] {
+        scope: T.BridgeScopeGrant,
+        options?: T.BridgeToolListOptions,
+    ): readonly Core.DriverToolDescriptor[] {
         const mode = options?.exposureMode ?? scope.exposureMode ?? "eager";
         const all = this.listAllAvailableTools(scope);
         if (mode === "eager") return all;
-        const { direct, deferred } = partitionTools(scope, all, options);
+        const { direct, deferred } = T.partitionTools(scope, all, options);
         if (!deferred.length) return direct;
-        const searchTool = buildToolSearchDescriptor(deferred, mode);
-        if (mode === "deferred-proxy") return [...direct, searchTool, TOOL_CALL_DESCRIPTOR];
+        const searchTool = T.buildToolSearchDescriptor(deferred, mode);
+        if (mode === "deferred-proxy") return [...direct, searchTool, T.TOOL_CALL_DESCRIPTOR];
         const loaded = this.#getLoadedTools(options?.sessionId ?? `thread:${scope.threadId}`);
         return [
             ...direct,
@@ -189,45 +131,43 @@ export class ScopedMcpBridge {
             searchTool,
         ];
     }
-
     getToolSurfaceStats(
-        scope: BridgeScopeGrant,
-        options?: BridgeToolListOptions,
+        scope: T.BridgeScopeGrant,
+        options?: T.BridgeToolListOptions,
     ): C.ThreadToolSurfaceStats {
         const exposureMode = options?.exposureMode ?? scope.exposureMode ?? "eager";
         const all = this.listAllAvailableTools(scope);
         const devshellEnabled =
             scope.executionMode !== "devshell-disabled" && scope.toolSurface !== undefined;
-        if (exposureMode === "eager")
-            return { directCount: all.length, searchableCount: 0, exposureMode, devshellEnabled };
-        return {
-            directCount: this.listToolsForScope(scope, options).length,
-            searchableCount: partitionTools(scope, all, options).deferred.length,
-            exposureMode,
-            devshellEnabled,
-        };
+        return exposureMode === "eager"
+            ? { directCount: all.length, searchableCount: 0, exposureMode, devshellEnabled }
+            : {
+                  directCount: this.listToolsForScope(scope, options).length,
+                  searchableCount: T.partitionTools(scope, all, options).deferred.length,
+                  exposureMode,
+                  devshellEnabled,
+              };
     }
-
     async callToolForScope(
-        scope: BridgeScopeGrant,
+        scope: T.BridgeScopeGrant,
         toolName: string,
         rawInput: C.JsonValue,
         signal: AbortSignal,
         onProgress?: (chunk: string) => void,
-        options?: BridgeToolListOptions,
-    ): Promise<DriverToolExecutionResult> {
+        options?: T.BridgeToolListOptions,
+    ): Promise<Core.DriverToolExecutionResult> {
         signal.throwIfAborted();
         const input: Record<string, unknown> = isRecord(rawInput) ? rawInput : {};
-        if (toolName === TOOL_SEARCH_NAME) return this.#handleToolSearch(scope, input, options);
-        if (toolName === TOOL_CALL_NAME)
-            return await this.#handleToolCall(scope, input, signal, onProgress, options);
+        if (toolName === T.TOOL_SEARCH_NAME) return this.#handleToolSearch(scope, input, options);
+        if (toolName === T.TOOL_CALL_NAME)
+            return this.#handleToolCall(scope, input, signal, onProgress, options);
         if (
             scope.executionMode !== "devshell-disabled" &&
             !HIDDEN_INTERNAL_BRIDGE_TOOLS.has(toolName) &&
             scope.toolSurface?.tools.some((t) => t.name === toolName)
         ) {
-            const gateErr = await enforceBridgePolicy(this.#host, scope, toolName, rawInput);
-            if (gateErr !== undefined) return errRes(gateErr);
+            const gateErr = await P.enforceBridgePolicy(this.#host, scope, toolName, rawInput);
+            if (gateErr !== undefined) return T.errRes(gateErr);
             try {
                 const res = await scope.toolSurface.callTool({
                     toolName,
@@ -239,60 +179,50 @@ export class ScopedMcpBridge {
                 if (
                     toolName === "ds_bash_run" &&
                     !res.isError &&
-                    DETACHED_TASK_RE.test(output) &&
+                    T.DETACHED_TASK_RE.test(output) &&
                     this.#isDeferred(scope, "ds_task_inspect", options)
-                ) {
-                    output = `${output}${DETACHED_TASK_HINT}`;
-                }
+                )
+                    output = `${output}${T.DETACHED_TASK_HINT}`;
                 return {
                     output,
                     ...(res.isError ? { isError: true } : {}),
                     ...compactObj({ raw: res.structured }),
                 };
             } catch (e) {
-                return errRes(formatErrorMessage(e));
+                return T.errRes(formatErrorMessage(e));
             }
         }
+        const h = this.#host;
         const handlers: Record<
             string,
-            () => DriverToolExecutionResult | Promise<DriverToolExecutionResult>
+            () => Core.DriverToolExecutionResult | Promise<Core.DriverToolExecutionResult>
         > = {
-            memory: () => handleMemory(this.#host, scope, input),
-            ui_render: () => handleUiRender(this.#host, scope, input),
-            board: () => handleBoard(this.#host, scope, input),
-            agent_inspect: () => handleAgentInspect(this.#host, scope, input),
+            memory: () => handleMemory(h, scope, input),
+            ui_render: () => handleUiRender(h, scope, input),
+            board: () => handleBoard(h, scope, input),
+            agent_inspect: () => Agent.handleAgentInspect(h, scope, input),
             agent_spawn: () =>
-                handleAgentSpawn(this.#host, scope, input, () =>
+                Agent.handleAgentSpawn(h, scope, input, () =>
                     this.notifyToolsListChanged(scope.threadId),
                 ),
-            agent_poll: () => handleAgentPoll(this.#host, scope, input, signal),
-            agent_interact: () => handleAgentInteract(this.#host, scope, input),
-            agent_manage: () => handleAgentManage(this.#host, scope, input),
-            event_wait: () => handleEventWait(this.#host, scope, input, signal, onProgress),
-            trigger_manage: () => handleTriggerManage(this.#host, scope, input),
-            channel: () => handleChannel(this.#host, scope, input),
+            agent_poll: () => Agent.handleAgentPoll(h, scope, input, signal),
+            agent_interact: () => Agent.handleAgentInteract(h, scope, input),
+            agent_manage: () => Agent.handleAgentManage(h, scope, input),
+            event_wait: () => handleEventWait(h, scope, input, signal, onProgress),
+            trigger_manage: () => handleTriggerManage(h, scope, input),
+            channel: () => handleChannel(h, scope, input),
         };
         const fn = handlers[toolName];
-        if (!fn) return errRes(`Unknown or unavailable bridge tool: ${toolName}`);
-        const nativeGateErr = await enforceNativeBridgePolicy(
-            this.#host,
-            scope,
-            toolName,
-            input,
-            rawInput,
-        );
-        if (nativeGateErr !== undefined) return errRes(nativeGateErr);
+        if (!fn) return T.errRes(`Unknown or unavailable bridge tool: ${toolName}`);
+        const gate = await P.enforceNativeBridgePolicy(h, scope, toolName, input, rawInput);
+        if (gate !== undefined) return T.errRes(gate);
         const result = await fn();
-        if (
-            !result.isError &&
+        return !result.isError &&
             result.raw !== undefined &&
-            Buffer.byteLength(result.output, "utf8") > MAX_BRIDGE_TOOL_OUTPUT_BYTES
-        ) {
-            return capBridgeJsonOutput(result.raw, { sessionId: scope.sid, toolName });
-        }
-        return result;
+            Buffer.byteLength(result.output, "utf8") > T.MAX_BRIDGE_TOOL_OUTPUT_BYTES
+            ? T.capBridgeJsonOutput(result.raw, { sessionId: scope.sid, toolName })
+            : result;
     }
-
     #getLoadedTools(key: string): ReadonlySet<string> | undefined {
         const set = this.#loadedToolsBySession.get(key);
         if (!set) return undefined;
@@ -300,12 +230,15 @@ export class ScopedMcpBridge {
         this.#loadedToolsBySession.set(key, set);
         return set;
     }
-
-    #isDeferred(scope: BridgeScopeGrant, name: string, options?: BridgeToolListOptions): boolean {
+    #isDeferred(
+        scope: T.BridgeScopeGrant,
+        name: string,
+        options?: T.BridgeToolListOptions,
+    ): boolean {
         const mode = options?.exposureMode ?? scope.exposureMode ?? "eager";
         if (mode === "eager") return false;
         if (
-            !partitionTools(scope, this.listAllAvailableTools(scope), options).deferred.some(
+            !T.partitionTools(scope, this.listAllAvailableTools(scope), options).deferred.some(
                 (t) => t.name === name,
             )
         )
@@ -315,32 +248,31 @@ export class ScopedMcpBridge {
             !this.#getLoadedTools(options?.sessionId ?? `thread:${scope.threadId}`)?.has(name)
         );
     }
-
     #handleToolSearch(
-        scope: BridgeScopeGrant,
+        scope: T.BridgeScopeGrant,
         input: Record<string, unknown>,
-        options?: BridgeToolListOptions,
-    ): DriverToolExecutionResult {
+        options?: T.BridgeToolListOptions,
+    ): Core.DriverToolExecutionResult {
         const trimmed = (asString(input.query) ?? "").trim();
         const mode = options?.exposureMode ?? scope.exposureMode ?? "eager";
         const all = this.listAllAvailableTools(scope).filter(
-            (t) => t.name !== TOOL_SEARCH_NAME && t.name !== TOOL_CALL_NAME,
+            (t) => t.name !== T.TOOL_SEARCH_NAME && t.name !== T.TOOL_CALL_NAME,
         );
-        const { deferred } = partitionTools(scope, all, options);
+        const { deferred } = T.partitionTools(scope, all, options);
         const terms = trimmed
             .toLowerCase()
             .split(/[^a-z0-9_]+/u)
             .filter(Boolean);
         if (!terms.length || trimmed === "*" || trimmed.toLowerCase() === "list") {
             const cat = deferred.length ? deferred : all;
-            return packToolSearch({
+            return T.packToolSearch({
                 query: trimmed || "*",
                 candidates: cat,
                 totalMatches: cat.length,
                 includeSchemas: false,
             });
         }
-        const { top, totalMatches } = scoreToolsForQuery(all, trimmed);
+        const { top, totalMatches } = T.scoreToolsForQuery(all, trimmed);
         if (mode === "deferred" && top.length) {
             const key = options?.sessionId ?? `thread:${scope.threadId}`;
             const set = this.#loadedToolsBySession.get(key) ?? new Set<string>();
@@ -348,28 +280,27 @@ export class ScopedMcpBridge {
             setBoundedMapEntry(this.#loadedToolsBySession, key, set, MAX_DEFERRED_SESSIONS);
             this.notifyToolsListChanged(scope.threadId);
         }
-        return packToolSearch({
+        return T.packToolSearch({
             query: trimmed,
             candidates: top,
             totalMatches,
             includeSchemas: mode !== "deferred",
         });
     }
-
     async #handleToolCall(
-        scope: BridgeScopeGrant,
+        scope: T.BridgeScopeGrant,
         input: Record<string, unknown>,
         signal: AbortSignal,
         onProgress?: (chunk: string) => void,
-        options?: BridgeToolListOptions,
-    ): Promise<DriverToolExecutionResult> {
+        options?: T.BridgeToolListOptions,
+    ): Promise<Core.DriverToolExecutionResult> {
         const name = asString(input.name)?.trim();
-        if (!name) return errRes('tool_call requires a non-empty string "name".');
-        if (name === TOOL_SEARCH_NAME || name === TOOL_CALL_NAME)
-            return errRes(`Recursive invocation of "${name}" via tool_call is not permitted.`);
+        if (!name) return T.errRes('tool_call requires a non-empty string "name".');
+        if (name === T.TOOL_SEARCH_NAME || name === T.TOOL_CALL_NAME)
+            return T.errRes(`Recursive invocation of "${name}" via tool_call is not permitted.`);
         if (!this.listAllAvailableTools(scope).some((t) => t.name === name))
-            return errRes(`Unknown or unavailable bridge tool: ${name}`);
-        return await this.callToolForScope(
+            return T.errRes(`Unknown or unavailable bridge tool: ${name}`);
+        return this.callToolForScope(
             scope,
             name,
             (input.arguments ?? {}) as C.JsonValue,

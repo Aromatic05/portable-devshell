@@ -4,12 +4,10 @@ import * as Core from "@portable-devshell/harness-driver-core";
 import * as E from "../ModelErrors.js";
 
 export const ASK_USER_TOOL_NAME = "ask_user";
-
 const strProp = (description?: string) => ({
     type: "string",
     ...Core.compactObj({ description }),
 });
-
 export const ASK_USER_TOOL_DESCRIPTOR: Core.DriverToolDescriptor = {
     name: ASK_USER_TOOL_NAME,
     description: "Ask the user a clarifying question (optionally with structured choices).",
@@ -33,7 +31,6 @@ export const ASK_USER_TOOL_DESCRIPTOR: Core.DriverToolDescriptor = {
     },
     source: "builtin",
 };
-
 export async function runAskUser(
     argsInput: C.JsonValue,
     ctx: Core.DriverTurnContext,

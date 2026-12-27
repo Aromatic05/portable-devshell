@@ -23,7 +23,6 @@ import type {
 } from "../domain/Primitives.js";
 import type { GlobalSettingsPatch } from "../domain/Settings.js";
 import type { ProjectAttachedEnvironment, ProjectScriptRecord } from "../domain/Workspace.js";
-
 export type HarnessCommand =
     | {
           type: "project.create";

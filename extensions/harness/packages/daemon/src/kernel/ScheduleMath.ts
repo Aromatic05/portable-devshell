@@ -1,7 +1,6 @@
 import type * as C from "@portable-devshell/harness-contracts";
 
 const MAX_CRON_SEARCH_MINUTES = 527_040;
-
 function matchCronField(expr: string, value: number, isDow = false): boolean {
     const t = expr.trim();
     if (t === "*") return true;
@@ -29,7 +28,6 @@ function matchCronField(expr: string, value: number, isDow = false): boolean {
     }
     return false;
 }
-
 export function computeNextCronFireAt(cronExpr: string, afterMs: number): number | undefined {
     const expr = cronExpr.trim();
     if (!expr) return undefined;
@@ -71,7 +69,6 @@ export function computeNextCronFireAt(cronExpr: string, afterMs: number): number
     }
     return undefined;
 }
-
 export function computeTimerMatcherFireAt(
     m: C.TimerEventMatcher,
     nowMs = Date.now(),
@@ -86,7 +83,6 @@ export function computeTimerMatcherFireAt(
         ? computeNextCronFireAt(m.cron, nowMs)
         : undefined;
 }
-
 function earliestTimerIso(
     matchers: readonly C.EventMatcher[],
     calc: (m: C.TimerEventMatcher) => number | undefined,
@@ -99,12 +95,10 @@ function earliestTimerIso(
     }
     return earliest !== undefined ? new Date(earliest).toISOString() : undefined;
 }
-
 export const computeTriggerInitialNextFireAt = (
     matchers: readonly C.EventMatcher[],
     nowMs = Date.now(),
 ): string | undefined => earliestTimerIso(matchers, (m) => computeTimerMatcherFireAt(m, nowMs));
-
 export const computeTriggerRecurringNextFireAt = (
     trigger: C.TriggerRecord,
     nowMs = Date.now(),

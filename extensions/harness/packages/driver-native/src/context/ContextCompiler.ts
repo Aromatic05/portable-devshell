@@ -6,7 +6,6 @@ import {
     loadAttachmentImageBase64Sync,
     type DriverToolDescriptor,
 } from "@portable-devshell/harness-driver-core";
-
 import type {
     CompiledContentPart,
     CompiledImagePart,
@@ -14,12 +13,9 @@ import type {
     CompiledReasoningBlock,
 } from "../channel/Types.js";
 import { DEFAULT_NATIVE_SYSTEM_PROMPT } from "./SystemPrompt.js";
-
 export { DEFAULT_NATIVE_SYSTEM_PROMPT };
-
 export const PLAN_MODE_SYSTEM_INSTRUCTION =
     "## Plan Mode (Read-Only)\nYou are in read-only planning mode (`plan`). Only read-only inspection tools are available. Do not modify files, execute shell commands, or mutate workspace state; focus on researching the codebase and producing a clear, actionable plan.";
-
 export const DEFAULT_MAX_CHAR_BUDGET = 64_000;
 export const DEFAULT_MAX_SUMMARY_CHARS = 4_000;
 export const MAX_INLINE_MEMORY_CHARS = 1_800;
@@ -27,14 +23,12 @@ export const DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000;
 export const DEFAULT_OUTPUT_RESERVE_TOKENS = 16_384;
 export const DEFAULT_CONTEXT_THRESHOLD_RATIO = 0.75;
 export const ESTIMATED_IMAGE_CHARS = 4_800;
-
 export interface AssistantStepReplayMetadata {
     readonly groupKey?: string;
     readonly thinkingBlocks?: readonly CompiledReasoningBlock[];
     readonly reasoningContent?: string;
     readonly toolCallItemId?: string;
 }
-
 export function serializeReplayMetadata(
     meta: AssistantStepReplayMetadata | undefined,
 ): Record<string, C.JsonValue> | undefined {
@@ -58,7 +52,6 @@ export function serializeReplayMetadata(
     }) as Record<string, C.JsonValue>;
     return Object.keys(out).length > 0 ? out : undefined;
 }
-
 export function deserializeReplayMetadata(
     raw: Record<string, C.JsonValue> | undefined,
 ): AssistantStepReplayMetadata | undefined {
@@ -134,7 +127,6 @@ export interface CompiledContextResult {
     prunedToolResultCount: number;
     compactionSummary?: string;
 }
-
 export function computeDynamicCharBudget(opts: DynamicBudgetOptions = {}): number {
     const win =
         opts.contextWindow && opts.contextWindow > 0
@@ -148,11 +140,9 @@ export function computeDynamicCharBudget(opts: DynamicBudgetOptions = {}): numbe
     const toolToks = opts.tools?.length ? Math.ceil(JSON.stringify(opts.tools).length / 4) : 0;
     return Math.max(4_000, Math.floor((win - reserve) * ratio) - toolToks) * 4;
 }
-
 const trunc = (s: string, max: number) =>
     max <= 0 ? "" : s.length <= max ? s : max <= 3 ? s.slice(0, max) : `${s.slice(0, max - 3)}...`;
 const flat = (s: string, max: number) => trunc(s.replace(/\s+/gu, " ").trim(), max);
-
 function pruneToolOutput(content: string, max: number): string {
     if (content.length <= max || max < 80) return content;
     const head = Math.max(32, Math.floor(max * 0.6));
@@ -162,7 +152,6 @@ function pruneToolOutput(content: string, max: number): string {
         ? content
         : `${content.slice(0, head)}\n\n... [pruned ${omitted} chars of older tool output] ...\n\n${content.slice(content.length - tail)}`;
 }
-
 function estimateMsgChars(m: CompiledMessage): number {
     let n =
         m.role.length +
@@ -179,7 +168,6 @@ function estimateMsgChars(m: CompiledMessage): number {
 }
 const sumChars = (msgs: readonly CompiledMessage[]) =>
     msgs.reduce((s, m) => s + estimateMsgChars(m), 0);
-
 export function formatUserMessageWithAttachments(
     text: string,
     atts?: readonly (C.AttachmentRecord | C.AttachmentRef)[],
@@ -196,7 +184,6 @@ export function formatUserMessageWithAttachments(
     const suffix = `[Attachments: ${refs.join("; ")}]`;
     return text.length ? `${text}\n\n${suffix}` : suffix;
 }
-
 function formatMemoryMessage(
     snippets: readonly C.MemoryRecord[],
     maxRaw = MAX_INLINE_MEMORY_CHARS,
@@ -234,7 +221,6 @@ function formatMemoryMessage(
     if (omitted > 0) lines.push(footer(omitted));
     return { role: "system", content: lines.join("\n") };
 }
-
 function buildUserMessage(
     text: string,
     atts?: readonly (C.AttachmentRecord | C.AttachmentRef)[],
@@ -257,7 +243,6 @@ function buildUserMessage(
     const contentParts: CompiledContentPart[] = [{ type: "text", text: content }, ...images];
     return { role: "user", content, contentParts };
 }
-
 function groupHistory(
     history: readonly C.StepItem[],
     curUserIdx: number,
@@ -272,7 +257,6 @@ function groupHistory(
         ((item.kind === "thinking" || item.kind === "tool_call") && item.replayMeta
             ? deserializeReplayMetadata(item.replayMeta)
             : undefined);
-
     for (let i = 0; i < history.length;) {
         const it = history[i];
         if (it.kind === "user_message") {
@@ -301,7 +285,6 @@ function groupHistory(
             groups.push({ startIndex: i++, messages: [{ role: "user", content }] });
             continue;
         }
-
         const startIndex = i;
         const blocks: CompiledReasoningBlock[] = [];
         let reasoning: string | undefined;
@@ -314,7 +297,6 @@ function groupHistory(
                         ? `${reasoning}\n${m.reasoningContent}`
                         : (reasoning ?? m.reasoningContent);
         };
-
         if (it.kind === "thinking") {
             while (i < history.length && history[i].kind === "thinking") {
                 const m = getMeta(history[i]);
@@ -335,7 +317,6 @@ function groupHistory(
             }
             gKey ??= fm?.groupKey;
         }
-
         let text = "";
         const msg = history[i];
         if (msg?.kind === "assistant_message") {
@@ -354,7 +335,6 @@ function groupHistory(
             tools.push(c);
             i += 1;
         }
-
         const toolCalls = tools.map((tc) => ({
             id: tc.callId,
             ...compactObj({ itemId: getMeta(tc)?.toolCallItemId }),
@@ -389,7 +369,6 @@ function groupHistory(
     }
     return groups;
 }
-
 export function formatStepItemLine(it: C.StepItem, verbose = false): string {
     if (it.kind === "user_message")
         return verbose ? `User: ${it.text.slice(0, 2_000)}` : `- User: ${flat(it.text, 160)}`;
@@ -432,7 +411,6 @@ export function formatStepItemLine(it: C.StepItem, verbose = false): string {
     }
     return "";
 }
-
 export function serializeTranscript(items: readonly C.StepItem[], maxChars = 48_000): string {
     const lines: string[] = [];
     for (let total = 0, i = 0; i < items.length; i += 1) {
@@ -447,7 +425,6 @@ export function serializeTranscript(items: readonly C.StepItem[], maxChars = 48_
     }
     return lines.join("\n");
 }
-
 export function summarizeForCompaction(
     items: readonly C.StepItem[],
     maxChars = DEFAULT_MAX_SUMMARY_CHARS,
@@ -472,7 +449,6 @@ export function summarizeForCompaction(
     if (foot && len + 1 + foot.length <= maxChars) lines.push(foot);
     return trunc(lines.join("\n"), maxChars);
 }
-
 export function compileContext(
     history: readonly C.StepItem[],
     opts: ContextCompilerOptions = {},
@@ -504,7 +480,6 @@ export function compileContext(
         { role: "system", content: sysContent },
         ...(memMsg ? [memMsg] : []),
     ];
-
     let curUserIdx = -1;
     for (let i = history.length - 1; opts.currentTurnId && i >= 0; i -= 1)
         if (history[i].kind === "user_message" && history[i].turnId === opts.currentTurnId) {
@@ -520,7 +495,6 @@ export function compileContext(
             .filter(Boolean)
             .map((content) => ({ role: "user" as const, content })),
     ];
-
     const groups = groupHistory(
         history,
         curUserIdx,
@@ -536,7 +510,6 @@ export function compileContext(
     let groupChars = groups.map((g) => sumChars(g.messages));
     let histChars = groupChars.reduce((a, b) => a + b, 0);
     let prunedToolResultCount = 0;
-
     if (fixedChars + histChars > budget && groups.length > 1) {
         const boundary = Math.max(
             0,
@@ -558,7 +531,6 @@ export function compileContext(
             histChars = groupChars.reduce((a, b) => a + b, 0);
         }
     }
-
     let splitIdx = 0;
     let combinedSummary = existingSum || undefined;
     if (fixedChars + histChars > budget && groups.length > 0) {
@@ -596,7 +568,6 @@ export function compileContext(
             combinedSummary = existingSum ? trunc(`${existingSum}\n\n${gen}`, maxSum) : gen;
         }
     }
-
     const messages: CompiledMessage[] = [
         ...prefix,
         ...(combinedSummary ? [{ role: "user" as const, content: combinedSummary }] : []),

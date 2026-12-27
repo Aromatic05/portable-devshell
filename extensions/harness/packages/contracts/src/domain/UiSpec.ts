@@ -15,19 +15,16 @@ type UiCol = Readonly<{
 }>;
 type UiSeries = Readonly<{ name: string; values: readonly number[]; color?: string }>;
 type UiSeg = Readonly<{ label: string; value: number; tone?: UiTone }>;
-
 export type UiAction = Readonly<
     | { type: "set"; key: string; value?: UiStateValue; expr?: string }
     | { type: "reset" }
     | { type: "send"; prompt: string }
 >;
-
 export interface UiNodeBase {
     readonly id?: string;
     readonly visible?: string;
     readonly repeat?: { readonly items: readonly JsonValue[]; readonly as?: string };
 }
-
 export type UiNode = UiNodeBase &
     Readonly<
         | {
@@ -128,7 +125,6 @@ export type UiNode = UiNodeBase &
           }
         | { type: "html" | "svg"; content: string; title?: string; height?: number }
     >;
-
 export interface UiRenderSpec {
     readonly title?: string;
     readonly summary?: string;

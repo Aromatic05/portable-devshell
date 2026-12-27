@@ -12,7 +12,6 @@ export interface CompiledRedactedThinkingBlock {
     readonly data: string;
 }
 export type CompiledReasoningBlock = CompiledThinkingBlock | CompiledRedactedThinkingBlock;
-
 export interface CompiledToolCall {
     id: string;
     itemId?: string;
@@ -31,7 +30,6 @@ export interface CompiledImagePart {
     readonly name?: string;
 }
 export type CompiledContentPart = CompiledTextPart | CompiledImagePart;
-
 export interface CompiledMessage {
     role: "system" | "user" | "assistant" | "tool";
     content: string;
@@ -42,7 +40,6 @@ export interface CompiledMessage {
     isError?: boolean;
     toolCalls?: CompiledToolCall[];
 }
-
 export type ModelStreamChunk =
     | { type: "thinking_delta"; delta: string }
     | { type: "thinking_block"; block: CompiledReasoningBlock }
@@ -65,7 +62,6 @@ export type ModelStreamChunk =
       }
     | { type: "incomplete"; reason: string }
     | { type: "done" };
-
 export interface ModelStreamRequest {
     model: string;
     messages: readonly CompiledMessage[];
@@ -77,13 +73,10 @@ export interface ModelStreamRequest {
     promptCacheTtl?: "5m" | "1h";
     signal: AbortSignal;
 }
-
 export interface ModelChannel {
     stream(request: ModelStreamRequest): AsyncIterable<ModelStreamChunk>;
 }
-
 export type FetchLike = typeof fetch;
-
 export interface HttpChannelConfig {
     baseUrl?: string;
     apiKey?: string;
@@ -94,10 +87,8 @@ export interface HttpChannelConfig {
     maxRetryDelayMs?: number;
     idleTimeoutMs?: number;
 }
-
 export const ABORT_MSG = "Model stream aborted";
 export const DONE_CHUNK: ModelStreamChunk = { type: "done" };
-
 export const asObj = (v: unknown) => (Core.isRecord(v) ? v : undefined);
 export const posNum = (n?: number) => (n && n > 0 ? n : undefined);
 export const txtChunk = (delta: string): ModelStreamChunk => ({ type: "text_delta", delta });
@@ -128,7 +119,6 @@ export const mapParts = (
     onImg: (p: CompiledImagePart) => C.JsonObject,
     onTxt: (t: string) => C.JsonObject,
 ): C.JsonObject[] => parts.map((p) => (p.type === "image" ? onImg(p) : onTxt(p.text)));
-
 export function streamErrMsg(
     p: Record<string, unknown>,
     fallback: string,
@@ -139,7 +129,6 @@ export function streamErrMsg(
     const t = withType ? Core.asString(err?.type) : undefined;
     return t ? `${t}: ${msg}` : msg;
 }
-
 export function makeToolCallChunk(
     id: string,
     name: string,
@@ -167,7 +156,6 @@ export function makeToolCallChunk(
         };
     }
 }
-
 export function buildEndpoint(baseUrl: string, kind: "responses" | "chat" | "anthropic"): string {
     const clean = baseUrl.replace(/\/+$/u, "");
     if (kind === "responses") return clean.endsWith("/responses") ? clean : `${clean}/responses`;

@@ -9,11 +9,9 @@ const CHARS_PER_TOKEN = 4,
     BG_COMPACT_RATIO = 0.65,
     FALLBACK_IDLE_TTL_MS = 15 * 60_000,
     FALLBACK_CLAUDE_IDLE_TTL_MS = 60 * 60_000;
-
 const isHandoffNoticeItem = (item: C.StepItem): boolean =>
     item.kind === "system_notice" &&
     (item.handoff !== undefined || item.id.startsWith("notice:handoff:"));
-
 export function evaluateCacheExpiryHandoff(
     thread: C.ThreadRecord,
     turns: readonly C.TurnRecord[],
@@ -26,7 +24,6 @@ export function evaluateCacheExpiryHandoff(
     const latestSeq = latest?.seq ?? 0;
     if (latestSeq <= 0 || !latest || isHandoffNoticeItem(latest)) return undefined;
     if ((thread.latestInputTokens ?? 0) < settings.handoffMinTokens) return undefined;
-
     const expiresMs = thread.promptCacheExpiresAt ? Date.parse(thread.promptCacheExpiresAt) : NaN;
     if (Number.isFinite(expiresMs)) {
         if (expiresMs > nowMs) return undefined;
@@ -46,7 +43,6 @@ export function evaluateCacheExpiryHandoff(
             return undefined;
         }
     }
-
     return {
         reason: "cache_expired",
         fromDriverInstanceId: thread.driverInstanceId,
@@ -56,7 +52,6 @@ export function evaluateCacheExpiryHandoff(
         createdAt: new Date(nowMs).toISOString(),
     };
 }
-
 export interface PortableHandoffOptions {
     readonly tokenCap?: number;
     readonly priorSummary?: string;
@@ -75,7 +70,6 @@ type CacheThreadRef = Pick<
     C.ThreadRecord,
     "id" | "driverInstanceId" | "model" | "compactedUpToSeq"
 >;
-
 const clip = (s: string, max: number): string =>
     s.length <= max ? s : `${s.slice(0, Math.max(0, max - 3))}...`;
 const oneLine = (s: string, max: number): string => clip(s.trim().replace(/\s+/gu, " "), max);
@@ -93,7 +87,6 @@ const formatMsg = (i: C.StepItem): string | undefined => {
 };
 const formatTool = (i: C.ToolCallStepItem): string =>
     `- ${i.toolName} (${i.status}): ${i.error?.trim() ? `error=${oneLine(i.error, 180)}` : i.output?.trim() ? oneLine(i.output, 180) : i.status}`;
-
 export function buildPortableHandoff(
     items: readonly C.StepItem[],
     opts: PortableHandoffOptions = {},
@@ -106,7 +99,6 @@ export function buildPortableHandoff(
     const unresolved = (opts.diffComments ?? []).filter((c) => !c.resolved);
     const prior = opts.priorSummary?.trim() || "";
     if (!items.length && !unresolved.length && !prior) return "";
-
     const firstGoal = items.find(
         (i): i is C.UserMessageStepItem => i.kind === "user_message" && Boolean(i.text.trim()),
     );
@@ -119,7 +111,6 @@ export function buildPortableHandoff(
             used += text.length + 2;
         }
     };
-
     if (firstGoal)
         push(
             `Original Goal:\n${clip(firstGoal.text.trim(), Math.max(512, Math.floor(budget * 0.25)))}`,
@@ -136,7 +127,6 @@ export function buildPortableHandoff(
         }
         if (lines.length) push(`Unresolved Diff Comments:\n${lines.join("\n")}`);
     }
-
     const rest = firstGoal ? items.filter((i) => i.id !== firstGoal.id) : items;
     const avail = Math.max(0, budget - used - 100);
     const msgCap = Math.max(400, Math.floor(avail * 0.45));
@@ -164,7 +154,6 @@ export function buildPortableHandoff(
         }
         return [out.reverse(), rem];
     };
-
     const [chosenMsgs, leftover] = pickRecent(msgEntries, Math.max(0, avail - toolReserve));
     const [chosenTools] = pickRecent(toolEntries, toolReserve + leftover);
     const omitted = rest.filter((i) => !included.has(i.seq)).map((i) => i.seq);
@@ -180,7 +169,6 @@ export function buildPortableHandoff(
     if (chosenTools.length) push(`Key Tool Outcomes:\n${chosenTools.join("\n")}`);
     return sections.join("\n\n").trim();
 }
-
 export function computeIdleCompactionDelayMs(
     thread: C.ThreadRecord,
     turns: readonly C.TurnRecord[],
@@ -201,7 +189,6 @@ export function computeIdleCompactionDelayMs(
         return undefined;
     return Math.max(0, expiresMs - IDLE_COMPACT_LEAD_MS - nowMs);
 }
-
 export class BackgroundCompactionCache {
     readonly #entries = new Map<string, PreparedCompaction>();
     shouldPrepare(
@@ -242,7 +229,6 @@ export class BackgroundCompactionCache {
         (e.model ?? undefined) === (t.model ?? undefined) &&
         e.sourceSeq >= (t.compactedUpToSeq ?? 0);
 }
-
 export function formatRestartNote(lostRunsOrChildren: readonly string[]): string | undefined {
     const items = lostRunsOrChildren.map((s) => s.trim()).filter(Boolean);
     return items.length

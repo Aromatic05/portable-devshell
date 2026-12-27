@@ -2,7 +2,6 @@ import type * as C from "@portable-devshell/harness-contracts";
 import { compactObj, isRecord } from "@portable-devshell/harness-driver-core";
 
 export const IDLE_STATES = new Set(["idle", "completed", "failed", "aborted", "interrupted"]);
-
 export interface KernelEventInput {
     readonly id?: string;
     readonly kind: C.EventMatcherKind;
@@ -25,12 +24,10 @@ export interface KernelEventInput {
     readonly from?: string;
     readonly boardTopic?: string;
 }
-
 export interface KernelEvent extends KernelEventInput {
     readonly id: string;
     readonly timestamp: string;
 }
-
 export interface CallbackPublishResult {
     readonly ok: boolean;
     readonly unauthorized?: boolean;
@@ -38,7 +35,6 @@ export interface CallbackPublishResult {
     readonly matchedTriggers: number;
     readonly matchedWaiters: number;
 }
-
 export interface EventWaitRequest {
     readonly threadId: string;
     readonly sid: string;
@@ -49,7 +45,6 @@ export interface EventWaitRequest {
     readonly signal?: AbortSignal;
     readonly onProgress?: (chunk: string) => void;
 }
-
 export const toKernelMatch = (e: KernelEvent): C.HarnessEventMatch => ({
     id: e.id,
     kind: e.kind,
@@ -57,7 +52,6 @@ export const toKernelMatch = (e: KernelEvent): C.HarnessEventMatch => ({
     summary: e.summary,
     ...compactObj({ sourceId: e.sourceId, payload: e.payload }),
 });
-
 export function formatWaitLabel(matchers: readonly C.EventMatcher[]): string {
     return (
         matchers
@@ -78,7 +72,6 @@ export function formatWaitLabel(matchers: readonly C.EventMatcher[]): string {
             .join(", ") + (matchers.length > 2 ? ` +${matchers.length - 2}` : "") || "event_wait"
     );
 }
-
 export function matchesEventMatcher(
     m: C.EventMatcher,
     e: KernelEvent,

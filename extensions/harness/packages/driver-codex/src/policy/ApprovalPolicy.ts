@@ -6,14 +6,12 @@ import {
     CODEX_MCP_TOKEN_ENV_VAR,
     CODEX_STRICT_DISABLED_FEATURES,
 } from "../process/WarmHandle.js";
-
 export type CodexTurnPolicy = {
     readonly sandboxMode: "read-only" | "workspace-write" | "danger-full-access";
     readonly sandboxPolicy: { readonly type: "readOnly" | "workspaceWrite" | "dangerFullAccess" };
     readonly approvalPolicy: "untrusted" | "on-request" | "never";
     readonly interactionMode: "plan" | "default";
 };
-
 export const CODEX_PROFILE_POLICIES = Object.fromEntries(
     (
         [
@@ -27,9 +25,7 @@ export const CODEX_PROFILE_POLICIES = Object.fromEntries(
         { sandboxMode, sandboxPolicy: { type }, approvalPolicy, interactionMode },
     ]),
 ) as Readonly<Record<C.ApprovalProfile, CodexTurnPolicy>>;
-
 const tomlKey = (s: string) => (/^[A-Za-z0-9_-]+$/u.test(s) ? s : JSON.stringify(s));
-
 function collectFlagValues(args: readonly string[] | undefined, ...flags: string[]): string[] {
     const out: string[] = [];
     for (let i = 0; i < (args?.length ?? 0); i += 1) {
@@ -41,32 +37,25 @@ function collectFlagValues(args: readonly string[] | undefined, ...flags: string
     }
     return out;
 }
-
-export const mapApprovalDecisionToCodex = (
-    d: C.ApprovalDecision,
-): "accept" | "acceptForSession" | "decline" =>
+export const mapApprovalDecisionToCodex = (d: C.ApprovalDecision) =>
     !Core.isApprovalAllowed(d)
-        ? "decline"
+        ? ("decline" as const)
         : Core.isSessionScopeApproval(d)
-          ? "acceptForSession"
-          : "accept";
-
-export function mapApprovalProfileToCodexPolicy(
+          ? ("acceptForSession" as const)
+          : ("accept" as const);
+export const mapApprovalProfileToCodexPolicy = (
     profile: C.ApprovalProfile,
     executionMode: C.ExecutionMode,
-): CodexTurnPolicy {
-    if (executionMode === "devshell-strict") {
-        return {
-            sandboxMode: "read-only",
-            sandboxPolicy: { type: "readOnly" },
-            approvalPolicy:
-                profile === "plan" || profile === "supervised" ? "untrusted" : "on-request",
-            interactionMode: profile === "plan" ? "plan" : "default",
-        };
-    }
-    return CODEX_PROFILE_POLICIES[profile];
-}
-
+): CodexTurnPolicy =>
+    executionMode === "devshell-strict"
+        ? {
+              sandboxMode: "read-only",
+              sandboxPolicy: { type: "readOnly" },
+              approvalPolicy:
+                  profile === "plan" || profile === "supervised" ? "untrusted" : "on-request",
+              interactionMode: profile === "plan" ? "plan" : "default",
+          }
+        : CODEX_PROFILE_POLICIES[profile];
 export function resolveTurnRuntime(
     instance: C.DriverInstanceConfig,
     context: Core.DriverTurnContext,
@@ -104,9 +93,7 @@ export function resolveTurnRuntime(
         model: context.thread.model ?? instance.model,
     };
 }
-
 export type CodexTurnRuntime = ReturnType<typeof resolveTurnRuntime>;
-
 export function isBridgeMcpPayload(
     payload: Record<string, unknown>,
     rt: CodexTurnRuntime,
@@ -133,7 +120,6 @@ export function isBridgeMcpPayload(
     }
     return false;
 }
-
 export function buildConfigArgs(
     instance: C.DriverInstanceConfig,
     rt: CodexTurnRuntime,
@@ -153,7 +139,6 @@ export function buildConfigArgs(
     if (rt.reqSandbox === undefined) addCfg("sandbox_mode", rt.policy.sandboxMode);
     addCfg("approval_policy", rt.policy.approvalPolicy);
     if (rt.effort) addCfg("model_reasoning_effort", rt.effort);
-
     if (rt.mcp) {
         const prefix = `mcp_servers.${tomlKey(rt.mcp.serverName)}`;
         const pushMcp = (k: string, v: string) =>

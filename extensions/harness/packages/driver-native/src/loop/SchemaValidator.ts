@@ -4,16 +4,13 @@ import { isRecord } from "@portable-devshell/harness-driver-core";
 export type SchemaValidationResult =
     | { readonly ok: true; readonly value: C.JsonValue }
     | { readonly ok: false; readonly errors: readonly string[] };
-
 const MAX_ERRORS = 8;
 const NUMERIC_STRING_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/u;
-
 function jsonTypeOf(value: C.JsonValue): string {
     if (value === null) return "null";
     if (Array.isArray(value)) return "array";
     return typeof value;
 }
-
 function coerceScalar(value: C.JsonValue, allowedTypes: readonly string[]): C.JsonValue {
     if (typeof value !== "string" || allowedTypes.includes("string")) return value;
     const trimmed = value.trim();
@@ -35,7 +32,6 @@ function coerceScalar(value: C.JsonValue, allowedTypes: readonly string[]): C.Js
     }
     return value;
 }
-
 function matchesType(value: C.JsonValue, expected: string): boolean {
     if (expected === "null") return value === null;
     if (expected === "array") return Array.isArray(value);
@@ -44,13 +40,11 @@ function matchesType(value: C.JsonValue, expected: string): boolean {
     if (expected === "number") return typeof value === "number" && Number.isFinite(value);
     return typeof value === expected;
 }
-
 function jsonEqual(a: C.JsonValue, b: unknown): boolean {
     if (a === b) return true;
     if (typeof a !== "object" || a === null || typeof b !== "object" || b === null) return false;
     return JSON.stringify(a) === JSON.stringify(b);
 }
-
 function validateNode(
     schema: Record<string, unknown>,
     rawValue: C.JsonValue,
@@ -61,7 +55,6 @@ function validateNode(
     const pushErr = (msg: string) => {
         if (errors.length < MAX_ERRORS) errors.push(msg);
     };
-
     const rawType = schema.type;
     const allowedTypes =
         typeof rawType === "string"
@@ -69,9 +62,7 @@ function validateNode(
             : Array.isArray(rawType)
               ? rawType.filter((t): t is string => typeof t === "string")
               : [];
-
     let value = allowedTypes.length ? coerceScalar(rawValue, allowedTypes) : rawValue;
-
     const union = Array.isArray(schema.anyOf)
         ? schema.anyOf
         : Array.isArray(schema.oneOf)
@@ -87,24 +78,20 @@ function validateNode(
         pushErr(`field "${label}" does not match any allowed schema variant`);
         return value;
     }
-
     if (allowedTypes.length > 0 && !allowedTypes.some((t) => matchesType(value, t))) {
         pushErr(`field "${label}" expected ${allowedTypes.join(" | ")}, got ${jsonTypeOf(value)}`);
         return value;
     }
-
     if ("const" in schema && !jsonEqual(value, schema.const)) {
         pushErr(`field "${label}" must equal ${JSON.stringify(schema.const)}`);
         return value;
     }
-
     if (Array.isArray(schema.enum) && !schema.enum.some((e) => jsonEqual(value, e))) {
         pushErr(
             `field "${label}" must be one of ${schema.enum.map((e) => JSON.stringify(e)).join(", ")}`,
         );
         return value;
     }
-
     if (typeof value === "string") {
         if (typeof schema.minLength === "number" && value.length < schema.minLength) {
             pushErr(`field "${label}" length must be >= ${schema.minLength}`);
@@ -172,10 +159,8 @@ function validateNode(
         }
         if (cloned) value = cloned;
     }
-
     return value;
 }
-
 export function validateAndCoerceToolArgs(
     schema: C.JsonValue | undefined,
     input: C.JsonValue,

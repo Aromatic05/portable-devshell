@@ -15,7 +15,6 @@ Always preserve:
 3. ## Files Read & Modified (exact paths and key symbols/exports)
 4. ## Key Decisions & Facts (architecture, test commands, findings, exact literals/constants)
 5. ## Unresolved Errors & Next Steps (exact error messages, error codes, or blockers)`;
-
 export interface CompactConversationOptions {
     history: readonly C.StepItem[];
     model?: string;
@@ -25,16 +24,13 @@ export interface CompactConversationOptions {
     maxSummaryChars?: number;
     signal?: AbortSignal;
 }
-
 export interface CompactConversationResult {
     summary: string;
     compactedItemCount: number;
     usedLlm: boolean;
     tokenUsage?: C.TokenUsage;
 }
-
 const PATCH_FILE_OP_RE = /^\*\*\*\s+(?:(?:Update|Add|Delete|Rewrite)\s+File|Move\s+to):\s*(.+)$/gmu;
-
 function extractPatchPaths(raw: unknown, out: Set<string>): void {
     if (typeof raw === "string") {
         for (const m of raw.matchAll(PATCH_FILE_OP_RE)) {
@@ -53,7 +49,6 @@ function extractPatchPaths(raw: unknown, out: Set<string>): void {
         }
     }
 }
-
 export function formatFileOpsAppendix(history: readonly C.StepItem[]): string {
     const read = new Set<string>();
     const mod = new Set<string>();
@@ -86,7 +81,6 @@ export function formatFileOpsAppendix(history: readonly C.StepItem[]): string {
     ].filter(Boolean);
     return blocks.length ? `\n\n${blocks.join("\n\n")}` : "";
 }
-
 export function truncateLargestToolResults(history: C.StepItem[], startIdx: number): number {
     const candidates: Array<{ idx: number; len: number; field: "output" | "error" }> = [];
     for (let i = startIdx; i < history.length; i += 1) {
@@ -119,7 +113,6 @@ export function truncateLargestToolResults(history: C.StepItem[], startIdx: numb
     }
     return truncatedCount;
 }
-
 export async function runCompaction(
     instance: C.DriverInstanceConfig,
     opts: CompactConversationOptions,
@@ -145,7 +138,6 @@ export async function runCompaction(
         (proto === "mock" || (!resolveApiKey(instance, deps.env) && !instance.apiBaseUrl))
     )
         return fallback();
-
     const content = [
         prev && `## Previous Checkpoint\n${prev}`,
         `## Conversation Transcript to Compact\n${serializeTranscript(opts.history)}`,

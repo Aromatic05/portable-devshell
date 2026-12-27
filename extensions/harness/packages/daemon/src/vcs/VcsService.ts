@@ -3,63 +3,28 @@ import { lstat, mkdir, readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 
-import type {
-    DiffFileRecord,
-    VcsBranchInfo,
-    VcsMutationResult,
-    VcsStatusResponse,
-    WorktreeSpec,
-    WorktreeSubmodulesMode,
-} from "@portable-devshell/harness-contracts";
+import type * as C from "@portable-devshell/harness-contracts";
 import { compactObj } from "@portable-devshell/harness-driver-core";
-
-import {
-    errText,
-    HARDENED_DIFF_PREFIX,
-    isBinaryFormat,
-    isStrictSubpath,
-    maskBinary,
-    parseGitDiffPatches,
-    parseNumstatZ,
-    parsePerFilePatches,
-    parsePorcelainZ,
-    parseStatusChar,
-    validateGitCloneUrl,
-    validateGitRefName,
-    validateVcsRelativePaths,
-    type GitExecutor,
-    type VcsServiceOptions,
-} from "./GitParsers.js";
-import {
-    captureCheckpointOp,
-    createWorktreeOp,
-    removeWorktreeOp,
-    restoreCheckpointOp,
-    restoreMissingWorktreeOp,
-    type WorktreeCheckpointHost,
-} from "./WorktreeCheckpoint.js";
-
+import * as G from "./GitParsers.js";
+import * as WC from "./WorktreeCheckpoint.js";
 const execFileAsync = promisify(execFile);
 const MAX_GIT_BUFFER_BYTES = 8 * 1024 * 1024;
 const MAX_UNTRACKED_PATCH_BYTES = 64 * 1024;
 const INDEX_LOCK_BACKOFFS_MS = [80, 200] as const;
-
 export class VcsService {
     readonly #gitBin: string;
     readonly #timeoutMs: number;
     readonly #worktreesRoot?: string;
-    readonly #gitExecutor?: GitExecutor;
+    readonly #gitExecutor?: G.GitExecutor;
     readonly #remote: boolean;
-
-    constructor(options: VcsServiceOptions = {}) {
+    constructor(options: G.VcsServiceOptions = {}) {
         this.#gitBin = options.gitBin ?? "git";
         this.#timeoutMs = options.timeoutMs ?? 20_000;
         this.#worktreesRoot = options.worktreesRoot ? resolve(options.worktreesRoot) : undefined;
         this.#gitExecutor = options.gitExecutor;
         this.#remote = options.remote === true;
     }
-
-    withExecutor(gitExecutor: GitExecutor, options?: { remote?: boolean }): VcsService {
+    withExecutor(gitExecutor: G.GitExecutor, options?: { remote?: boolean }): VcsService {
         return new VcsService({
             gitBin: this.#gitBin,
             timeoutMs: this.#timeoutMs,
@@ -68,13 +33,11 @@ export class VcsService {
             remote: options?.remote ?? true,
         });
     }
-
     isGitRepo = (repoPath: string): Promise<boolean> =>
         this.#git(repoPath, ["rev-parse", "--is-inside-work-tree"])
             .then((r) => this.#remote || r.stdout.trim() === "true")
             .catch(() => false);
-
-    #host(): WorktreeCheckpointHost {
+    #host(): WC.WorktreeCheckpointHost {
         return {
             remote: this.#remote,
             worktreesRoot: this.#worktreesRoot,
@@ -84,40 +47,35 @@ export class VcsService {
             validatePathsInRepo: (p, paths, req) => this.#validatePathsInRepo(p, paths, req),
         };
     }
-
     createWorktree = (
         repoPath: string,
         branchName: string,
         worktreePath: string,
         baseRef?: string,
         options?: {
-            readonly submodules?: WorktreeSubmodulesMode;
+            readonly submodules?: C.WorktreeSubmodulesMode;
             readonly sparsePatternsPath?: string;
         },
-    ): Promise<WorktreeSpec> =>
-        createWorktreeOp(this.#host(), repoPath, branchName, worktreePath, baseRef, options);
-
-    restoreMissingWorktree = (repoPath: string, spec: WorktreeSpec): Promise<boolean> =>
-        restoreMissingWorktreeOp(this.#host(), repoPath, spec);
-
+    ): Promise<C.WorktreeSpec> =>
+        WC.createWorktreeOp(this.#host(), repoPath, branchName, worktreePath, baseRef, options);
+    restoreMissingWorktree = (repoPath: string, spec: C.WorktreeSpec): Promise<boolean> =>
+        WC.restoreMissingWorktreeOp(this.#host(), repoPath, spec);
     removeWorktree = (
         repoPath: string,
         worktreePath: string,
         branchName?: string,
         allowedWorktreesRoot?: string,
     ): Promise<void> =>
-        removeWorktreeOp(this.#host(), repoPath, worktreePath, branchName, allowedWorktreesRoot);
-
+        WC.removeWorktreeOp(this.#host(), repoPath, worktreePath, branchName, allowedWorktreesRoot);
     captureCheckpoint = (
         repoPath: string,
         threadId: string,
         turnId: string,
-    ): Promise<string | undefined> => captureCheckpointOp(this.#host(), repoPath, threadId, turnId);
-
+    ): Promise<string | undefined> =>
+        WC.captureCheckpointOp(this.#host(), repoPath, threadId, turnId);
     restoreCheckpoint = (repoPath: string, checkpointRef: string): Promise<boolean> =>
-        restoreCheckpointOp(this.#host(), repoPath, checkpointRef);
-
-    async getStatus(workPath: string): Promise<VcsStatusResponse> {
+        WC.restoreCheckpointOp(this.#host(), repoPath, checkpointRef);
+    async getStatus(workPath: string): Promise<C.VcsStatusResponse> {
         if (!(await this.isGitRepo(workPath))) return { isGitRepo: false, branches: [] };
         const gitOut = (args: readonly string[]) =>
             this.#git(workPath, args)
@@ -152,7 +110,7 @@ export class VcsService {
                     .replace(/^refs\/heads\//u, "");
         }
         flush();
-        const branches: VcsBranchInfo[] = [];
+        const branches: C.VcsBranchInfo[] = [];
         const seenLocal = new Set<string>();
         for (const line of (
             await gitOut(["for-each-ref", "--format=%(refname:short)\t%(HEAD)", "refs/heads"])
@@ -186,7 +144,6 @@ export class VcsService {
             }),
         };
     }
-
     async getAheadBehind(repoPath: string): Promise<{ ahead?: number; behind?: number }> {
         try {
             const { stdout } = await this.#git(repoPath, [
@@ -207,24 +164,22 @@ export class VcsService {
             return {};
         }
     }
-
-    async pushChanges(repoPath: string): Promise<VcsMutationResult> {
+    async pushChanges(repoPath: string): Promise<C.VcsMutationResult> {
         await this.#requireRepo(repoPath);
         try {
             await this.#git(repoPath, ["push"]);
             return { ok: true, summary: "Pushed branch to upstream." };
         } catch (err) {
-            if (!/no upstream|set-upstream/iu.test(errText(err))) throw err;
+            if (!/no upstream|set-upstream/iu.test(G.errText(err))) throw err;
             const branch = (
                 await this.#git(repoPath, ["symbolic-ref", "--short", "HEAD"])
             ).stdout.trim();
             if (!branch) throw err;
-            const safeBranch = validateGitRefName("branch", branch);
+            const safeBranch = G.validateGitRefName("branch", branch);
             await this.#git(repoPath, ["push", "-u", "origin", safeBranch]);
             return { ok: true, summary: `Pushed branch "${safeBranch}" to origin.` };
         }
     }
-
     async createPullRequest(
         repoPath: string,
         opts: {
@@ -233,11 +188,11 @@ export class VcsService {
             readonly base?: string;
             readonly draft?: boolean;
         },
-    ): Promise<VcsMutationResult> {
+    ): Promise<C.VcsMutationResult> {
         await this.#requireRepo(repoPath);
         const title = opts.title.trim();
         if (!title) throw new Error("Pull request title must not be empty.");
-        const safeBase = opts.base?.trim() ? validateGitRefName("base", opts.base) : undefined;
+        const safeBase = opts.base?.trim() ? G.validateGitRefName("base", opts.base) : undefined;
         try {
             const res = await execFileAsync(
                 "gh",
@@ -269,15 +224,14 @@ export class VcsService {
             throw err;
         }
     }
-
     async switchBranch(
         workPath: string,
         branch: string,
         options?: { create?: boolean; baseRef?: string },
     ): Promise<{ branch: string; created: boolean }> {
-        const safeBranch = validateGitRefName("branch", branch);
+        const safeBranch = G.validateGitRefName("branch", branch);
         const safeBase = options?.baseRef?.trim()
-            ? validateGitRefName("baseRef", options.baseRef)
+            ? G.validateGitRefName("baseRef", options.baseRef)
             : undefined;
         await this.#requireRepo(workPath);
         await this.#git(
@@ -288,16 +242,14 @@ export class VcsService {
         );
         return { branch: safeBranch, created: options?.create === true };
     }
-
     async initRepo(targetDir: string): Promise<{ path: string; initialized: boolean }> {
         const resolved = this.#remote ? targetDir : resolve(targetDir);
         if (!this.#remote) await mkdir(resolved, { recursive: true });
         await this.#git(resolved, ["init"]);
         return { path: resolved, initialized: true };
     }
-
     async cloneRepo(url: string, targetDir: string): Promise<{ path: string; url: string }> {
-        const safeUrl = validateGitCloneUrl(url);
+        const safeUrl = G.validateGitCloneUrl(url);
         const resolved = this.#remote ? targetDir : resolve(targetDir);
         if (this.#remote) {
             await this.#git(dirname(resolved), ["clone", "--", safeUrl, resolved]);
@@ -313,13 +265,12 @@ export class VcsService {
         });
         return { path: resolved, url: safeUrl };
     }
-
     async getWorkingDiff(
         repoPath: string,
         baseRef?: string,
         options?: { readonly ignoreWhitespace?: boolean },
-    ): Promise<DiffFileRecord[]> {
-        const safeBase = baseRef?.trim() ? validateGitRefName("baseRef", baseRef) : undefined;
+    ): Promise<C.DiffFileRecord[]> {
+        const safeBase = baseRef?.trim() ? G.validateGitRefName("baseRef", baseRef) : undefined;
         const ignoreWs = options?.ignoreWhitespace === true;
         const wsArgs = ignoreWs ? ["-w"] : [];
         if (this.#remote)
@@ -331,7 +282,7 @@ export class VcsService {
                 ...wsArgs,
                 safeBase ?? "HEAD",
             ])
-                .then((r) => parseGitDiffPatches(r.stdout).map(maskBinary))
+                .then((r) => G.parseGitDiffPatches(r.stdout).map(G.maskBinary))
                 .catch(() => []);
         if (!(await this.isGitRepo(repoPath))) return [];
         const roEnv: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
@@ -344,7 +295,7 @@ export class VcsService {
             "--porcelain=v1",
             "-z",
         ]);
-        const entries = parsePorcelainZ(stRes.stdout);
+        const entries = G.parsePorcelainZ(stRes.stdout);
         if (!safeBase && !entries.length) return [];
         const target = safeBase
             ? [safeBase]
@@ -352,7 +303,7 @@ export class VcsService {
               ? ["HEAD"]
               : [];
         const [diffRes, numRes, nsRes] = await Promise.all([
-            gitSafe([...HARDENED_DIFF_PREFIX, ...wsArgs, ...target]),
+            gitSafe([...G.HARDENED_DIFF_PREFIX, ...wsArgs, ...target]),
             gitSafe([
                 "-c",
                 "core.quotepath=false",
@@ -374,23 +325,23 @@ export class VcsService {
                   ])
                 : Promise.resolve({ stdout: "", stderr: "" }),
         ]);
-        let files: DiffFileRecord[];
+        let files: C.DiffFileRecord[];
         if (safeBase) {
             const stagedByPath = new Map(entries.map((e) => [e.filePath, e.staged]));
-            files = parseGitDiffPatches(diffRes.stdout, numRes.stdout, nsRes.stdout).map((f) => {
+            files = G.parseGitDiffPatches(diffRes.stdout, numRes.stdout, nsRes.stdout).map((f) => {
                 const s = stagedByPath.get(f.path);
-                return { ...maskBinary(f), ...(s !== undefined ? { staged: s } : {}) };
+                return { ...G.maskBinary(f), ...(s !== undefined ? { staged: s } : {}) };
             });
         } else {
-            const patches = parsePerFilePatches(diffRes.stdout);
-            const stats = parseNumstatZ(numRes.stdout);
+            const patches = G.parsePerFilePatches(diffRes.stdout);
+            const stats = G.parseNumstatZ(numRes.stdout);
             files = [];
             const seenT = new Set<string>();
             for (const e of entries) {
                 if (e.untracked || seenT.has(e.filePath)) continue;
                 seenT.add(e.filePath);
-                const status = parseStatusChar(e.x !== " " ? e.x : e.y);
-                const bin = isBinaryFormat(e.filePath);
+                const status = G.parseStatusChar(e.x !== " " ? e.x : e.y);
+                const bin = G.isBinaryFormat(e.filePath);
                 if (
                     !bin &&
                     ignoreWs &&
@@ -418,8 +369,7 @@ export class VcsService {
             }
         return files;
     }
-
-    async stageChanges(repoPath: string, paths?: readonly string[]): Promise<VcsMutationResult> {
+    async stageChanges(repoPath: string, paths?: readonly string[]): Promise<C.VcsMutationResult> {
         await this.#requireRepo(repoPath);
         if (!paths?.length) {
             await this.#git(repoPath, ["add", "-A"]);
@@ -429,8 +379,10 @@ export class VcsService {
         await this.#git(repoPath, ["add", "--", ...safe]);
         return { ok: true, summary: `Staged ${safe.length} file(s).` };
     }
-
-    async unstageChanges(repoPath: string, paths?: readonly string[]): Promise<VcsMutationResult> {
+    async unstageChanges(
+        repoPath: string,
+        paths?: readonly string[],
+    ): Promise<C.VcsMutationResult> {
         await this.#requireRepo(repoPath);
         const hasHead = await this.#hasHead(repoPath);
         if (!paths?.length) {
@@ -448,8 +400,7 @@ export class VcsService {
         );
         return { ok: true, summary: `Unstaged ${safe.length} file(s).` };
     }
-
-    async discardChanges(repoPath: string, paths: readonly string[]): Promise<VcsMutationResult> {
+    async discardChanges(repoPath: string, paths: readonly string[]): Promise<C.VcsMutationResult> {
         await this.#requireRepo(repoPath);
         const safe = this.#validatePathsInRepo(repoPath, paths, true);
         const tracked = (
@@ -470,12 +421,11 @@ export class VcsService {
             await this.#git(repoPath, ["clean", "-fd", "--", ...untrackedTargets]);
         return { ok: true, summary: `Discarded changes for ${safe.length} path(s).` };
     }
-
     async commitChanges(
         repoPath: string,
         message: string,
         stageAll?: boolean,
-    ): Promise<VcsMutationResult> {
+    ): Promise<C.VcsMutationResult> {
         await this.#requireRepo(repoPath);
         const trimmed = typeof message === "string" ? message.trim() : "";
         if (!trimmed) throw new Error("Commit message must not be empty.");
@@ -493,14 +443,12 @@ export class VcsService {
             ...compactObj({ commitHash }),
         };
     }
-
     fetchQuiet = async (repoPath: string): Promise<boolean> =>
         (await this.isGitRepo(repoPath)) &&
         this.#git(repoPath, ["fetch", "--quiet"]).then(
             () => true,
             () => false,
         );
-
     async checkPullRequestMerged(
         repoPath: string,
         prUrl: string,
@@ -529,7 +477,6 @@ export class VcsService {
             return { merged: false };
         }
     }
-
     async #requireRepo(repoPath: string): Promise<void> {
         if (!(await this.isGitRepo(repoPath)))
             throw new Error(`Path "${repoPath}" is not a Git repository.`);
@@ -544,17 +491,17 @@ export class VcsService {
         paths: readonly string[],
         requireNonEmpty: boolean,
     ): string[] {
-        const safe = validateVcsRelativePaths(paths, requireNonEmpty);
+        const safe = G.validateVcsRelativePaths(paths, requireNonEmpty);
         if (!this.#remote) {
             const root = resolve(repoPath);
             for (const p of safe)
-                if (!isStrictSubpath(root, resolve(root, p)))
+                if (!G.isStrictSubpath(root, resolve(root, p)))
                     throw new Error(`Path "${p}" escapes repository root.`);
         }
         return safe;
     }
-    async #buildUntrackedDiff(repoPath: string, filePath: string): Promise<DiffFileRecord> {
-        if (isBinaryFormat(filePath))
+    async #buildUntrackedDiff(repoPath: string, filePath: string): Promise<C.DiffFileRecord> {
+        if (G.isBinaryFormat(filePath))
             return {
                 path: filePath,
                 status: "added",
@@ -592,7 +539,10 @@ export class VcsService {
                 });
                 return { stdout: String(r.stdout ?? ""), stderr: String(r.stderr ?? "") };
             } catch (err) {
-                if (attempt < INDEX_LOCK_BACKOFFS_MS.length && /index\.lock/iu.test(errText(err))) {
+                if (
+                    attempt < INDEX_LOCK_BACKOFFS_MS.length &&
+                    /index\.lock/iu.test(G.errText(err))
+                ) {
                     await new Promise((r) => setTimeout(r, INDEX_LOCK_BACKOFFS_MS[attempt]!));
                     continue;
                 }

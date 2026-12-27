@@ -1,45 +1,21 @@
 import { randomUUID } from "node:crypto";
 
 import type * as C from "@portable-devshell/harness-contracts";
-import {
-    compactObj,
-    constantTimeEqual,
-    formatErrorMessage,
-} from "@portable-devshell/harness-driver-core";
-
+import * as Core from "@portable-devshell/harness-driver-core";
 import type { EventStore } from "../storage/EventStore.js";
-import {
-    formatWaitLabel,
-    IDLE_STATES,
-    matchesEventMatcher,
-    toKernelMatch,
-    type CallbackPublishResult,
-    type EventWaitRequest,
-    type KernelEvent,
-    type KernelEventInput,
-} from "./Matcher.js";
-import {
-    computeTimerMatcherFireAt,
-    computeTriggerInitialNextFireAt,
-    computeTriggerRecurringNextFireAt,
-} from "./ScheduleMath.js";
-import {
-    DEFAULT_TASK_POLL_INITIAL_MS,
-    DEFAULT_TASK_POLL_MAX_MS,
-    TaskWatcherPool,
-    type TaskInspector,
-} from "./TaskWatcher.js";
-
+import * as M from "./Matcher.js";
+import * as Sched from "./ScheduleMath.js";
+import * as TW from "./TaskWatcher.js";
+const { compactObj, formatErrorMessage } = Core;
 export const DEFAULT_EVENT_WAIT_HEARTBEAT_MS = 12_000;
 const MAX_TIMER_SLEEP_MS = 30_000;
-
 export interface EventKernelOptions {
     readonly store: EventStore;
     readonly onTriggerFire: (
         trigger: C.TriggerRecord,
         matches: readonly C.HarnessEventMatch[],
     ) => Promise<void> | void;
-    readonly inspectTask?: TaskInspector;
+    readonly inspectTask?: TW.TaskInspector;
     readonly resolveAgentThread?: (
         callerThreadId: string,
         agentRef: string,
@@ -49,15 +25,13 @@ export interface EventKernelOptions {
     readonly taskPollMaxMs?: number;
     readonly now?: () => number;
 }
-
 interface ActiveWaiter {
     readonly id: string;
     readonly threadId: string;
     readonly label: string;
     readonly startedAt: string;
-    readonly onEvent: (event: KernelEvent) => boolean;
+    readonly onEvent: (event: M.KernelEvent) => boolean;
 }
-
 export class EventKernel {
     readonly #store: EventStore;
     readonly #onTriggerFire: EventKernelOptions["onTriggerFire"];
@@ -65,28 +39,26 @@ export class EventKernel {
     readonly #heartbeatIntervalMs: number;
     readonly #now: () => number;
     readonly #waiters = new Map<string, ActiveWaiter>();
-    readonly #taskPool: TaskWatcherPool;
+    readonly #taskPool: TW.TaskWatcherPool;
     readonly #triggerWatchKeys = new Map<string, string[]>();
     readonly #triggerPartialMatches = new Map<string, Map<number, C.HarnessEventMatch>>();
     #unsubscribeStore?: () => void;
     #timerHandle?: ReturnType<typeof setTimeout>;
     #running = false;
     #closed = false;
-
     constructor(options: EventKernelOptions) {
         this.#store = options.store;
         this.#onTriggerFire = options.onTriggerFire;
         this.#resolveAgentThread = options.resolveAgentThread;
         this.#heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_EVENT_WAIT_HEARTBEAT_MS;
         this.#now = options.now ?? (() => Date.now());
-        this.#taskPool = new TaskWatcherPool({
+        this.#taskPool = new TW.TaskWatcherPool({
             inspectTask: options.inspectTask,
-            initialMs: options.taskPollInitialMs ?? DEFAULT_TASK_POLL_INITIAL_MS,
-            maxMs: options.taskPollMaxMs ?? DEFAULT_TASK_POLL_MAX_MS,
+            initialMs: options.taskPollInitialMs ?? TW.DEFAULT_TASK_POLL_INITIAL_MS,
+            maxMs: options.taskPollMaxMs ?? TW.DEFAULT_TASK_POLL_MAX_MS,
             onTaskEvent: (params) => void this.publishTaskEvent(params),
         });
     }
-
     start(): void {
         if (this.#running) return;
         this.#closed = false;
@@ -96,7 +68,6 @@ export class EventKernel {
         this.#unsubscribeStore = this.#store.subscribe((env) => this.#onStoreEvent(env));
         this.syncTriggers();
     }
-
     close(): void {
         this.#closed = true;
         this.#running = false;
@@ -111,7 +82,6 @@ export class EventKernel {
         this.#triggerPartialMatches.clear();
         this.#waiters.clear();
     }
-
     syncTriggers(): void {
         if (this.#closed) return;
         const enabled = this.#store.listTriggers({ enabled: true });
@@ -126,7 +96,7 @@ export class EventKernel {
         const nowMs = this.#now();
         for (const trigger of enabled) {
             if (!trigger.nextFireAt && trigger.matchers.some((m) => m.kind === "timer")) {
-                const nextIso = computeTriggerInitialNextFireAt(trigger.matchers, nowMs);
+                const nextIso = Sched.computeTriggerInitialNextFireAt(trigger.matchers, nowMs);
                 if (nextIso) this.#store.updateTriggerNextFireAt(trigger.id, nextIso);
             }
             const prevKeys = this.#triggerWatchKeys.get(trigger.id) ?? [];
@@ -139,7 +109,6 @@ export class EventKernel {
         }
         this.#rescheduleTimerLoop();
     }
-
     listThreadWaits(threadId: string): C.ThreadBackgroundItem[] {
         const out: C.ThreadBackgroundItem[] = [];
         for (const w of this.#waiters.values()) {
@@ -155,8 +124,7 @@ export class EventKernel {
         }
         return out;
     }
-
-    async waitForEvents(req: EventWaitRequest): Promise<C.EventWaitResult> {
+    async waitForEvents(req: M.EventWaitRequest): Promise<C.EventWaitResult> {
         const startedAt = this.#now();
         const matchMode: C.EventWaitMatchMode = req.match ?? "any";
         const matchers = req.events;
@@ -190,7 +158,7 @@ export class EventKernel {
             const m = matchers[i]!;
             if (m.kind === "agent" && m.on === "idle") {
                 const target = this.#resolveMatcherAgent(req.threadId, m);
-                if (target && IDLE_STATES.has(target.runState))
+                if (target && M.IDLE_STATES.has(target.runState))
                     matched.set(i, {
                         id: randomUUID(),
                         kind: "agent",
@@ -204,7 +172,7 @@ export class EventKernel {
                         },
                     });
             } else if (m.kind === "timer") {
-                const fireAt = computeTimerMatcherFireAt(m, startedAt);
+                const fireAt = Sched.computeTimerMatcherFireAt(m, startedAt);
                 if (fireAt !== undefined && fireAt <= startedAt)
                     matched.set(i, {
                         id: randomUUID(),
@@ -235,7 +203,7 @@ export class EventKernel {
             const waiter: ActiveWaiter = {
                 id: waiterId,
                 threadId: req.threadId,
-                label: formatWaitLabel(matchers),
+                label: M.formatWaitLabel(matchers),
                 startedAt: new Date(startedAt).toISOString(),
                 onEvent: (event): boolean => {
                     if (settled) return false;
@@ -243,7 +211,7 @@ export class EventKernel {
                     for (let i = 0; i < matchers.length; i += 1) {
                         if (matched.has(i)) continue;
                         if (
-                            matchesEventMatcher(matchers[i]!, event, {
+                            M.matchesEventMatcher(matchers[i]!, event, {
                                 ownerId: waiterId,
                                 threadId: req.threadId,
                                 sid: req.sid,
@@ -251,7 +219,7 @@ export class EventKernel {
                                 resolveAgent: (tid, m) => this.#resolveMatcherAgent(tid, m),
                             })
                         ) {
-                            matched.set(i, toKernelMatch(event));
+                            matched.set(i, M.toKernelMatch(event));
                             hit = true;
                         }
                     }
@@ -265,7 +233,7 @@ export class EventKernel {
                 if (matched.has(i)) continue;
                 const m = matchers[i]!;
                 if (m.kind === "timer") {
-                    const fireAt = computeTimerMatcherFireAt(m, this.#now());
+                    const fireAt = Sched.computeTimerMatcherFireAt(m, this.#now());
                     if (fireAt !== undefined) {
                         const idx = i;
                         const t = setTimeout(
@@ -323,9 +291,8 @@ export class EventKernel {
             }
         });
     }
-
-    publish(input: KernelEventInput): { matchedWaiters: number; matchedTriggers: number } {
-        const event: KernelEvent = {
+    publish(input: M.KernelEventInput): { matchedWaiters: number; matchedTriggers: number } {
+        const event: M.KernelEvent = {
             ...input,
             id: input.id ?? randomUUID(),
             timestamp: input.timestamp ?? new Date(this.#now()).toISOString(),
@@ -334,7 +301,6 @@ export class EventKernel {
         for (const w of [...this.#waiters.values()]) if (w.onEvent(event)) matchedWaiters += 1;
         return { matchedWaiters, matchedTriggers: this.#evaluateTriggers(event) };
     }
-
     publishTaskEvent(params: {
         readonly taskId: string;
         readonly instance?: string;
@@ -371,7 +337,6 @@ export class EventKernel {
             },
         });
     }
-
     publishChannelEvent(params: {
         readonly channelId: string;
         readonly bindingId?: string;
@@ -403,12 +368,11 @@ export class EventKernel {
             },
         });
     }
-
     publishCallback(
         callbackId: string,
         payload: C.JsonValue,
         providedSecret?: string,
-    ): CallbackPublishResult {
+    ): M.CallbackPublishResult {
         const all = this.#store.findTriggersByCallbackId(callbackId);
         const secretProtected = all.filter((t) => Boolean(t.callbackSecret));
         const authorized = new Set(
@@ -417,7 +381,7 @@ export class EventKernel {
                     (t) =>
                         !t.callbackSecret ||
                         (providedSecret !== undefined &&
-                            constantTimeEqual(t.callbackSecret, providedSecret)),
+                            Core.constantTimeEqual(t.callbackSecret, providedSecret)),
                 )
                 .map((t) => t.id),
         );
@@ -429,7 +393,7 @@ export class EventKernel {
                 matchedTriggers: 0,
                 matchedWaiters: 0,
             };
-        const event: KernelEvent = {
+        const event: M.KernelEvent = {
             id: randomUUID(),
             kind: "callback",
             timestamp: new Date(this.#now()).toISOString(),
@@ -447,7 +411,6 @@ export class EventKernel {
             matchedWaiters,
         };
     }
-
     async fireTriggerNow(
         triggerId: string,
         payload?: C.JsonValue,
@@ -457,7 +420,7 @@ export class EventKernel {
         const nowIso = new Date(this.#now()).toISOString();
         const updated = this.#store.markTriggerFired(trigger.id, {
             triggeredAt: nowIso,
-            nextFireAt: computeTriggerRecurringNextFireAt(trigger, this.#now()) ?? null,
+            nextFireAt: Sched.computeTriggerRecurringNextFireAt(trigger, this.#now()) ?? null,
             disableOnce: true,
             forceWhenDisabled: true,
         });
@@ -476,7 +439,6 @@ export class EventKernel {
         ]);
         return { trigger: updated, fired: true };
     }
-
     #onStoreEvent(env: C.StoredEventEnvelope): void {
         const ev = env.event;
         if (ev.type === "turn.completed") {
@@ -563,8 +525,7 @@ export class EventKernel {
             this.syncTriggers();
         }
     }
-
-    #evaluateTriggers(event: KernelEvent, allowedCallbackIds?: ReadonlySet<string>): number {
+    #evaluateTriggers(event: M.KernelEvent, allowedCallbackIds?: ReadonlySet<string>): number {
         let fired = 0;
         for (const trigger of this.#store.listTriggers({ enabled: true })) {
             if (
@@ -580,7 +541,7 @@ export class EventKernel {
             for (let i = 0; i < trigger.matchers.length; i += 1) {
                 if (partial?.has(i)) continue;
                 if (
-                    matchesEventMatcher(trigger.matchers[i]!, event, {
+                    M.matchesEventMatcher(trigger.matchers[i]!, event, {
                         ownerId: trigger.id,
                         threadId: trigger.threadId,
                         sid: thread.sid,
@@ -590,7 +551,7 @@ export class EventKernel {
                 ) {
                     if (!partial)
                         this.#triggerPartialMatches.set(trigger.id, (partial = new Map()));
-                    partial.set(i, toKernelMatch(event));
+                    partial.set(i, M.toKernelMatch(event));
                     hit = true;
                 }
             }
@@ -605,7 +566,7 @@ export class EventKernel {
             const nowMs = this.#now();
             const updated = this.#store.markTriggerFired(trigger.id, {
                 triggeredAt: new Date(nowMs).toISOString(),
-                nextFireAt: computeTriggerRecurringNextFireAt(trigger, nowMs) ?? null,
+                nextFireAt: Sched.computeTriggerRecurringNextFireAt(trigger, nowMs) ?? null,
                 disableOnce: true,
             });
             if (!updated) continue;
@@ -616,7 +577,6 @@ export class EventKernel {
         if (fired > 0) this.syncTriggers();
         return fired;
     }
-
     async #dispatchTrigger(
         trigger: C.TriggerRecord,
         matches: readonly C.HarnessEventMatch[],
@@ -628,7 +588,6 @@ export class EventKernel {
             this.#emitTriggersUpdated(trigger.threadId);
         }
     }
-
     #emitTriggersUpdated(threadId: string): void {
         const thread = this.#store.getThread(threadId);
         this.#store.appendEvent(
@@ -640,7 +599,6 @@ export class EventKernel {
             { threadId, ...compactObj({ projectId: thread?.projectId, sid: thread?.sid }) },
         );
     }
-
     #rescheduleTimerLoop(): void {
         if (this.#timerHandle) {
             clearTimeout(this.#timerHandle);
@@ -663,7 +621,6 @@ export class EventKernel {
         );
         this.#timerHandle.unref?.();
     }
-
     #fireDueTimers(): void {
         if (this.#closed || !this.#running) return;
         const nowMs = this.#now();
@@ -690,7 +647,6 @@ export class EventKernel {
         }
         this.#rescheduleTimerLoop();
     }
-
     #resolveMatcherAgent(
         callerThreadId: string,
         m: C.AgentEventMatcher,

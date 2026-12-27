@@ -6,7 +6,6 @@ import {
     CODEX_DEFAULT_MODEL_DESCRIPTORS,
     CODEX_REASONING_LEVELS,
 } from "../process/WarmHandle.js";
-
 const {
     asBoolean,
     asOptionalString,
@@ -18,26 +17,18 @@ const {
     pickString,
     toJsonValue,
 } = Core;
-
 const DIRECT_COLLAB_RE = /^(?:spawn_?agent|wait|send_?input|resume_?agent|close_?agent)$/iu;
 const VALID_EFFORTS: ReadonlySet<C.ReasoningEffort> = new Set(Core.REASONING_EFFORT_ORDER);
 const PROMPT_CACHE_TTL_MS = 5 * 60_000;
-
 export { parsePlanStepsFromPayload as parseCodexPlanSteps } from "@portable-devshell/harness-driver-core";
-
 export const isTodoList = (i: Record<string, unknown>) =>
     i.type === "todo_list" || i.type === "todoList";
-
-export const computeCodexCacheExpiry = (
-    u: C.TokenUsage,
-    refreshOnRead?: boolean,
-): string | undefined => {
-    const cached = u.cachedTokens ?? 0;
-    if (u.inputTokens <= 0 && cached <= 0) return undefined;
-    if (u.inputTokens <= cached && !(refreshOnRead === true && cached > 0)) return undefined;
-    return new Date(Date.now() + PROMPT_CACHE_TTL_MS).toISOString();
+export const computeCodexCacheExpiry = (u: C.TokenUsage, refresh?: boolean): string | undefined => {
+    const c = u.cachedTokens ?? 0;
+    return (u.inputTokens <= 0 && c <= 0) || (u.inputTokens <= c && !(refresh === true && c > 0))
+        ? undefined
+        : new Date(Date.now() + PROMPT_CACHE_TTL_MS).toISOString();
 };
-
 export const emitUsage = (
     emit: Core.DriverTurnContext["emit"],
     u: C.TokenUsage,
@@ -49,19 +40,18 @@ export const emitUsage = (
         outputTokens: u.outputTokens,
         ...compactObj({ cachedTokens: u.cachedTokens, promptCacheExpiresAt }),
     });
-
+const PLAN_LABELS: Record<string, string> = {
+    free: "Free",
+    go: "Go",
+    plus: "Plus",
+    pro: "Pro 200",
+    prolite: "Pro 100",
+    promax: "Pro 500",
+    self_serve_business_prolite: "Business Premium",
+};
 export function formatChatGptPlanLabel(plan = ""): string {
-    const direct: Record<string, string> = {
-        free: "Free",
-        go: "Go",
-        plus: "Plus",
-        pro: "Pro 200",
-        prolite: "Pro 100",
-        promax: "Pro 500",
-        self_serve_business_prolite: "Business Premium",
-    };
     const tier =
-        direct[plan] ??
+        PLAN_LABELS[plan] ??
         (/^(?:team|business|self_serve_business_usage_based)$/u.test(plan)
             ? "Business"
             : /^(?:ent26|enterprise)/u.test(plan)
@@ -71,7 +61,6 @@ export function formatChatGptPlanLabel(plan = ""): string {
                 : "");
     return tier ? `ChatGPT ${tier} Subscription` : "ChatGPT Subscription";
 }
-
 function parseSingleTokenBreakdown(raw: unknown): C.TokenUsage | undefined {
     const input = pickNumber(raw, "inputTokens", "input_tokens", "promptTokens", "prompt_tokens");
     const output = pickNumber(
@@ -82,20 +71,15 @@ function parseSingleTokenBreakdown(raw: unknown): C.TokenUsage | undefined {
         "completion_tokens",
     );
     if (input === undefined && output === undefined) return undefined;
-    const cached = pickNumber(
+    const cachedTokens = pickNumber(
         raw,
         "cachedInputTokens",
         "cached_input_tokens",
         "cachedTokens",
         "cached_tokens",
     );
-    return {
-        inputTokens: input ?? 0,
-        outputTokens: output ?? 0,
-        ...compactObj({ cachedTokens: cached }),
-    };
+    return { inputTokens: input ?? 0, outputTokens: output ?? 0, ...compactObj({ cachedTokens }) };
 }
-
 export function parseCodexTokenUsagePayload(raw: unknown):
     | {
           readonly total?: C.TokenUsage;
@@ -116,7 +100,6 @@ export function parseCodexTokenUsagePayload(raw: unknown):
         ? compactObj({ total, last, modelContextWindow })
         : undefined;
 }
-
 export function computeTokenUsageDelta(
     prev: C.TokenUsage | undefined,
     curr: C.TokenUsage,
@@ -140,7 +123,6 @@ export function computeTokenUsageDelta(
         ...compactObj({ cachedTokens: cached }),
     };
 }
-
 function extractCollabToolInfo(callId: string, rawTool: string, item: Record<string, unknown>) {
     const tool =
         rawTool
@@ -177,7 +159,6 @@ function extractCollabToolInfo(callId: string, rawTool: string, item: Record<str
         ),
     };
 }
-
 export function extractToolInfoFromItem(
     item: Record<string, unknown>,
     mcpBridge?: Core.DriverMcpInjection,
@@ -230,7 +211,6 @@ export function extractToolInfoFromItem(
     }
     return null;
 }
-
 export function extractItemOutput(item: Record<string, unknown>) {
     const status = asString(item.status);
     const states = asRec(item.agentsStates) ?? asRec(item.agents_states);
@@ -247,15 +227,17 @@ export function extractItemOutput(item: Record<string, unknown>) {
               .join("\n") || undefined
         : undefined;
     const err = item.error;
-    let error: string | undefined;
-    if (typeof err === "string") error = err;
-    else if (isRecord(err)) error = asString(err.message) ?? JSON.stringify(toJsonValue(err));
-    else if (status === "failed" || status === "declined" || status === "cancelled")
-        error =
-            asString(item.stderr) ??
-            asString(item.aggregatedOutput) ??
-            collabOut ??
-            `Tool ${status}`;
+    const error =
+        typeof err === "string"
+            ? err
+            : isRecord(err)
+              ? (asString(err.message) ?? JSON.stringify(toJsonValue(err)))
+              : status === "failed" || status === "declined" || status === "cancelled"
+                ? (asString(item.stderr) ??
+                  asString(item.aggregatedOutput) ??
+                  collabOut ??
+                  `Tool ${status}`)
+                : undefined;
     const res = item.result;
     const resStr =
         res === undefined
@@ -275,7 +257,6 @@ export function extractItemOutput(item: Record<string, unknown>) {
         durationMs: pickNumber(item, "durationMs", "duration_ms"),
     });
 }
-
 export function parseCodexRouting(config: unknown) {
     const rec = asRec(config);
     const providerId = asOptionalString(rec?.model_provider) ?? "openai";
@@ -309,7 +290,6 @@ export function parseCodexRouting(config: unknown) {
         customEndpoint,
     };
 }
-
 export function parseCodexSkillsList(
     response: unknown,
     cwd?: string,
@@ -350,7 +330,6 @@ export function parseCodexSkillsList(
     }
     return out;
 }
-
 function parseSingleRateWindow(
     raw: unknown,
     fallbackId: string,
@@ -374,29 +353,28 @@ function parseSingleRateWindow(
         asOptionalString(rawReset) ??
         (dt && !Number.isNaN(dt.getTime()) ? dt.toISOString() : undefined);
     const explicit = asOptionalString(rec.label);
-    let kind = fallbackKind;
-    let label = explicit ?? fallbackLabel;
-    if (mins !== undefined && mins <= 1_440) {
-        kind = "session";
-        label =
-            explicit ?? (mins === 300 ? "5-Hour Session" : `${Math.round(mins / 60)}-Hour Session`);
-    } else if (mins !== undefined && mins <= 10_080) {
-        kind = "weekly";
-        label = explicit ?? "7-Day Weekly";
-    } else if (mins !== undefined && mins <= 44_640) {
-        kind = "monthly";
-        label = explicit ?? "Monthly";
-    }
+    const [kind, defLabel]: [C.UsageQuotaWindow["kind"], string] =
+        mins === undefined
+            ? [fallbackKind, fallbackLabel]
+            : mins <= 1_440
+              ? [
+                    "session",
+                    mins === 300 ? "5-Hour Session" : `${Math.round(mins / 60)}-Hour Session`,
+                ]
+              : mins <= 10_080
+                ? ["weekly", "7-Day Weekly"]
+                : mins <= 44_640
+                  ? ["monthly", "Monthly"]
+                  : [fallbackKind, fallbackLabel];
     return {
         id: asOptionalString(rec.id) ?? fallbackId,
         kind,
-        label,
+        label: explicit ?? defLabel,
         usedPercent,
         remainingPercent,
         ...compactObj({ resetsAt, windowDurationMins: mins }),
     };
 }
-
 export function parseCodexRateLimits(
     raw: unknown,
     source: C.DriverUsageLimits["source"],
@@ -410,7 +388,6 @@ export function parseCodexRateLimits(
         pickString(box, "limitId", "limit_id") ??
         (codexBucket ? undefined : pickString(rec, "limitId", "limit_id"));
     if (limitId && limitId !== "codex") return undefined;
-
     const windows: C.UsageQuotaWindow[] = [];
     const add = (e: unknown, id: string, k: C.UsageQuotaWindow["kind"], l: string) => {
         const w = parseSingleRateWindow(e, id, k, l);
@@ -431,7 +408,6 @@ export function parseCodexRateLimits(
           : [];
     extra.forEach((e, i) => add(e, `window_${i}`, "other", `Limit ${i + 1}`));
     if (!windows.length) return undefined;
-
     const email =
         pickString(box, "email") ?? pickString(rec, "email") ?? pickString(box, "accountEmail");
     return {
@@ -441,7 +417,6 @@ export function parseCodexRateLimits(
         ...compactObj({ accountEmail: email }),
     };
 }
-
 export function formatPromptWithAttachments(
     text: string,
     attachments?: readonly C.AttachmentRecord[],
@@ -450,7 +425,6 @@ export function formatPromptWithAttachments(
     const line = `[Attachments: ${attachments.map(Core.formatAttachmentRef).join("; ")}]`;
     return text ? `${text}\n\n${line}` : line;
 }
-
 export function buildCodexModelDescriptors(
     discovered: readonly C.ModelDescriptor[],
     configured?: readonly string[],
@@ -477,7 +451,6 @@ export function buildCodexModelDescriptors(
     }
     return out;
 }
-
 export function parseCodexRpcModelList(raw: unknown): C.ModelDescriptor[] {
     if (!isRecord(raw)) return [];
     const items = Array.isArray(raw.data) ? raw.data : Array.isArray(raw.models) ? raw.models : [];

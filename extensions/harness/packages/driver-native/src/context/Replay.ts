@@ -6,11 +6,9 @@ import {
     type DriverTurnEvent,
     type DriverTurnResult,
 } from "@portable-devshell/harness-driver-core";
-
 import { MockModelChannel } from "../channel/MockChannel.js";
 import type { ModelStreamChunk, ModelStreamRequest } from "../channel/Types.js";
 import { NativeDriver } from "../NativeDriver.js";
-
 export interface ReplayToolContext {
     callIndex: number;
     signal: AbortSignal;
@@ -66,7 +64,6 @@ export interface ReplayResult {
     toolInvocations: RecordedToolInvocation[];
     modelRequests: ModelStreamRequest[];
 }
-
 export async function runReplayScenario(s: ReplayScenario): Promise<ReplayResult> {
     const now = "2026-01-01T00:00:00.000Z";
     const thread: C.ThreadRecord = {
@@ -111,7 +108,6 @@ export async function runReplayScenario(s: ReplayScenario): Promise<ReplayResult
     const toolInvocations: RecordedToolInvocation[] = [];
     const tools = s.tools ?? [];
     let callCounter = 0;
-
     const result = await driver.runTurn(instance, {
         thread,
         turnId: "turn-replay-1",
@@ -158,6 +154,5 @@ export async function runReplayScenario(s: ReplayScenario): Promise<ReplayResult
         emit: (ev) => events.push(ev),
         signal: s.signal ?? new AbortController().signal,
     });
-
     return { result, events, toolInvocations, modelRequests: mockChannel.recordedRequests };
 }

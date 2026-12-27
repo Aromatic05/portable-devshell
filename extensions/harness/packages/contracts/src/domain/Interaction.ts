@@ -6,7 +6,6 @@ import type {
     AttachmentRecord,
     JsonValue,
 } from "./Primitives.js";
-
 export interface ApprovalRecord {
     id: string;
     threadId: string;
@@ -23,15 +22,12 @@ export interface ApprovalRecord {
     createdAt: string;
     resolvedAt?: string;
 }
-
 export type UserQuestionStatus = "pending" | "answered" | "cancelled";
-
 export interface UserQuestionOption {
     readonly id: string;
     readonly label: string;
     readonly description?: string;
 }
-
 export interface UserQuestionRecord {
     readonly id: string;
     readonly threadId: string;

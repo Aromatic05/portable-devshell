@@ -9,7 +9,6 @@ const num = (v: unknown): number =>
     typeof v === "number" && Number.isFinite(v) ? v : Number(v) || 0;
 const clampInt = (d: unknown, max: number) => Math.max(0, Math.min(max, Math.trunc(num(d))));
 const sumArr = (a: unknown[]) => a.flat().reduce<number>((s, x) => s + num(x), 0);
-
 function tokenize(src: string): Tok[] {
     const out: Tok[] = [];
     for (TOK_RE.lastIndex = 0; TOK_RE.lastIndex < src.length;) {
@@ -23,7 +22,6 @@ function tokenize(src: string): Tok[] {
     }
     return out;
 }
-
 const BIN: Record<string, readonly [number, (l: unknown, r: unknown) => unknown]> = {
     "||": [1, (l, r) => l || r],
     "&&": [2, (l, r) => l && r],
@@ -59,7 +57,6 @@ const FUNCS: Record<string, (...a: unknown[]) => unknown> = {
     fmt: (x) =>
         typeof x === "number" && Number.isFinite(x) ? x.toLocaleString("en-US") : String(x ?? ""),
 };
-
 export function evalUiExpr(expr: string, state: Readonly<UiStateMap> = {}): unknown {
     const trimmed = expr.trim();
     if (!trimmed) return "";
@@ -126,7 +123,6 @@ export function evalUiExpr(expr: string, state: Readonly<UiStateMap> = {}): unkn
         return undefined;
     }
 }
-
 export const interpolateUiText = (template: string, state: Readonly<UiStateMap> = {}): string =>
     template.includes("{{")
         ? template.replace(/\{\{([^}]+)\}\}/gu, (_, expr: string) => {
@@ -138,12 +134,10 @@ export const interpolateUiText = (template: string, state: Readonly<UiStateMap> 
                     : String(v);
           })
         : template;
-
 export const evalUiVisible = (
     visible: string | undefined,
     state: Readonly<UiStateMap> = {},
 ): boolean => !visible?.trim() || Boolean(evalUiExpr(visible, state));
-
 export const resolveUiActionValue = (
     value: UiStateValue | undefined,
     expr: string | undefined,
@@ -152,9 +146,7 @@ export const resolveUiActionValue = (
     const v = expr ? evalUiExpr(expr, state) : undefined;
     return typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? v : value;
 };
-
 const TEXT_FIELDS = ["title", "text", "subtitle", "alt", "caption", "label"] as const;
-
 export function extractUiPlainText(spec: UiRenderSpec): string {
     const [parts, st] = [[] as string[], spec.state ?? {}];
     const push = (s?: string | number | boolean | null) => {

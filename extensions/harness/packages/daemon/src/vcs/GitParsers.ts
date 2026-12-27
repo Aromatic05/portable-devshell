@@ -18,13 +18,11 @@ export const HARDENED_DIFF_PREFIX = [
     "--src-prefix=a/",
     "--dst-prefix=b/",
 ] as const;
-
 const BINARY_EXTENSIONS = new Set(
     "pdf png jpg jpeg gif webp ico mp4 mov mp3 wav woff woff2 ttf zip tar gz 7z rar sqlite sqlite3 docx xlsx pptx odt ods odp epub wasm exe bin".split(
         " ",
     ),
 );
-
 export interface GitCommandOutput {
     readonly stdout: string;
     readonly stderr: string;
@@ -41,21 +39,16 @@ export interface VcsServiceOptions {
     gitExecutor?: GitExecutor;
     remote?: boolean;
 }
-
 export function isBinaryFormat(filePath: string): boolean {
     const name = basename(filePath);
     const dot = name.lastIndexOf(".");
     return dot > 0 && BINARY_EXTENSIONS.has(name.slice(dot + 1).toLowerCase());
 }
-
 export const maskBinary = (f: DiffFileRecord): DiffFileRecord =>
     isBinaryFormat(f.path) ? { ...f, additions: 0, deletions: 0, patch: "Binary file" } : f;
-
 export const errText = (err: unknown): string =>
     `${(err as { stderr?: unknown })?.stderr ?? ""} ${err instanceof Error ? err.message : String(err)}`;
-
 export const split0 = (raw: string): string[] => raw.split("\0").filter(Boolean);
-
 const hasCtrl = (s: string): boolean => {
     for (let i = 0; i < s.length; i += 1) {
         const c = s.charCodeAt(i);
@@ -63,15 +56,12 @@ const hasCtrl = (s: string): boolean => {
     }
     return false;
 };
-
 export const isStrictSubpath = (rootDir: string, candidate: string): boolean => {
     const rel = relative(rootDir, candidate);
     return rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel);
 };
-
 export const sanitizeRefSegment = (v: string): string =>
     v.replace(/[^A-Za-z0-9._-]+/gu, "_").replace(/^[-.]+|[-.]+$/gu, "") || "ref";
-
 export function validateGitRefName(label: string, ref: string): string {
     const t = ref.trim();
     if (!t) throw new Error(`Invalid ${label}: must not be empty.`);
@@ -88,7 +78,6 @@ export function validateGitRefName(label: string, ref: string): string {
         throw new Error(`Invalid ${label}: "${ref}" contains forbidden Git ref characters.`);
     return t;
 }
-
 export function validateVcsRelativePath(rawPath: string): string {
     if (typeof rawPath !== "string" || !rawPath.trim())
         throw new Error("Invalid path: must be a non-empty relative path string.");
@@ -104,7 +93,6 @@ export function validateVcsRelativePath(rawPath: string): string {
         );
     return norm;
 }
-
 export function validateVcsRelativePaths(
     paths: readonly string[],
     requireNonEmpty = false,
@@ -115,7 +103,6 @@ export function validateVcsRelativePaths(
         throw new Error("At least one relative file path is required.");
     return [...new Set(paths.map((p) => validateVcsRelativePath(p)))];
 }
-
 export function validateGitCloneUrl(url: string): string {
     const t = url.trim();
     if (!t) throw new Error("Invalid git clone URL: must not be empty.");
@@ -136,10 +123,8 @@ export function validateGitCloneUrl(url: string): string {
         );
     return t;
 }
-
 export const parseStatusChar = (c: string): DiffFileStatus =>
     c === "A" || c === "?" ? "added" : c === "D" ? "deleted" : c === "R" ? "renamed" : "modified";
-
 export function parsePerFilePatches(rawDiff: string): Map<string, string> {
     const map = new Map<string, string>();
     for (const section of rawDiff.split(/^diff --git /mu)) {
@@ -150,7 +135,6 @@ export function parsePerFilePatches(rawDiff: string): Map<string, string> {
     }
     return map;
 }
-
 export function parseNumstatZ(raw: string): Map<string, { additions: number; deletions: number }> {
     const stats = new Map<string, { additions: number; deletions: number }>();
     const tokens = raw.split("\0");
@@ -175,7 +159,6 @@ export function parseNumstatZ(raw: string): Map<string, { additions: number; del
     }
     return stats;
 }
-
 export function parseGitDiffPatches(
     rawDiff: string,
     rawNumstat?: string,
@@ -225,7 +208,6 @@ export function parseGitDiffPatches(
         },
     );
 }
-
 export function parsePorcelainZ(stdout: string) {
     const out: Array<{
         filePath: string;

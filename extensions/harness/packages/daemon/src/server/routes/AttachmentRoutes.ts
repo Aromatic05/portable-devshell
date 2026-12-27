@@ -6,18 +6,7 @@ import { join } from "node:path";
 import type * as C from "@portable-devshell/harness-contracts";
 import { isRecord } from "@portable-devshell/harness-driver-core";
 
-import {
-    HttpBodyError,
-    constantTimeEqual,
-    errInfo,
-    headerStr,
-    readBodyOr400,
-    readRawBody,
-    sanitizePrefix,
-    writeErr,
-    writeJson,
-} from "../HttpUtils.js";
-
+import * as H from "../HttpUtils.js";
 const BODY_TIMEOUT_MS = 15_000;
 const MAX_ATT_BYTES = 8 * 1024 * 1024;
 const MAX_ATT_REQ_BYTES = 12 * 1024 * 1024;
@@ -31,14 +20,12 @@ const SAFE_INLINE_MIMES = new Set([
     "image/gif",
     "text/plain",
 ]);
-
 interface StoredAttachmentMeta {
     readonly id: string;
     readonly name: string;
     readonly mimeType: string;
     readonly size: number;
 }
-
 const sanitizeMime = (raw: string): string => {
     const base =
         raw
@@ -48,14 +35,12 @@ const sanitizeMime = (raw: string): string => {
             .toLowerCase() ?? "";
     return SAFE_MIME_RE.test(base) ? base : "application/octet-stream";
 };
-
 const sanitizeFilename = (raw: string): string =>
     raw
         .replace(/[\r\n\0"\\/;]+/gu, "_")
         .replace(/[^\x20-\x7e]+/gu, "_")
         .trim()
         .slice(0, 120) || "attachment";
-
 export function signAttToken(
     gatewayToken: string | undefined,
     id: string,
@@ -65,19 +50,17 @@ export function signAttToken(
     const exp = String(expMs);
     return `${exp}.${createHmac("sha256", gatewayToken).update(`att:${id}:${exp}`).digest("base64url")}`;
 }
-
 export function verifyAttToken(gatewayToken: string | undefined, id: string, raw: string): boolean {
     if (!gatewayToken) return true;
     const dot = raw.indexOf(".");
     if (dot <= 0 || dot === raw.length - 1) return false;
     const expStr = raw.slice(0, dot);
     if (!/^\d+$/u.test(expStr) || Number.parseInt(expStr, 10) <= Date.now()) return false;
-    return constantTimeEqual(
+    return H.constantTimeEqual(
         createHmac("sha256", gatewayToken).update(`att:${id}:${expStr}`).digest("base64url"),
         raw.slice(dot + 1),
     );
 }
-
 export async function handleAttachmentUpload(
     req: IncomingMessage,
     res: ServerResponse,
@@ -85,13 +68,18 @@ export async function handleAttachmentUpload(
     dataDir: string,
     gatewayToken?: string,
 ): Promise<void> {
-    const contentType = headerStr(req, "content-type") ?? "";
+    const contentType = H.headerStr(req, "content-type") ?? "";
     const isJson = /^application\/json(?:\s*;|$)/iu.test(contentType);
+    const tooLargeMsg = `Attachment exceeds maximum size (${MAX_ATT_BYTES} bytes).`;
+    const closeConn = () => {
+        res.setHeader("connection", "close");
+        res.once("finish", () => req.destroy());
+    };
     let name: string;
     let rawMime: string;
     let buf: Buffer;
     if (isJson) {
-        const r = await readBodyOr400(req, res, MAX_ATT_REQ_BYTES);
+        const r = await H.readBodyOr400(req, res, MAX_ATT_REQ_BYTES);
         if (!r.ok) return;
         const b = r.body;
         if (
@@ -101,26 +89,20 @@ export async function handleAttachmentUpload(
             typeof b.mimeType !== "string" ||
             !b.mimeType.trim() ||
             typeof b.dataBase64 !== "string"
-        ) {
-            return writeErr(
+        )
+            return H.writeErr(
                 res,
                 400,
                 "invalid_attachment",
                 "POST /api/attachments requires name, mimeType, and dataBase64.",
             );
-        }
         buf = Buffer.from(b.dataBase64, "base64");
         if (buf.byteLength > MAX_ATT_BYTES)
-            return writeErr(
-                res,
-                413,
-                "attachment_too_large",
-                `Attachment exceeds maximum size (${MAX_ATT_BYTES} bytes).`,
-            );
+            return H.writeErr(res, 413, "attachment_too_large", tooLargeMsg);
         name = b.name.trim();
         rawMime = b.mimeType;
     } else {
-        const rawHeaderName = headerStr(req, "x-attachment-name");
+        const rawHeaderName = H.headerStr(req, "x-attachment-name");
         let decodedHeaderName = rawHeaderName;
         if (rawHeaderName) {
             try {
@@ -132,34 +114,25 @@ export async function handleAttachmentUpload(
         name = (url.searchParams.get("name") ?? decodedHeaderName ?? "").trim() || "attachment";
         rawMime =
             url.searchParams.get("mimeType")?.trim() || contentType || "application/octet-stream";
-        const rawLen = Number.parseInt(headerStr(req, "content-length") ?? "", 10);
+        const rawLen = Number.parseInt(H.headerStr(req, "content-length") ?? "", 10);
         if (Number.isFinite(rawLen) && rawLen > MAX_ATT_BYTES) {
-            res.setHeader("connection", "close");
-            res.once("finish", () => req.destroy());
-            return writeErr(
-                res,
-                413,
-                "attachment_too_large",
-                `Attachment exceeds maximum size (${MAX_ATT_BYTES} bytes).`,
-            );
+            closeConn();
+            return H.writeErr(res, 413, "attachment_too_large", tooLargeMsg);
         }
         try {
-            buf = await readRawBody(req, {
+            buf = await H.readRawBody(req, {
                 maxBytes: MAX_ATT_BYTES,
                 timeoutMs: BODY_TIMEOUT_MS,
                 tooLargeCode: "attachment_too_large",
-                tooLargeMessage: `Attachment exceeds maximum size (${MAX_ATT_BYTES} bytes).`,
+                tooLargeMessage: tooLargeMsg,
                 onTooLarge: "pause",
             });
         } catch (err) {
-            if (err instanceof HttpBodyError) {
-                if (err.statusCode === 413) {
-                    res.setHeader("connection", "close");
-                    res.once("finish", () => req.destroy());
-                }
-                return writeErr(res, err.statusCode, err.code, err.message);
+            if (err instanceof H.HttpBodyError) {
+                if (err.statusCode === 413) closeConn();
+                return H.writeErr(res, err.statusCode, err.code, err.message);
             }
-            return writeErr(res, 400, "invalid_attachment", errInfo(err).message);
+            return H.writeErr(res, 400, "invalid_attachment", H.errInfo(err).message);
         }
     }
     const id = randomUUID();
@@ -179,7 +152,7 @@ export async function handleAttachmentUpload(
             mode: 0o600,
         }),
     ]);
-    const prefix = sanitizePrefix(headerStr(req, "x-forwarded-prefix")) ?? "";
+    const prefix = H.sanitizePrefix(H.headerStr(req, "x-forwarded-prefix")) ?? "";
     const tok = signAttToken(gatewayToken, id);
     const record: C.AttachmentRecord = {
         ...meta,
@@ -188,16 +161,15 @@ export async function handleAttachmentUpload(
             ? `${prefix}/api/attachments/${id}?att=${encodeURIComponent(tok)}`
             : `${prefix}/api/attachments/${id}`,
     };
-    writeJson(res, 200, { attachment: record });
+    H.writeJson(res, 200, { attachment: record });
 }
-
 export async function handleAttachmentDownload(
     res: ServerResponse,
     dataDir: string,
     id: string,
 ): Promise<void> {
     if (!SAFE_ATT_ID.test(id))
-        return writeErr(res, 400, "invalid_attachment_id", "Invalid attachment id.");
+        return H.writeErr(res, 400, "invalid_attachment_id", "Invalid attachment id.");
     const dir = join(dataDir, "attachments");
     try {
         const [metaRaw, data] = await Promise.all([
@@ -220,6 +192,6 @@ export async function handleAttachmentDownload(
         res.writeHead(200, headers);
         res.end(data);
     } catch {
-        writeErr(res, 404, "attachment.not_found", `Attachment "${id}" not found.`);
+        H.writeErr(res, 404, "attachment.not_found", `Attachment "${id}" not found.`);
     }
 }

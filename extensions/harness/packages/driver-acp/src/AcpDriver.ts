@@ -41,7 +41,6 @@ import {
     resolveConcreteModel,
 } from "./protocol/SessionParsers.js";
 import { extractAcpToolIdentity } from "./protocol/ToolIdentity.js";
-
 export {
     ACP_DRIVER_CAPABILITIES,
     ACP_PROTOCOL_VERSION,
@@ -58,7 +57,6 @@ export {
     readAgySessionContextWindow,
     resolveAntigravitySessionMode,
 };
-
 export interface AcpDriverOptions {
     spawner?: Core.ProcessSpawner;
     baseEnv?: Readonly<Record<string, string | undefined>>;
@@ -71,16 +69,13 @@ export interface AcpDriverOptions {
     abortGraceMs?: number;
     warmProcessIdleTtlMs?: number;
 }
-
 const buildEnv = (
     base: Readonly<Record<string, string | undefined>>,
     inst: C.DriverInstanceConfig,
 ): Record<string, string> => Core.buildChildEnv(base, inst.envKeys, inst.extraEnv);
-
 export class AcpDriver implements Core.EngineDriver {
     readonly kind = "acp" as const;
     readonly capabilities: C.DriverCapabilities = ACP_DRIVER_CAPABILITIES;
-
     private readonly opts: AcpDriverOptions;
     private readonly spawner: Core.ProcessSpawner;
     private readonly baseEnv: Readonly<Record<string, string | undefined>>;
@@ -91,7 +86,6 @@ export class AcpDriver implements Core.EngineDriver {
     >();
     readonly #warmPool: Core.WarmProcessPool<WarmAcpProcessHandle>;
     readonly #warmFp = new Map<string, string>();
-
     constructor(options: AcpDriverOptions = {}) {
         this.opts = options;
         this.spawner = options.spawner ?? Core.defaultProcessSpawner;
@@ -102,7 +96,6 @@ export class AcpDriver implements Core.EngineDriver {
             ...(options.warmProcessIdleTtlMs === 0 ? { maxSize: 0 } : {}),
         });
     }
-
     private capCli(
         cmd: string,
         args: readonly string[],
@@ -116,7 +109,6 @@ export class AcpDriver implements Core.EngineDriver {
             graceMs: this.abortGraceMs,
         });
     }
-
     async probe(
         instance: C.DriverInstanceConfig,
         signal?: AbortSignal,
@@ -155,7 +147,6 @@ export class AcpDriver implements Core.EngineDriver {
             }),
         };
     }
-
     async refreshModels(
         instance: C.DriverInstanceConfig,
         signal?: AbortSignal,
@@ -174,7 +165,6 @@ export class AcpDriver implements Core.EngineDriver {
             instance.models,
         ).modelDescriptors;
     }
-
     async probeUsage(
         instance: C.DriverInstanceConfig,
         signal?: AbortSignal,
@@ -190,14 +180,12 @@ export class AcpDriver implements Core.EngineDriver {
         let cap = await this.capCli(instance.command, ["usage", "--json"], env, ms, signal);
         if (cap.ok)
             return parseAgyUsageJsonOutput(cap.stdout, at) ?? parseAgyUsageOutput(cap.stdout, at);
-
         const noJsonRe =
             /unknown flag[^\n]*--json|unexpected argument[^\n]*--json|flag provided but not defined[^\n]*json|unrecognized option[^\n]*--json/iu;
         if (noJsonRe.test(`${cap.stderr}\n${cap.error ?? ""}`)) {
             cap = await this.capCli(instance.command, ["usage"], env, ms, signal);
             if (cap.ok) return parseAgyUsageOutput(cap.stdout, at);
         }
-
         const combined = `${cap.stderr}\n${cap.error ?? ""}`.trim();
         const detail = cap.stderr.trim() || cap.error?.trim() || "Failed to probe agy usage";
         const unsup: readonly [RegExp, string][] = [
@@ -231,7 +219,6 @@ export class AcpDriver implements Core.EngineDriver {
         }
         return usageRes(at, { message: detail });
     }
-
     private async mutate(
         ts: TurnState,
         method: string,
@@ -254,7 +241,6 @@ export class AcpDriver implements Core.EngineDriver {
             return false;
         }
     }
-
     private async syncMode(ts: TurnState): Promise<void> {
         const { handle, profile } = ts;
         if (!profile || !handle.sessionId) return;
@@ -264,7 +250,6 @@ export class AcpDriver implements Core.EngineDriver {
             ? handle.sessionState.availableModes
             : (cfg?.options.map((c) => c.id) ?? []);
         if (ids.length === 0) return;
-
         const cs = PROFILE_MODES[profile];
         const matched = handle.isAgySession
             ? resolveAntigravitySessionMode(profile, ids)
@@ -282,12 +267,10 @@ export class AcpDriver implements Core.EngineDriver {
         );
         if (ok) handle.currentModeId = matched;
     }
-
     private async initColdSession(ts: TurnState): Promise<string | undefined> {
         const { handle, ctx, mcp } = ts;
         const { rpc } = handle;
         ctx.emit({ type: "startup_phase", phase: "initializing_acp" });
-
         const initRes = await rpc.request("initialize", {
             protocolVersion: ACP_PROTOCOL_VERSION,
             clientCapabilities: {},
@@ -298,7 +281,6 @@ export class AcpDriver implements Core.EngineDriver {
             handle.isAgySession = true;
         const ver = parseAntigravityVersion(Core.asString(info?.version));
         handle.canSteer = handle.isAgySession && ver !== undefined && cmpVer(ver, [1, 5, 0]) >= 0;
-
         const caps = pickRec(initRes, "agentCapabilities") ?? {};
         handle.agentCapabilities = caps;
         const canLoad = caps.loadSession === true || caps.load_session === true;
@@ -310,7 +292,6 @@ export class AcpDriver implements Core.EngineDriver {
         const mcpCaps = pickRec(caps, "mcpCapabilities", "mcp_capabilities");
         handle.supportsImagePrompt =
             pickRec(caps, "promptCapabilities", "prompt_capabilities")?.image === true;
-
         let mcpServers: ReturnType<typeof buildAcpMcpServers> = [];
         if (mcp) {
             if (mcpCaps?.http === true || handle.isAgySession) mcpServers = buildAcpMcpServers(mcp);
@@ -321,7 +302,6 @@ export class AcpDriver implements Core.EngineDriver {
                     "ACP agent does not advertise HTTP MCP support (agentCapabilities.mcpCapabilities.http); omitting DevShell HTTP MCP bridge.",
                 );
         }
-
         const exposureMode = mcp ? (mcp.exposureMode ?? "deferred-proxy") : undefined;
         const sysAppend = Core.buildDriverDevShellContext(ctx, {
             executionMode: ts.execMode,
@@ -330,7 +310,6 @@ export class AcpDriver implements Core.EngineDriver {
             strictKeepWebSearch: ctx.strictKeepWebSearch !== false,
             driverKind: "acp",
         });
-
         let sessionMeta: Record<string, unknown> | undefined;
         let sysSentViaMeta = false;
         if (handle.isAgySession) {
@@ -352,7 +331,6 @@ export class AcpDriver implements Core.EngineDriver {
             }
             if (Object.keys(agy).length > 0) sessionMeta = { antigravity: agy };
         }
-
         const auths: Array<{ id: string; type?: string }> = [];
         const rawAuth =
             Core.isRecord(initRes) && Array.isArray(initRes.authMethods) ? initRes.authMethods : [];
@@ -379,7 +357,6 @@ export class AcpDriver implements Core.EngineDriver {
             }
         };
         if (handle.isAgySession && auths.length > 0) await tryAuth(true);
-
         let isNew = false;
         const openSession = async (): Promise<unknown> => {
             const existingId = ctx.thread.externalSessionId;
@@ -419,7 +396,6 @@ export class AcpDriver implements Core.EngineDriver {
             handle.sessionId = cid;
             return created;
         };
-
         let sessionRes: unknown;
         try {
             sessionRes = await openSession();
@@ -434,7 +410,6 @@ export class AcpDriver implements Core.EngineDriver {
                 sessionRes = await openSession();
             } else throw e;
         }
-
         handle.sessionState = parseSessionState(sessionRes);
         handle.currentModeId ??= handle.sessionState.currentModeId;
         emitDiscoveredMeta(ctx, handle.sessionState);
@@ -442,7 +417,6 @@ export class AcpDriver implements Core.EngineDriver {
             ctx.emit({ type: "external_session", externalSessionId: handle.sessionId });
         if (!isNew) syncAgyContextWindow(ts);
         if (ts.aborted || !handle.sessionId) return undefined;
-
         const sid = handle.sessionId;
         const desiredModel = ctx.thread.model ?? ts.inst.model;
         const desiredEffort =
@@ -476,9 +450,7 @@ export class AcpDriver implements Core.EngineDriver {
                     `model "${val}"`,
                 );
         }
-
         await this.syncMode(ts);
-
         if (desiredEffort) {
             const effCfg = findCfg(
                 handle.sessionState.configOptions,
@@ -495,7 +467,6 @@ export class AcpDriver implements Core.EngineDriver {
         const sent = sysSentViaMeta && getAgyPromptAppendFlag(caps) === true;
         return isNew && sysAppend !== undefined && !sent ? sysAppend : undefined;
     }
-
     private async awaitPrompt(
         ts: TurnState,
         promptBlocks: readonly C.JsonObject[],
@@ -508,7 +479,6 @@ export class AcpDriver implements Core.EngineDriver {
         let idleT: ReturnType<typeof setTimeout> | undefined;
         let maxT: ReturnType<typeof setTimeout> | undefined;
         let timedOut = false;
-
         const clear = () => {
             clearTimeout(idleT);
             clearTimeout(maxT);
@@ -545,7 +515,6 @@ export class AcpDriver implements Core.EngineDriver {
                 maxT.unref?.();
             }
         });
-
         const primary = handle.rpc.request(
             "session/prompt",
             { sessionId: handle.sessionId, prompt: promptBlocks },
@@ -562,7 +531,6 @@ export class AcpDriver implements Core.EngineDriver {
             clear();
         }
     }
-
     async runTurn(
         instance: C.DriverInstanceConfig,
         context: Core.DriverTurnContext,
@@ -570,7 +538,6 @@ export class AcpDriver implements Core.EngineDriver {
         if (context.signal.aborted) return { status: "aborted" };
         if (!instance.command)
             return { status: "failed", error: "ACP driver instance requires command" };
-
         const { thread } = context;
         const cb = context.capabilityBoundary ?? thread.capabilityBoundary;
         const isStrict = [
@@ -587,7 +554,6 @@ export class AcpDriver implements Core.EngineDriver {
                 status: "failed",
                 error: 'Driver "acp" only supports "devshell-strict" mode with Antigravity ("agy")',
             };
-
         const env = buildEnv(this.baseEnv, instance);
         const rawCwd = thread.target.worktree?.path ?? thread.target.path;
         const cwd = rawCwd || process.cwd();
@@ -608,7 +574,6 @@ export class AcpDriver implements Core.EngineDriver {
                 };
             }
         }
-
         const profile =
             context.approvalProfile ?? thread.approvalProfile ?? instance.defaultApprovalProfile;
         const effort =
@@ -631,7 +596,6 @@ export class AcpDriver implements Core.EngineDriver {
             effort ?? "",
             isStrict ? keepWeb : true,
         ]);
-
         const warm = this.#warmPool.take(thread.id, fp);
         const isWarm =
             warm !== undefined &&
@@ -639,7 +603,6 @@ export class AcpDriver implements Core.EngineDriver {
             thread.externalSessionId !== undefined &&
             warm.sessionId === thread.externalSessionId;
         if (warm && !isWarm) warm.close();
-
         let handle: WarmAcpProcessHandle;
         if (isWarm && warm) {
             handle = warm;
@@ -669,7 +632,6 @@ export class AcpDriver implements Core.EngineDriver {
             handle = new WarmAcpProcessHandle(child, rpc, agyCmd, this.abortGraceMs);
             handle.sessionId = thread.externalSessionId;
         }
-
         const ts = new TurnState(
             handle,
             context,
@@ -694,7 +656,6 @@ export class AcpDriver implements Core.EngineDriver {
                 tokenUsage: ts.turnUsage ?? ts.tokenUsage,
             }),
         });
-
         handle.onProcessExit = () => {
             clearTimeout(killT);
             killT = undefined;
@@ -702,7 +663,6 @@ export class AcpDriver implements Core.EngineDriver {
         };
         handle.rpc.setNotificationHandler((m, p) => onNotification(ts, m, p));
         handle.rpc.setRequestHandler((m, p) => onRequest(ts, m, p));
-
         const performAbort = () => {
             if (ts.aborted) return;
             ts.aborted = true;
@@ -716,7 +676,6 @@ export class AcpDriver implements Core.EngineDriver {
                 killT.unref?.();
             }
         };
-
         const activeTurn = {
             abort: performAbort,
             steer: async (msg: string): Promise<boolean> => {
@@ -748,7 +707,6 @@ export class AcpDriver implements Core.EngineDriver {
         this.activeTurns.set(thread.id, activeTurn);
         context.signal.addEventListener("abort", performAbort, { once: true });
         if (context.signal.aborted) performAbort();
-
         try {
             let promptPrefix: string | undefined;
             if (!isWarm) promptPrefix = await this.initColdSession(ts);
@@ -758,7 +716,6 @@ export class AcpDriver implements Core.EngineDriver {
                 if (!ts.aborted) await this.syncMode(ts);
             }
             if (ts.aborted) return done("aborted");
-
             const promptText = promptPrefix
                 ? `${promptPrefix}\n\n${context.inputText}`
                 : context.inputText;
@@ -772,7 +729,6 @@ export class AcpDriver implements Core.EngineDriver {
             syncAgyContextWindow(ts);
             if (ts.aborted || (Core.isRecord(res) && Core.asString(res.stopReason) === "cancelled"))
                 return done("aborted");
-
             const canPool = () =>
                 !ts.aborted && !context.signal.aborted && !handle.exited && handle.isAlive();
             if (handle.sessionId && canPool()) {
@@ -805,12 +761,10 @@ export class AcpDriver implements Core.EngineDriver {
             if (!released) handle.close();
         }
     }
-
     async steer(threadId: string, message: string): Promise<boolean> {
         const active = this.activeTurns.get(threadId);
         return active?.steer ? await active.steer(message) : false;
     }
-
     async forkSession(
         _instance: C.DriverInstanceConfig,
         sourceThread: C.ThreadRecord,
@@ -850,13 +804,11 @@ export class AcpDriver implements Core.EngineDriver {
             }
         }
     }
-
     async abort(threadId: string): Promise<void> {
         this.activeTurns.get(threadId)?.abort();
         this.#warmFp.delete(threadId);
         await this.#warmPool.evict(threadId);
     }
-
     async dispose(): Promise<void> {
         for (const active of this.activeTurns.values()) active.abort();
         this.#warmFp.clear();

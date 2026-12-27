@@ -2,27 +2,11 @@ import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import type * as C from "@portable-devshell/harness-contracts";
-import {
-    asString,
-    compactObj,
-    formatErrorMessage,
-    isRecord,
-    type DriverToolDescriptor,
-    type DriverToolExecutionResult,
-} from "@portable-devshell/harness-driver-core";
-
+import * as Core from "@portable-devshell/harness-driver-core";
 import { firstHeader, readJsonBody } from "../server/HttpUtils.js";
-
-import {
-    MCP_PROTOCOL_VERSION,
-    MCP_TOOL_EXPOSURE_HEADER,
-    VALID_EXPOSURES,
-    type BridgeScopeGrant,
-    type BridgeToolListOptions,
-} from "./ToolCatalog.js";
-
+import * as T from "./ToolCatalog.js";
+const { asString, compactObj, formatErrorMessage, isRecord } = Core;
 const MCP_SSE_KEEPALIVE_MS = 15_000;
-
 export interface McpBridgeSession {
     readonly sessionId: string;
     readonly token: string;
@@ -32,24 +16,22 @@ export interface McpBridgeSession {
     readonly sseStreams: Set<ServerResponse>;
     readonly keepaliveTimers: Map<ServerResponse, ReturnType<typeof setInterval>>;
 }
-
 export interface McpBridgeTransportHost {
-    resolveScope(token: string): BridgeScopeGrant | undefined;
+    resolveScope(token: string): T.BridgeScopeGrant | undefined;
     listToolsForScope(
-        scope: BridgeScopeGrant,
-        options?: BridgeToolListOptions,
-    ): readonly DriverToolDescriptor[];
+        scope: T.BridgeScopeGrant,
+        options?: T.BridgeToolListOptions,
+    ): readonly Core.DriverToolDescriptor[];
     callToolForScope(
-        scope: BridgeScopeGrant,
+        scope: T.BridgeScopeGrant,
         toolName: string,
         rawInput: C.JsonValue,
         signal: AbortSignal,
         onProgress?: (chunk: string) => void,
-        options?: BridgeToolListOptions,
-    ): Promise<DriverToolExecutionResult>;
+        options?: T.BridgeToolListOptions,
+    ): Promise<Core.DriverToolExecutionResult>;
     onSessionClosed?(sessionId: string): void;
 }
-
 const headerStr = (req: IncomingMessage, name: string): string | undefined => {
     const v = firstHeader(req.headers, name);
     return typeof v === "string" && v.trim() ? v.trim() : undefined;
@@ -57,7 +39,6 @@ const headerStr = (req: IncomingMessage, name: string): string | undefined => {
 const extractBearer = (req: IncomingMessage): string | undefined =>
     /^Bearer\s+(.+)$/iu.exec(headerStr(req, "authorization") ?? "")?.[1]?.trim() ||
     headerStr(req, "x-harness-bridge-token");
-
 function writeRpc(
     res: ServerResponse,
     status: number,
@@ -80,15 +61,12 @@ const writeRpcErr = (
     message: string,
     hdrs?: Readonly<Record<string, string>>,
 ): void => writeRpc(res, status, { jsonrpc: "2.0", id, error: { code, message } }, hdrs);
-
 export class McpHttpSseTransport {
     readonly #host: McpBridgeTransportHost;
     readonly #sessions = new Map<string, McpBridgeSession>();
-
     constructor(host: McpBridgeTransportHost) {
         this.#host = host;
     }
-
     notifyToolsListChanged(threadId: string): void {
         for (const s of this.#sessions.values()) {
             if (s.threadId !== threadId) continue;
@@ -106,12 +84,10 @@ export class McpHttpSseTransport {
             this.#broadcastSse(s, { jsonrpc: "2.0", method: "notifications/tools/list_changed" });
         }
     }
-
     closeSessionsForToken(token: string): void {
         for (const [id, s] of [...this.#sessions.entries()])
             if (s.token === token) this.#closeSession(id);
     }
-
     async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
         const method = req.method ?? "GET";
         if (method !== "POST" && method !== "GET" && method !== "DELETE")
@@ -134,9 +110,9 @@ export class McpHttpSseTransport {
                 token ? "Invalid or expired bridge token." : "Missing scoped bridge Bearer token.",
             );
         const reqSid = headerStr(req, "mcp-session-id");
-        const rawExp = headerStr(req, MCP_TOOL_EXPOSURE_HEADER);
+        const rawExp = headerStr(req, T.MCP_TOOL_EXPOSURE_HEADER);
         const reqExp =
-            rawExp && VALID_EXPOSURES.has(rawExp) ? (rawExp as C.McpToolExposureMode) : undefined;
+            rawExp && T.VALID_EXPOSURES.has(rawExp) ? (rawExp as C.McpToolExposureMode) : undefined;
         if (method !== "POST") {
             if (!reqSid)
                 return writeRpcErr(res, 400, null, -32600, "Missing Mcp-Session-Id header.");
@@ -195,10 +171,9 @@ export class McpHttpSseTransport {
             res.off("close", onClose);
         }
     }
-
     async #dispatchRpc(
         res: ServerResponse,
-        scope: BridgeScopeGrant,
+        scope: T.BridgeScopeGrant,
         token: string,
         session: McpBridgeSession | undefined,
         sHeaders: Readonly<Record<string, string>> | undefined,
@@ -230,7 +205,7 @@ export class McpHttpSseTransport {
                     jsonrpc: "2.0",
                     id,
                     result: {
-                        protocolVersion: MCP_PROTOCOL_VERSION,
+                        protocolVersion: T.MCP_PROTOCOL_VERSION,
                         capabilities: { tools: { listChanged: true } },
                         serverInfo: { name: "devshell-harness-bridge", version: "0.1.0" },
                     },
@@ -324,7 +299,6 @@ export class McpHttpSseTransport {
             sHeaders,
         );
     }
-
     #openSseStream(sess: McpBridgeSession, res: ServerResponse): void {
         res.writeHead(200, {
             "content-type": "text/event-stream; charset=utf-8",
@@ -346,7 +320,6 @@ export class McpHttpSseTransport {
         sess.keepaliveTimers.set(res, timer);
         res.on("close", () => this.#detachSse(sess, res));
     }
-
     #broadcastSse(s: McpBridgeSession, payload: unknown): void {
         const frame = `data: ${JSON.stringify(payload)}\n\n`;
         for (const stream of [...s.sseStreams]) {
@@ -361,7 +334,6 @@ export class McpHttpSseTransport {
             }
         }
     }
-
     #detachSse(s: McpBridgeSession, stream: ServerResponse): void {
         s.sseStreams.delete(stream);
         const t = s.keepaliveTimers.get(stream);
@@ -370,7 +342,6 @@ export class McpHttpSseTransport {
             s.keepaliveTimers.delete(stream);
         }
     }
-
     #closeSession(sessionId: string): void {
         const s = this.#sessions.get(sessionId);
         if (!s) return;

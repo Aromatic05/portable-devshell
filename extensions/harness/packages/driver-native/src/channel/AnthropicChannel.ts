@@ -22,9 +22,7 @@ import {
     type ModelStreamChunk,
     type ModelStreamRequest,
 } from "./Types.js";
-
 export const DEFAULT_ANTHROPIC_MAX_TOKENS = 16_384;
-
 const { asNumber, asString, compactObj, isRecord, toJsonValue } = Core;
 const EPHEMERAL = { type: "ephemeral" } as const;
 const ANTHROPIC_BUDGET: Readonly<Record<Exclude<C.ReasoningEffort, "none">, number>> = {
@@ -34,19 +32,16 @@ const ANTHROPIC_BUDGET: Readonly<Record<Exclude<C.ReasoningEffort, "none">, numb
     xhigh: 20480,
     max: 32768,
 };
-
 const isAnthropicAdaptiveThinkingModel = (model: string) =>
     /claude-(?:(?:opus|sonnet|haiku)-)?4[.-](?:[6-9]|\d{2,})\b/u.test(
         model.trim().toLowerCase().split("/").pop() ?? "",
     );
-
 export interface AnthropicMessagesChannelOptions extends HttpChannelConfig {
     anthropicVersion?: string;
     maxTokens?: number;
     thinkingBudgetTokens?: number;
     promptCacheTtl?: "5m" | "1h";
 }
-
 type AnthropicBlock =
     | {
           kind: "tool_use";
@@ -57,7 +52,6 @@ type AnthropicBlock =
       }
     | { kind: "thinking"; thinking: string; signature: string }
     | { kind: "redacted_thinking"; data: string };
-
 function buildAnthropicPayload(
     req: ModelStreamRequest,
     defaultMax: number,
@@ -72,7 +66,6 @@ function buildAnthropicPayload(
         if (prev?.role === role) prev.content.push(...blocks);
         else messages.push({ role, content: [...blocks] });
     };
-
     for (const m of req.messages) {
         if (m.role === "system") {
             if (m.content) sys.push({ type: "text", text: m.content });
@@ -121,7 +114,6 @@ function buildAnthropicPayload(
                 },
             ]);
     }
-
     const ttl = req.promptCacheTtl ?? defaultCacheTtl;
     const cc: C.JsonObject = ttl === "1h" ? { type: "ephemeral", ttl: "1h" } : EPHEMERAL;
     if (sys.length) {
@@ -135,12 +127,10 @@ function buildAnthropicPayload(
             last.cache_control = cc;
         break;
     }
-
     const baseMax = posNum(req.maxTokens) ?? defaultMax;
     let thinking: C.JsonObject | undefined;
     let outputConfig: C.JsonObject | undefined;
     let maxTokens = baseMax;
-
     if (req.reasoningEffort !== "none") {
         if (isAnthropicAdaptiveThinkingModel(req.model)) {
             if (req.reasoningEffort) {
@@ -160,7 +150,6 @@ function buildAnthropicPayload(
             }
         }
     }
-
     const tools: C.JsonObject[] | undefined = req.tools.length
         ? req.tools.map((t, i) => ({
               name: t.name,
@@ -169,7 +158,6 @@ function buildAnthropicPayload(
               ...(i === req.tools.length - 1 ? { cache_control: cc } : {}),
           }))
         : undefined;
-
     return {
         model: req.model,
         max_tokens: maxTokens,
@@ -183,7 +171,6 @@ function buildAnthropicPayload(
         messages,
     };
 }
-
 async function* parseAnthropicSse(
     body: ReadableStream<Uint8Array>,
     signal: AbortSignal,
@@ -196,7 +183,6 @@ async function* parseAnthropicSse(
     let cacheCreate: number | undefined;
     let usageEmitted = false;
     let sawStop = false;
-
     const updUsage = (u: Record<string, unknown>) => {
         rawIn = asNumber(u.input_tokens) ?? rawIn;
         outTok = asNumber(u.output_tokens) ?? outTok;
@@ -205,7 +191,6 @@ async function* parseAnthropicSse(
     };
     const emitUsage = () =>
         usageChunk(rawIn + (cacheRead ?? 0) + (cacheCreate ?? 0), outTok, cacheRead, cacheCreate);
-
     for await (const f of iterSseJson(body, signal, idleMs)) {
         if (f.done) continue;
         const { ev, p } = f;
@@ -284,16 +269,13 @@ async function* parseAnthropicSse(
     if (!sawStop)
         throw new E.StreamInterruptedError("Anthropic Messages stream ended before message_stop");
 }
-
 export class AnthropicMessagesChannel implements ModelChannel {
     private readonly baseUrl: string;
     private readonly cfg: AnthropicMessagesChannelOptions;
-
     constructor(options: AnthropicMessagesChannelOptions = {}) {
         this.baseUrl = options.baseUrl ?? "https://api.anthropic.com";
         this.cfg = options;
     }
-
     stream(req: ModelStreamRequest): AsyncIterable<ModelStreamChunk> {
         const headers: Record<string, string> = makeHeaders(this.cfg, {
             "anthropic-version": this.cfg.anthropicVersion ?? "2023-06-01",

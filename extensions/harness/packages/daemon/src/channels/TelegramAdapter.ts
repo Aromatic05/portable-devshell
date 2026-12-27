@@ -1,29 +1,12 @@
 import type * as C from "@portable-devshell/harness-contracts";
 import { compactObj, formatErrorMessage } from "@portable-devshell/harness-driver-core";
-
-import {
-    BOT_TEST_TIMEOUT_MS,
-    createFallbackThread,
-    DEFAULT_SUBSCRIPTIONS,
-    MetricsTracker,
-    OUTBOUND_TIMEOUT_MS,
-    pickDefaults,
-    type AdapterDefaults,
-    type AdapterOutboundSendResult,
-    type BaseAdapterOptions,
-    type BotTestResult,
-    type ChannelAdapter,
-    type ChannelAdapterHost,
-    type ChannelAdapterMetrics,
-} from "./WebhookAdapter.js";
-
+import * as W from "./WebhookAdapter.js";
 const DEFAULT_TG_API_BASE = "https://api.telegram.org";
 const DEFAULT_TG_POLL_SECONDS = 25;
 const TG_MIN_BACKOFF_MS = 1_000;
 const TG_MAX_BACKOFF_MS = 15_000;
 const TG_MAX_CHARS = 3_800;
 const RAW_TG_TOKEN_RE = /^\d+:[A-Za-z0-9_-]{20,}$/u;
-
 export interface TelegramChat {
     readonly id: number | string;
     readonly type?: string;
@@ -50,7 +33,7 @@ export interface TelegramUpdate {
     readonly message?: TelegramMessage;
     readonly callback_query?: TelegramCallbackQuery;
 }
-export interface TelegramChannelAdapterOptions extends BaseAdapterOptions {
+export interface TelegramChannelAdapterOptions extends W.BaseAdapterOptions {
     readonly botTokenRef?: string;
     readonly apiBaseUrl?: string;
     readonly allowedChatIds?: readonly string[];
@@ -58,7 +41,6 @@ export interface TelegramChannelAdapterOptions extends BaseAdapterOptions {
     readonly disablePolling?: boolean;
     readonly pollTimeoutSeconds?: number;
 }
-
 const resolveTelegramToken = (
     tokenRef: string | undefined,
     env: Readonly<Record<string, string | undefined>>,
@@ -66,7 +48,6 @@ const resolveTelegramToken = (
     const ref = tokenRef?.trim();
     return ref ? env[ref]?.trim() || (RAW_TG_TOKEN_RE.test(ref) ? ref : undefined) : undefined;
 };
-
 const sleepAbortable = (ms: number, signal: AbortSignal): Promise<void> =>
     ms <= 0 || signal.aborted
         ? Promise.resolve()
@@ -82,8 +63,7 @@ const sleepAbortable = (ms: number, signal: AbortSignal): Promise<void> =>
               t.unref?.();
               signal.addEventListener("abort", onAbort, { once: true });
           });
-
-export class TelegramChannelAdapter implements ChannelAdapter {
+export class TelegramChannelAdapter implements W.ChannelAdapter {
     readonly id: string;
     readonly kind: C.ChannelKind = "telegram";
     readonly name: string;
@@ -91,22 +71,21 @@ export class TelegramChannelAdapter implements ChannelAdapter {
     readonly #apiBase: string;
     readonly #allowedList: readonly string[];
     readonly #allowedSet: ReadonlySet<string>;
-    readonly #defaults: AdapterDefaults;
+    readonly #defaults: W.AdapterDefaults;
     readonly #subs: ReadonlySet<C.BotEventSubscription>;
     readonly #fetch: typeof fetch;
     readonly #disablePolling: boolean;
     readonly #pollTimeoutSeconds: number;
     readonly #chatToThread = new Map<string, string>();
     readonly #threadToChat = new Map<string, string>();
-    readonly #metrics = new MetricsTracker();
-    #host?: ChannelAdapterHost;
+    readonly #metrics = new W.MetricsTracker();
+    #host?: W.ChannelAdapterHost;
     #connected = false;
     #runtimeStatus: C.BotRuntimeStatus = "stopped";
     #detail?: string;
     #abortCtrl?: AbortController;
     #pollPromise?: Promise<void>;
     #offset = 0;
-
     constructor(opts: TelegramChannelAdapterOptions) {
         this.id = opts.id;
         this.name = opts.name;
@@ -117,8 +96,8 @@ export class TelegramChannelAdapter implements ChannelAdapter {
         this.#apiBase = opts.apiBaseUrl?.trim().replace(/\/+$/u, "") || DEFAULT_TG_API_BASE;
         this.#allowedList = (opts.allowedChatIds ?? []).map((x) => x.trim()).filter(Boolean);
         this.#allowedSet = new Set(this.#allowedList);
-        this.#defaults = pickDefaults(opts);
-        this.#subs = new Set(opts.eventSubscriptions ?? DEFAULT_SUBSCRIPTIONS);
+        this.#defaults = W.pickDefaults(opts);
+        this.#subs = new Set(opts.eventSubscriptions ?? W.DEFAULT_SUBSCRIPTIONS);
         this.#fetch = opts.fetchImpl ?? opts.fetch ?? globalThis.fetch;
         this.#disablePolling = opts.disablePolling === true;
         this.#pollTimeoutSeconds = opts.pollTimeoutSeconds ?? DEFAULT_TG_POLL_SECONDS;
@@ -127,10 +106,9 @@ export class TelegramChannelAdapter implements ChannelAdapter {
             this.#detail = "Telegram bot token is not configured.";
         }
     }
-
     getMappedThreadId = (chatId: string): string | undefined => this.#chatToThread.get(chatId);
     getRuntimeStatus = (): C.BotRuntimeStatus => this.#runtimeStatus;
-    getMetrics = (): ChannelAdapterMetrics => this.#metrics.snapshot();
+    getMetrics = (): W.ChannelAdapterMetrics => this.#metrics.snapshot();
     getStatus = (): C.ChannelAdapterStatus => ({
         id: this.id,
         kind: this.kind,
@@ -138,8 +116,7 @@ export class TelegramChannelAdapter implements ChannelAdapter {
         connected: this.#connected,
         ...compactObj({ detail: this.#detail }),
     });
-
-    async start(host: ChannelAdapterHost): Promise<void> {
+    async start(host: W.ChannelAdapterHost): Promise<void> {
         this.#host = host;
         if (!this.#token) {
             this.#connected = false;
@@ -158,7 +135,6 @@ export class TelegramChannelAdapter implements ChannelAdapter {
             this.#pollPromise = this.#runPollLoop(this.#abortCtrl.signal).catch(() => undefined);
         }
     }
-
     async stop(): Promise<void> {
         this.#connected = false;
         if (this.#runtimeStatus === "running") {
@@ -171,8 +147,7 @@ export class TelegramChannelAdapter implements ChannelAdapter {
         this.#pollPromise = undefined;
         this.#host = undefined;
     }
-
-    async test(): Promise<BotTestResult> {
+    async test(): Promise<W.BotTestResult> {
         if (!this.#token)
             return {
                 ok: false,
@@ -182,7 +157,7 @@ export class TelegramChannelAdapter implements ChannelAdapter {
         try {
             const res = await this.#fetch(`${this.#apiBase}/bot${this.#token}/getMe`, {
                 method: "GET",
-                signal: AbortSignal.timeout(BOT_TEST_TIMEOUT_MS),
+                signal: AbortSignal.timeout(W.BOT_TEST_TIMEOUT_MS),
             });
             const body = (await res.json().catch(() => undefined)) as
                 | {
@@ -208,18 +183,16 @@ export class TelegramChannelAdapter implements ChannelAdapter {
             return { ok: false, detail: formatErrorMessage(error), status: "error" };
         }
     }
-
     async handleTelegramUpdate(update: TelegramUpdate): Promise<void> {
         if (!this.#host) return;
         if (update.callback_query) await this.#handleCallbackQuery(update.callback_query);
         else if (update.message) await this.#handleMessage(update.message);
     }
-
     async sendMessage(
         targetChatId: string | undefined,
         text: string,
         parseMode?: "plain" | "markdown",
-    ): Promise<AdapterOutboundSendResult> {
+    ): Promise<W.AdapterOutboundSendResult> {
         const chatId = targetChatId?.trim() || this.#allowedList[0];
         if (!chatId)
             return {
@@ -248,7 +221,6 @@ export class TelegramChannelAdapter implements ChannelAdapter {
                 : (this.#metrics.lastError ?? `Failed to send Telegram message to chat ${chatId}.`),
         };
     }
-
     async onEvent(envelope: C.StoredEventEnvelope): Promise<void> {
         if (!this.#connected || !this.#token) return;
         const ev = envelope.event;
@@ -327,12 +299,10 @@ export class TelegramChannelAdapter implements ChannelAdapter {
                 );
         }
     }
-
     #isAllowed = (chatId: string): boolean =>
         this.#allowedSet.size === 0 || this.#allowedSet.has(chatId);
     #resolveChat = (threadId: string): string | undefined =>
         this.#threadToChat.get(threadId) ?? this.#allowedList[0];
-
     async #handleCallbackQuery(cq: TelegramCallbackQuery): Promise<void> {
         if (!this.#host) return;
         const chatId = cq.message?.chat?.id !== undefined ? String(cq.message.chat.id) : undefined;
@@ -360,7 +330,6 @@ export class TelegramChannelAdapter implements ChannelAdapter {
             await this.#answerCallback(cq.id, `Failed: ${msg.slice(0, 120)}`);
         }
     }
-
     async #handleMessage(msg: TelegramMessage): Promise<void> {
         if (!this.#host) return;
         const chatId = msg.chat?.id !== undefined ? String(msg.chat.id) : undefined;
@@ -452,7 +421,7 @@ export class TelegramChannelAdapter implements ChannelAdapter {
                 threadId = undefined;
             }
             if (!threadId) {
-                threadId = await createFallbackThread(
+                threadId = await W.createFallbackThread(
                     this.#host,
                     this.#defaults,
                     undefined,
@@ -477,7 +446,6 @@ export class TelegramChannelAdapter implements ChannelAdapter {
             this.#metrics.record("in", false, formatErrorMessage(error), undefined, false);
         }
     }
-
     async #sendTg(
         chatId: string,
         text: string,
@@ -496,7 +464,7 @@ export class TelegramChannelAdapter implements ChannelAdapter {
                     ...(parseMode === "markdown" ? { parse_mode: "Markdown" } : {}),
                     ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
                 },
-                OUTBOUND_TIMEOUT_MS,
+                W.OUTBOUND_TIMEOUT_MS,
             );
             this.#metrics.record(
                 "out",
@@ -512,7 +480,6 @@ export class TelegramChannelAdapter implements ChannelAdapter {
             return false;
         }
     }
-
     #tgPost = (method: string, body: unknown, timeoutMs: number) =>
         this.#fetch(`${this.#apiBase}/bot${this.#token}/${method}`, {
             method: "POST",
@@ -520,16 +487,14 @@ export class TelegramChannelAdapter implements ChannelAdapter {
             body: JSON.stringify(body),
             signal: AbortSignal.timeout(timeoutMs),
         });
-
     async #answerCallback(callbackQueryId: string, text?: string): Promise<void> {
         if (!this.#token) return;
         await this.#tgPost(
             "answerCallbackQuery",
             { callback_query_id: callbackQueryId, ...compactObj({ text }) },
-            BOT_TEST_TIMEOUT_MS,
+            W.BOT_TEST_TIMEOUT_MS,
         ).catch(() => undefined);
     }
-
     async #runPollLoop(signal: AbortSignal): Promise<void> {
         let backoff = TG_MIN_BACKOFF_MS;
         while (!signal.aborted && this.#connected && this.#token) {

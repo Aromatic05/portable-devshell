@@ -5,18 +5,15 @@ import * as E from "../ModelErrors.js";
 import { ABORT_MSG, type HttpChannelConfig, type ModelStreamChunk } from "./Types.js";
 
 export const DEFAULT_SSE_IDLE_TIMEOUT_MS = 90_000;
-
 export interface SseEvent {
     event?: string;
     data: string;
 }
-
 export type SseParser = (
     s: ReadableStream<Uint8Array>,
     sig: AbortSignal,
     idleMs?: number,
 ) => AsyncIterable<ModelStreamChunk>;
-
 function parseSseBlock(block: string): SseEvent | undefined {
     let event: string | undefined;
     const data: string[] = [];
@@ -31,7 +28,6 @@ function parseSseBlock(block: string): SseEvent | undefined {
     }
     return data.length ? { event, data: data.join("\n") } : undefined;
 }
-
 async function readChunk(
     reader: ReadableStreamDefaultReader<Uint8Array>,
     signal?: AbortSignal,
@@ -72,7 +68,6 @@ async function readChunk(
         );
     });
 }
-
 export async function* parseSseStream(
     stream: ReadableStream<Uint8Array>,
     signal?: AbortSignal,
@@ -123,7 +118,6 @@ export async function* parseSseStream(
         reader.releaseLock();
     }
 }
-
 export async function* iterSseJson(
     body: ReadableStream<Uint8Array>,
     signal: AbortSignal,
@@ -143,7 +137,6 @@ export async function* iterSseJson(
         }
     }
 }
-
 export async function* runHttpSse(
     cfg: HttpChannelConfig,
     req: {

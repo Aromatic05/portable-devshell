@@ -6,21 +6,14 @@ import { basename, join, resolve } from "node:path";
 import type { WorktreeSpec, WorktreeSubmodulesMode } from "@portable-devshell/harness-contracts";
 import { compactObj } from "@portable-devshell/harness-driver-core";
 
-import {
-    CHECKPOINT_REF_PREFIX,
-    isStrictSubpath,
-    sanitizeRefSegment,
-    split0,
-    validateGitRefName,
-    type GitCommandOutput,
-} from "./GitParsers.js";
-
+import * as G from "./GitParsers.js";
+const { CHECKPOINT_REF_PREFIX, isStrictSubpath, sanitizeRefSegment, split0, validateGitRefName } =
+    G;
 const TARGETED_RESTORE_MAX_PATHS = 512;
-
 export interface WorktreeCheckpointHost {
     readonly remote: boolean;
     readonly worktreesRoot?: string;
-    git(cwd: string, args: readonly string[], env?: NodeJS.ProcessEnv): Promise<GitCommandOutput>;
+    git(cwd: string, args: readonly string[], env?: NodeJS.ProcessEnv): Promise<G.GitCommandOutput>;
     isGitRepo(repoPath: string): Promise<boolean>;
     requireRepo(repoPath: string): Promise<void>;
     validatePathsInRepo(
@@ -29,7 +22,6 @@ export interface WorktreeCheckpointHost {
         requireNonEmpty: boolean,
     ): string[];
 }
-
 async function withTempIndex<T>(
     prefix: string,
     extraEnv: Record<string, string>,
@@ -46,7 +38,6 @@ async function withTempIndex<T>(
         await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
     }
 }
-
 export async function createWorktreeOp(
     host: WorktreeCheckpointHost,
     repoPath: string,
@@ -102,7 +93,6 @@ export async function createWorktreeOp(
             .catch(() => undefined);
     return { branch: safeBranch, path: resolved, ...compactObj({ baseRef: safeBase }) };
 }
-
 export async function restoreMissingWorktreeOp(
     host: WorktreeCheckpointHost,
     repoPath: string,
@@ -142,7 +132,6 @@ export async function restoreMissingWorktreeOp(
         return false;
     }
 }
-
 export async function removeWorktreeOp(
     host: WorktreeCheckpointHost,
     repoPath: string,
@@ -181,7 +170,6 @@ export async function removeWorktreeOp(
     }
     await rm(resolved, { recursive: true, force: true }).catch(() => undefined);
 }
-
 export async function captureCheckpointOp(
     host: WorktreeCheckpointHost,
     repoPath: string,
@@ -226,7 +214,6 @@ export async function captureCheckpointOp(
         },
     );
 }
-
 export async function restoreCheckpointOp(
     host: WorktreeCheckpointHost,
     repoPath: string,

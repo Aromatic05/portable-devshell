@@ -22,12 +22,10 @@ import type {
     ThreadRecord,
 } from "./domain/Workspace.js";
 import type { InstanceStatusEntry } from "./protocol/Snapshots.js";
-
 export interface ReplayCursor {
     eventLogId: string;
     seq: number;
 }
-
 export type HarnessEvent =
     | { type: "project.upserted"; project: ProjectRecord }
     | { type: "project.deleted"; projectId: string }
@@ -155,7 +153,6 @@ export type HarnessEvent =
           readonly threadId: string;
           readonly steps: readonly ThreadPlanStep[];
       };
-
 export interface StoredEventEnvelope {
     seq: number;
     eventLogId: string;

@@ -162,7 +162,6 @@ async function readSafeSkillFile(
         return undefined;
     }
 }
-
 export class SkillScanner {
     readonly #homeDir: string;
     readonly #cacheTtlMs: number;

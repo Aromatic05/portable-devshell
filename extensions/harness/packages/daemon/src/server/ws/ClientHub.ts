@@ -3,13 +3,12 @@ import { compactObj } from "@portable-devshell/harness-driver-core";
 import type { Endpoint, Event, Host, Port, Rpc, WebServerChannel } from "@portable-devshell/shared";
 import { WebSocket } from "ws";
 
-import type { HarnessOrchestrator } from "../../Orchestrator.js";
+import type { HarnessOrchestrator } from "../../orchestrator/Orchestrator.js";
 
 const MAX_REPLAY_EVENTS = 1_000;
 const MAX_REPLAY_BYTES = 2 * 1024 * 1024;
 const WS_CHUNK_BYTES = 1 * 1024 * 1024;
 const DELTA_COALESCE_MS = 32;
-
 export interface ClientSubscriptionState {
     readonly socket: WebSocket;
     alive: boolean;
@@ -32,7 +31,6 @@ export interface TerminalClientHandle {
     readonly socket: WebSocket;
     alive: boolean;
 }
-
 const fitsBudget = (ev: readonly C.StoredEventEnvelope[]): boolean =>
     ev.length <= MAX_REPLAY_EVENTS &&
     (ev.length === 0 || Buffer.byteLength(JSON.stringify(ev), "utf8") <= MAX_REPLAY_BYTES);
@@ -44,7 +42,6 @@ const matchesSub = (
     threadId: string | undefined,
 ): boolean =>
     (isShell && c.subscribedShell) || Boolean(threadId && c.subscribedThreads.has(threadId));
-
 export class ClientHub {
     readonly #orch: HarnessOrchestrator;
     readonly clients = new Set<WsClientSession>();
@@ -52,18 +49,15 @@ export class ClientHub {
     readonly terminalClients = new Set<TerminalClientHandle>();
     #deltaTimer?: ReturnType<typeof setTimeout>;
     #deltaQueue: C.StoredEventEnvelope[] = [];
-
     constructor(orch: HarnessOrchestrator) {
         this.#orch = orch;
     }
-
     async resolveShellSub(cursor?: C.ReplayCursor) {
         const replayed = this.#tryReplay(cursor);
         if (replayed) return { events: replayed };
         const snapshot = await this.#orch.getShellSnapshot();
         return { snapshot, events: this.#getCatchup(snapshot.eventLogId, snapshot.seq) };
     }
-
     async resolveThreadSub(threadId: string, cursor?: C.ReplayCursor) {
         const replayed = this.#tryReplay(cursor, threadId);
         if (replayed) return { events: replayed };
@@ -72,7 +66,6 @@ export class ClientHub {
             ? { snapshot, events: this.#getCatchup(snapshot.eventLogId, snapshot.seq, threadId) }
             : {};
     }
-
     broadcastEnvelope(env: C.StoredEventEnvelope): void {
         if (env.event.type !== "item.delta") {
             this.#flushDeltaQueue();
@@ -106,7 +99,6 @@ export class ClientHub {
             this.#deltaTimer.unref?.();
         }
     }
-
     sendWsChunked(s: WsClientSession, events: readonly C.StoredEventEnvelope[]): void {
         let batch: C.StoredEventEnvelope[] = [];
         let bytes = 64;
@@ -122,7 +114,6 @@ export class ClientHub {
         }
         if (batch.length) this.sendWs(s, { type: "event_delta", events: batch });
     }
-
     sendWs(s: WsClientSession, msg: C.WsServerMessage): void {
         if (s.socket.readyState !== WebSocket.OPEN) return;
         try {
@@ -131,7 +122,6 @@ export class ClientHub {
             /* ignore */
         }
     }
-
     reapDeadClients(): void {
         const reap = <T extends { socket: WebSocket; alive: boolean }>(
             set: Set<T>,
@@ -161,7 +151,6 @@ export class ClientHub {
         reap(this.rpcClients, (c) => c.close());
         reap(this.terminalClients, (c) => this.terminalClients.delete(c));
     }
-
     closeAll(): void {
         if (this.#deltaTimer) {
             clearTimeout(this.#deltaTimer);
@@ -180,7 +169,6 @@ export class ClientHub {
         for (const rc of [...this.rpcClients]) rc.close();
         this.rpcClients.clear();
     }
-
     #listReplayable(
         eventLogId: string,
         seq: number,
@@ -194,18 +182,15 @@ export class ClientHub {
         const evs = threadId ? r.events : r.events.filter(isShellEvent);
         return fitsBudget(evs) ? evs : undefined;
     }
-
     #tryReplay = (
         cursor: C.ReplayCursor | undefined,
         threadId?: string,
     ): C.StoredEventEnvelope[] | undefined =>
         cursor ? this.#listReplayable(cursor.eventLogId, cursor.seq, threadId) : undefined;
-
     #getCatchup = (eventLogId: string, seq: number, threadId?: string): C.StoredEventEnvelope[] =>
         this.#orch.store.latestSeq <= seq
             ? []
             : (this.#listReplayable(eventLogId, seq, threadId) ?? []);
-
     #flushDeltaQueue(): void {
         if (this.#deltaTimer) {
             clearTimeout(this.#deltaTimer);
@@ -216,7 +201,6 @@ export class ClientHub {
         this.#deltaQueue = [];
         this.#dispatchBatch(batch);
     }
-
     #dispatchBatch(events: readonly C.StoredEventEnvelope[]): void {
         const filterFor = (sub: ClientSubscriptionState) =>
             events.filter((e) => matchesSub(sub, isShellEvent(e), e.threadId));

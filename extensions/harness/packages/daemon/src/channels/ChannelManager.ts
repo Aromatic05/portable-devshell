@@ -1,19 +1,10 @@
 import type * as C from "@portable-devshell/harness-contracts";
 import { compactObj, formatErrorMessage } from "@portable-devshell/harness-driver-core";
 
-import type { EffectWorker } from "../EffectWorker.js";
+import type { EffectWorker } from "../orchestrator/EffectWorker.js";
 import type { EventStore } from "../storage/EventStore.js";
 import { TelegramChannelAdapter } from "./TelegramAdapter.js";
-import {
-    WebhookChannelAdapter,
-    type BotAdapterFactory,
-    type BotTestResult,
-    type ChannelAdapter,
-    type ChannelAdapterHost,
-    type InboundChannelMessageInput,
-    type InboundChannelMessageRouteResult,
-} from "./WebhookAdapter.js";
-
+import * as W from "./WebhookAdapter.js";
 type CfgFieldTuple = readonly [string, string, string, boolean?, boolean?];
 const ADAPTER_SPECS: ReadonlyArray<
     readonly [C.ChannelKind, string, string, boolean, boolean, readonly CfgFieldTuple[]]
@@ -71,7 +62,6 @@ const ADAPTER_SPECS: ReadonlyArray<
         ],
     ],
 ];
-
 export const BUILTIN_BOT_ADAPTERS: readonly C.BotAdapterDescriptor[] = ADAPTER_SPECS.map(
     ([kind, label, description, implemented, supportsApprovals, fields]) => ({
         kind,
@@ -90,34 +80,30 @@ export const BUILTIN_BOT_ADAPTERS: readonly C.BotAdapterDescriptor[] = ADAPTER_S
         })),
     }),
 );
-
 export interface ChannelManagerOptions {
     readonly env?: Readonly<Record<string, string | undefined>>;
     readonly fetch?: typeof fetch;
     readonly disableTelegramPolling?: boolean;
     readonly onInboundChannelMessage?: (
-        input: InboundChannelMessageInput,
-    ) => Promise<InboundChannelMessageRouteResult>;
+        input: W.InboundChannelMessageInput,
+    ) => Promise<W.InboundChannelMessageRouteResult>;
 }
-
 interface ManagedBotRuntime {
     config?: C.BotConfigRecord;
-    adapter?: ChannelAdapter;
+    adapter?: W.ChannelAdapter;
     manual?: boolean;
     status: C.BotRuntimeStatus;
     detail?: string;
     lastError?: string;
 }
-
 export class ChannelManager {
     readonly #store: EventStore;
     readonly #effects: EffectWorker;
     readonly #runtimes = new Map<string, ManagedBotRuntime>();
     readonly #descriptors = new Map<C.ChannelKind, C.BotAdapterDescriptor>();
-    readonly #factories = new Map<C.ChannelKind, BotAdapterFactory>();
-    #host?: ChannelAdapterHost;
+    readonly #factories = new Map<C.ChannelKind, W.BotAdapterFactory>();
+    #host?: W.ChannelAdapterHost;
     #unsubscribeStore?: () => void;
-
     constructor(
         store: EventStore,
         effects: EffectWorker,
@@ -145,7 +131,7 @@ export class ChannelManager {
         this.#factories.set(
             "webhook",
             (c) =>
-                new WebhookChannelAdapter({
+                new W.WebhookChannelAdapter({
                     ...common(c),
                     fetch: fetchImpl,
                     ...compactObj({
@@ -175,30 +161,29 @@ export class ChannelManager {
             ...compactObj({ onInboundChannelMessage: options.onInboundChannelMessage }),
         };
     }
-
     setInboundMessageHandler(
-        handler: (input: InboundChannelMessageInput) => Promise<InboundChannelMessageRouteResult>,
+        handler: (
+            input: W.InboundChannelMessageInput,
+        ) => Promise<W.InboundChannelMessageRouteResult>,
     ): void {
         if (this.#host) this.#host = { ...this.#host, onInboundChannelMessage: handler };
     }
-    registerAdapter = (adapter: ChannelAdapter): void => {
+    registerAdapter = (adapter: W.ChannelAdapter): void => {
         this.#runtimes.set(adapter.id, { adapter, manual: true, status: "stopped" });
     };
-    getAdapter = (id: string): ChannelAdapter | undefined => this.#runtimes.get(id)?.adapter;
+    getAdapter = (id: string): W.ChannelAdapter | undefined => this.#runtimes.get(id)?.adapter;
     listAdapterDescriptors = (): C.BotAdapterDescriptor[] => [...this.#descriptors.values()];
-
     #unimplementedDetail(kind: C.ChannelKind): string {
         const d = this.#descriptors.get(kind);
         return d
             ? `${d.label} adapter is a framework slot and not yet implemented.`
             : `Adapter kind "${kind}" is not registered.`;
     }
-    #createAdapter(config: C.BotConfigRecord): ChannelAdapter | undefined {
+    #createAdapter(config: C.BotConfigRecord): W.ChannelAdapter | undefined {
         const d = this.#descriptors.get(config.kind);
         const f = this.#factories.get(config.kind);
         return d?.implemented && f ? f(config) : undefined;
     }
-
     async sendOutboundMessage(
         channelId: string,
         targetChatId: string | undefined,
@@ -232,8 +217,7 @@ export class ChannelManager {
             ...compactObj({ targetChatId: res.targetChatId ?? targetChatId }),
         };
     }
-
-    async loadFromStore(host?: ChannelAdapterHost): Promise<void> {
+    async loadFromStore(host?: W.ChannelAdapterHost): Promise<void> {
         if (host) this.#host = host;
         const configs = this.#store.listBotConfigs();
         const activeIds = new Set(configs.map((c) => c.id));
@@ -241,7 +225,6 @@ export class ChannelManager {
             if (!rt.manual && !activeIds.has(id)) await this.removeBot(id);
         for (const c of configs) await this.syncBot(c);
     }
-
     async syncBot(config: C.BotConfigRecord): Promise<C.BotStatusEntry> {
         await this.#runtimes
             .get(config.id)
@@ -275,15 +258,13 @@ export class ChannelManager {
             return setRt({ config, status: "error", detail: msg, lastError: msg });
         }
     }
-
     async removeBot(botId: string): Promise<void> {
         const rt = this.#runtimes.get(botId);
         if (!rt || rt.manual) return;
         await rt.adapter?.stop().catch(() => undefined);
         this.#runtimes.delete(botId);
     }
-
-    async testBot(botId: string): Promise<BotTestResult> {
+    async testBot(botId: string): Promise<W.BotTestResult> {
         const cfg = this.#store.getBotConfig(botId) ?? this.#runtimes.get(botId)?.config;
         if (!cfg) return { ok: false, detail: `Bot "${botId}" not found.`, status: "error" };
         if (!this.#descriptors.get(cfg.kind)?.implemented)
@@ -309,7 +290,6 @@ export class ChannelManager {
             status: rt?.status ?? "stopped",
         };
     }
-
     listBotStatuses(): C.BotStatusEntry[] {
         return this.#store.listBotConfigs().map((config) => {
             const rt = this.#runtimes.get(config.id);
@@ -329,7 +309,6 @@ export class ChannelManager {
             };
         });
     }
-
     onEvent(envelope: C.StoredEventEnvelope): void {
         if (envelope.event.type === "item.delta") return;
         for (const rt of this.#runtimes.values()) {
@@ -341,7 +320,6 @@ export class ChannelManager {
                 .catch(() => undefined);
         }
     }
-
     async start(): Promise<void> {
         if (!this.#host) return;
         for (const rt of this.#runtimes.values())
@@ -350,7 +328,6 @@ export class ChannelManager {
         this.#unsubscribeStore?.();
         this.#unsubscribeStore = this.#store.subscribe((env) => this.onEvent(env));
     }
-
     async stop(): Promise<void> {
         this.#unsubscribeStore?.();
         this.#unsubscribeStore = undefined;
@@ -363,7 +340,6 @@ export class ChannelManager {
                 }),
         );
     }
-
     listStatuses(): C.ChannelAdapterStatus[] {
         const map = new Map<string, C.ChannelAdapterStatus>();
         for (const rt of this.#runtimes.values())
@@ -378,7 +354,6 @@ export class ChannelManager {
             });
         return [...map.values()];
     }
-
     async handleInboundWebhook(
         channelId: string,
         payload: C.JsonValue,
@@ -388,7 +363,6 @@ export class ChannelManager {
         if (!adapter?.handleWebhook) throw new Error(`Webhook channel "${channelId}" not found.`);
         return await adapter.handleWebhook(payload, headers);
     }
-
     #toEntry(rt: ManagedBotRuntime, config: C.BotConfigRecord): C.BotStatusEntry {
         const st = rt.adapter?.getStatus();
         const metrics = rt.adapter?.getMetrics?.();

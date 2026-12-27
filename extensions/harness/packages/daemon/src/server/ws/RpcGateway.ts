@@ -4,7 +4,7 @@ import { compactObj, isRecord } from "@portable-devshell/harness-driver-core";
 import { Endpoint, Event, Rpc, WebServerChannel, type RpcContext } from "@portable-devshell/shared";
 import type { RawData, WebSocket } from "ws";
 
-import type { HarnessOrchestrator } from "../../Orchestrator.js";
+import type { HarnessOrchestrator } from "../../orchestrator/Orchestrator.js";
 import { errInfo, parseCursor, rawToStr } from "../HttpUtils.js";
 
 import type { ClientHub, RpcClientSession, WsClientSession } from "./ClientHub.js";
@@ -12,14 +12,12 @@ import type { ClientHub, RpcClientSession, WsClientSession } from "./ClientHub.j
 export const HARNESS_DEVSHELL_RPC_SUBPROTOCOL = "portable-devshell-harness-v1" as const;
 export const HARNESS_RPC_PORT = "harness" as const;
 export const HARNESS_RPC_SERVER_HOST = "harness-daemon" as const;
-
 const helloPayload = (orch: HarnessOrchestrator, serverVersion: string) => ({
     protocolVersion: HARNESS_PROTOCOL_VERSION,
     serverVersion,
     eventLogId: orch.store.eventLogId,
     latestSeq: orch.store.latestSeq,
 });
-
 export function attachWsClient(
     hub: ClientHub,
     orch: HarnessOrchestrator,
@@ -44,7 +42,6 @@ export function attachWsClient(
     socket.on("close", () => hub.clients.delete(s));
     socket.on("error", () => hub.clients.delete(s));
 }
-
 async function handleWsMessage(
     hub: ClientHub,
     orch: HarnessOrchestrator,
@@ -105,7 +102,6 @@ async function handleWsMessage(
         }
     }
 }
-
 export function attachRpcClient(
     hub: ClientHub,
     orch: HarnessOrchestrator,

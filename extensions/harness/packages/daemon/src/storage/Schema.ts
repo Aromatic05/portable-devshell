@@ -7,14 +7,12 @@ import { compactObj } from "@portable-devshell/harness-driver-core";
 export type DbRow = Record<string, unknown>;
 type ColKind = "s" | "s?" | "sr?" | "n" | "n?" | "b" | "b1" | "b?" | "bt" | "j" | "j?";
 type ParsedField = readonly [string, ColKind, string, string | undefined];
-
 export interface EntitySchema {
     readonly pk: string;
     readonly skip: readonly string[];
     readonly custom?: Readonly<Record<string, string>>;
     readonly fields: readonly ParsedField[];
 }
-
 export const ACTIVE_RUN_STATES: readonly C.RunState[] = [
     "queued",
     "starting",
@@ -36,7 +34,6 @@ export const MAX_TOOL_CALL_OUTPUT_BYTES = 512 * 1024;
 const TOOL_OUTPUT_HEAD_BYTES = 64 * 1024;
 const TOOL_OUTPUT_TRUNCATION_MARKER =
     "\n... [tool output truncated to stay within 512KB cap] ...\n";
-
 export const str = (v: unknown): string => (typeof v === "string" ? v : "");
 export const optStr = (v: unknown): string | undefined =>
     typeof v === "string" && v.length > 0 ? v : undefined;
@@ -51,7 +48,6 @@ export const toJsonCol = (v: unknown): string | null =>
     v !== undefined ? JSON.stringify(v) : null;
 export const escapeLike = (v: string): string => v.replace(/[\\%_]/gu, (ch) => `\\${ch}`);
 const snake = (k: string): string => k.replace(/[A-Z]/gu, (c) => `_${c.toLowerCase()}`);
-
 export const toFtsQuery = (q: string): string =>
     [...q.matchAll(/"([^"]+)"|([^\s"]+)/gu)]
         .flatMap(([, phrase, word]) =>
@@ -67,7 +63,6 @@ export const toFtsQuery = (q: string): string =>
                       .map((t) => `"${t}"*`),
         )
         .join(" AND ");
-
 export function stripDiffSummaryPatch(item: C.StepItem): C.StepItem {
     if (item.kind !== "diff_summary" || !item.files.some((f) => f.patch !== undefined)) return item;
     return {
@@ -75,7 +70,6 @@ export function stripDiffSummaryPatch(item: C.StepItem): C.StepItem {
         files: item.files.map(({ path, additions, deletions }) => ({ path, additions, deletions })),
     };
 }
-
 export function extractItemIndexText(item: C.StepItem): string {
     if (item.kind === "tool_call")
         return `${item.toolName} ${item.output ?? ""} ${item.error ?? ""}`.slice(0, 8_000);
@@ -85,7 +79,6 @@ export function extractItemIndexText(item: C.StepItem): string {
     if (item.kind === "diff_summary") return item.files.map((f) => f.path).join(" ");
     return item.text;
 }
-
 function buildSchema(
     pk: string,
     skipCsv: string,
@@ -104,7 +97,6 @@ function buildSchema(
     });
     return { pk, skip: skipCsv ? skipCsv.split(",") : [], fields, ...(custom ? { custom } : {}) };
 }
-
 export function encodeEntity(obj: object, schema: EntitySchema): Record<string, SQLInputValue> {
     const src = obj as Record<string, unknown>;
     const cols: Record<string, SQLInputValue> = {};
@@ -117,7 +109,6 @@ export function encodeEntity(obj: object, schema: EntitySchema): Record<string, 
     }
     return cols;
 }
-
 const DECODERS: Record<ColKind, (v: unknown, fb?: string) => unknown> = {
     s: (v, fb) => (fb !== undefined ? (optStr(v) ?? fb) : str(v)),
     "s?": optStr,
@@ -131,7 +122,6 @@ const DECODERS: Record<ColKind, (v: unknown, fb?: string) => unknown> = {
     j: json,
     "j?": optJson,
 };
-
 export function decodeEntity<T>(row: DbRow, schema: EntitySchema): T {
     const out: Record<string, unknown> = {};
     for (const [k, kind, col, fb] of schema.fields) {
@@ -140,7 +130,6 @@ export function decodeEntity<T>(row: DbRow, schema: EntitySchema): T {
     }
     return out as T;
 }
-
 export const SCHEMAS = {
     projects: buildSchema(
         "id",
@@ -205,9 +194,7 @@ export const SCHEMAS = {
         "id:s threadId:s channelId:s label:s? targetChatId:s? allowedChatIds:j? inboundEnabled:b1 outboundEnabled:b1 replyMode:s:reply_mode:fallback createdAt:s updatedAt:s",
     ),
 } as const satisfies Record<string, EntitySchema>;
-
 export type SchemaTable = keyof typeof SCHEMAS;
-
 function sliceUtf8(buf: Buffer, maxBytes: number, fromEnd: boolean): string {
     if (buf.byteLength <= maxBytes) return buf.toString("utf8");
     if (!fromEnd) {
@@ -219,7 +206,6 @@ function sliceUtf8(buf: Buffer, maxBytes: number, fromEnd: boolean): string {
     while (start < buf.byteLength && (buf[start]! & 0xc0) === 0x80) start += 1;
     return buf.subarray(start).toString("utf8");
 }
-
 export function capToolCallOutput(text: string): string {
     const buf = Buffer.from(text, "utf8");
     if (buf.byteLength <= MAX_TOOL_CALL_OUTPUT_BYTES) return text;
@@ -228,14 +214,12 @@ export function capToolCallOutput(text: string): string {
     const tail = Math.max(0, MAX_TOOL_CALL_OUTPUT_BYTES - head - markerBytes);
     return `${sliceUtf8(buf, head, false)}${TOOL_OUTPUT_TRUNCATION_MARKER}${sliceUtf8(buf, tail, true)}`;
 }
-
 const OPTIONAL_GLOBAL_SETTING_KEYS = [
     "titleInstructions",
     "globalPrompt",
     "textGenDriverInstanceId",
     "textGenModel",
 ] as const;
-
 export function mergeGlobalSettings(
     raw: Partial<C.GlobalSettings> | undefined,
     updatedAt?: string,
@@ -254,7 +238,6 @@ export function mergeGlobalSettings(
     if (ts !== undefined) out.updatedAt = ts;
     return out as unknown as C.GlobalSettings;
 }
-
 function driverRank(c: C.DriverInstanceConfig): number {
     if (c.driver === "native") return 0;
     if (c.driver === "codex") return 1;
@@ -265,7 +248,6 @@ function driverRank(c: C.DriverInstanceConfig): number {
     }
     return 5;
 }
-
 export const compareDriverConfigs = (
     a: C.DriverInstanceConfig,
     b: C.DriverInstanceConfig,
@@ -275,15 +257,12 @@ export const compareDriverConfigs = (
             ? -1
             : 1
         : driverRank(a) - driverRank(b) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
-
 export const orderDriverConfigs = (
     configs: readonly C.DriverInstanceConfig[],
 ): C.DriverInstanceConfig[] => [...configs].sort(compareDriverConfigs);
-
 export const orderDriverStatuses = (
     entries: readonly C.DriverStatusEntry[],
 ): C.DriverStatusEntry[] => [...entries].sort((a, b) => compareDriverConfigs(a.config, b.config));
-
 export function buildDefaultDriverConfigs(
     env: Readonly<Record<string, string | undefined>>,
 ): C.DriverInstanceConfig[] {
@@ -362,12 +341,10 @@ export function buildDefaultDriverConfigs(
         },
     ];
 }
-
 export const COLUMN_MIGRATIONS =
     "projects:is_scratch:INTEGER NOT NULL DEFAULT 0|projects:default_model:TEXT|projects:default_execution_mode:TEXT|projects:default_approval_profile:TEXT|projects:default_reasoning_effort:TEXT|projects:allowed_instances_json:TEXT|projects:attached_environments_json:TEXT|projects:worktree_base_ref:TEXT|projects:worktree_submodules:TEXT|projects:worktree_sparse_patterns_path:TEXT|projects:worktree_retention_limit:INTEGER|projects:text_gen_driver_instance_id:TEXT|projects:text_gen_model:TEXT|projects:approval_rules_json:TEXT|projects:scripts_json:TEXT|threads:pinned:INTEGER NOT NULL DEFAULT 0|threads:unread:INTEGER NOT NULL DEFAULT 0|threads:is_side_chat:INTEGER NOT NULL DEFAULT 0|threads:forked_from_thread_id:TEXT|threads:forked_from_turn_id:TEXT|threads:group_id:TEXT|threads:group_name:TEXT|threads:snoozed_until:TEXT|threads:reasoning_effort:TEXT|threads:approval_profile:TEXT|threads:capability_boundary_json:TEXT|threads:context_window:INTEGER|threads:total_tokens:INTEGER|threads:latest_input_tokens:INTEGER|threads:latest_cached_tokens:INTEGER|threads:latest_output_tokens:INTEGER|threads:prompt_cache_expires_at:TEXT|threads:usage_limit_reset_at:TEXT|threads:usage_limit_auto_resume:INTEGER|threads:restart_note:TEXT|threads:linked_pr_url:TEXT|threads:suggested_prompt:TEXT|threads:available_commands_json:TEXT|threads:compaction_summary:TEXT|threads:compacted_up_to_seq:INTEGER|threads:pending_handoff_json:TEXT|threads:is_bot:INTEGER NOT NULL DEFAULT 0|threads:bot_persona_json:TEXT|threads:plan_steps_json:TEXT|turns:reasoning_effort:TEXT|turns:approval_profile:TEXT|turns:is_compaction:INTEGER NOT NULL DEFAULT 0|approvals:suggested_rule_json:TEXT|questions:answer_attachments_json:TEXT"
         .split("|")
         .map((s) => s.split(":") as [string, string, string]);
-
 export const SCHEMA_DDL = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, event_log_id TEXT NOT NULL, timestamp TEXT NOT NULL, project_id TEXT, sid TEXT, thread_id TEXT, event_type TEXT NOT NULL, payload TEXT NOT NULL);
@@ -415,7 +392,6 @@ CREATE TABLE IF NOT EXISTS channel_bindings (id TEXT PRIMARY KEY, thread_id TEXT
 CREATE INDEX IF NOT EXISTS idx_channel_bindings_thread ON channel_bindings(thread_id);
 CREATE INDEX IF NOT EXISTS idx_channel_bindings_channel ON channel_bindings(channel_id);
 `;
-
 export class SqlDb {
     ftsAvailable = false;
     constructor(readonly raw: DatabaseSync) {}

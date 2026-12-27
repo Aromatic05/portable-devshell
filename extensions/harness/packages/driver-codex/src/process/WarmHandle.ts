@@ -14,7 +14,6 @@ export const CODEX_STRICT_DISABLED_FEATURES: readonly string[] = [
     "image_generation",
     "sleep_tool",
 ];
-
 export const CODEX_DEFAULT_SLASH_COMMANDS: readonly C.SlashCommandDescriptor[] = (
     [
         ["compact", "Compact conversation history to free context"],
@@ -23,7 +22,6 @@ export const CODEX_DEFAULT_SLASH_COMMANDS: readonly C.SlashCommandDescriptor[] =
         ["init", "Initialize repository instructions (AGENTS.md)"],
     ] as const
 ).map(([name, description]) => ({ name, description, source: "provider" }));
-
 export const CODEX_DEFAULT_MODEL_DESCRIPTORS: readonly C.ModelDescriptor[] = (
     [
         ["gpt-5.4", "GPT-5.4", 400_000],
@@ -38,7 +36,6 @@ export const CODEX_DEFAULT_MODEL_DESCRIPTORS: readonly C.ModelDescriptor[] = (
     defaultEffort: "medium",
     supportsVision: true,
 }));
-
 export const CODEX_DRIVER_CAPABILITIES: C.DriverCapabilities = {
     streaming: true,
     thinking: true,
@@ -56,15 +53,12 @@ export const CODEX_DRIVER_CAPABILITIES: C.DriverCapabilities = {
     availableCommands: true,
     vision: true,
 };
-
 export const CODEX_INIT_PARAMS = {
     clientInfo: { name: "portable-devshell-harness", version: "0.1.0" },
     capabilities: { experimentalApi: true },
 } as const;
-
 export const asRec = (v: unknown): Record<string, unknown> | undefined =>
     Core.isRecord(v) ? v : undefined;
-
 export const extractNestedId = (raw: unknown, nestedKey: string, flatKey: string) => {
     const rec = asRec(raw);
     return rec
@@ -73,7 +67,6 @@ export const extractNestedId = (raw: unknown, nestedKey: string, flatKey: string
               Core.asString(rec.id))
         : undefined;
 };
-
 export const buildTurnResult = (
     status: Core.DriverTurnResult["status"],
     f: {
@@ -87,14 +80,12 @@ export const buildTurnResult = (
     status,
     ...Core.compactObj({ ...f, assistantText: f.assistantText || undefined }),
 });
-
 export class WarmCodexProcessHandle extends Core.BaseWarmCliHandle {
     codexThreadId?: string;
     resolvedThreadModel?: string;
     lastTotalUsage?: C.TokenUsage;
     spawnErrCode?: string;
     onProcessExit?: (ev: { readonly error?: Error; readonly detail?: string }) => void;
-
     constructor(
         child: Core.ManagedChildProcess,
         readonly rpc: Core.StdioJsonRpcClient,
@@ -115,7 +106,6 @@ export class WarmCodexProcessHandle extends Core.BaseWarmCliHandle {
             this.onProcessExit?.({ detail });
         });
     }
-
     detachTurnHandlers(): void {
         this.onProcessExit = undefined;
         this.rpc.setNotificationHandler(() => {});
@@ -123,7 +113,6 @@ export class WarmCodexProcessHandle extends Core.BaseWarmCliHandle {
             throw new Core.JsonRpcError(-32601, `Method not found: ${m}`);
         });
     }
-
     close(): void {
         if (this.closed) return;
         this.closed = true;

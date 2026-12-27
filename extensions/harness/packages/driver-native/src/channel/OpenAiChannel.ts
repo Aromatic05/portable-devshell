@@ -22,12 +22,9 @@ import {
     type ModelStreamChunk,
     type ModelStreamRequest,
 } from "./Types.js";
-
 const { asNumber, asString, compactObj, isRecord, pickString, toJsonValue } = Core;
-
 const mapOpenAiEffort = (e?: C.ReasoningEffort) =>
     !e || e === "none" ? undefined : e === "max" ? "xhigh" : e;
-
 function extractReasoningSummary(item: Record<string, unknown>): string {
     for (const list of [item.summary, item.content]) {
         if (!Array.isArray(list)) continue;
@@ -36,7 +33,6 @@ function extractReasoningSummary(item: Record<string, unknown>): string {
     }
     return "";
 }
-
 function buildResponsesPayload(
     req: ModelStreamRequest,
     opts: {
@@ -117,7 +113,6 @@ function buildResponsesPayload(
         input,
     };
 }
-
 function buildChatPayload(req: ModelStreamRequest): C.JsonObject {
     const messages: C.JsonValue[] = req.messages.map((m): C.JsonObject => {
         if (m.role === "assistant") {
@@ -165,7 +160,6 @@ function buildChatPayload(req: ModelStreamRequest): C.JsonObject {
         messages,
     };
 }
-
 async function* parseOpenAiResponsesSse(
     body: ReadableStream<Uint8Array>,
     signal: AbortSignal,
@@ -180,7 +174,6 @@ async function* parseOpenAiResponsesSse(
     const summaries = new Map<string, string>();
     let sawTerminal = false;
     let doneEmitted = false;
-
     const emitCall = (obj: Record<string, unknown>, itemId: string) => {
         const p = pending.get(itemId);
         const callId = asString(obj.call_id) ?? p?.callId ?? itemId;
@@ -201,7 +194,6 @@ async function* parseOpenAiResponsesSse(
             providerData: toJsonValue(item) as C.JsonObject,
         });
     };
-
     for await (const f of iterSseJson(body, signal, idleMs)) {
         if (f.done) break;
         const { ev, p } = f;
@@ -286,7 +278,6 @@ async function* parseOpenAiResponsesSse(
             "OpenAI Responses stream ended before response.completed",
         );
 }
-
 async function* parseOpenAiChatSse(
     body: ReadableStream<Uint8Array>,
     signal: AbortSignal,
@@ -300,7 +291,6 @@ async function* parseOpenAiChatSse(
     let sawTerminal = false;
     let doneEmitted = false;
     let truncated = false;
-
     const flush = (): ModelStreamChunk[] =>
         [...pending.keys()]
             .sort((a, b) => a - b)
@@ -313,7 +303,6 @@ async function* parseOpenAiChatSse(
                     : undefined;
                 return [makeToolCallChunk(e.id || `call_${idx}`, e.name, e.args, { parseError })];
             });
-
     for await (const f of iterSseJson(body, signal, idleMs)) {
         if (f.done) {
             sawTerminal = true;
@@ -385,23 +374,19 @@ async function* parseOpenAiChatSse(
         );
     if (!doneEmitted) yield DONE_CHUNK;
 }
-
 export interface OpenAiResponsesChannelOptions extends HttpChannelConfig {
     mode?: "responses" | "chat";
     fallbackToChatOnNotFound?: boolean;
     promptCacheRetention?: "in_memory" | "24h" | false;
 }
-
 export class OpenAiResponsesChannel implements ModelChannel {
     private readonly baseUrl: string;
     private readonly cfg: OpenAiResponsesChannelOptions;
     private disableCacheRetention = false;
-
     constructor(options: OpenAiResponsesChannelOptions = {}) {
         this.baseUrl = options.baseUrl ?? "https://api.openai.com/v1";
         this.cfg = options;
     }
-
     async *stream(req: ModelStreamRequest): AsyncIterable<ModelStreamChunk> {
         const headers: Record<string, string> = makeHeaders(this.cfg, {});
         if (this.cfg.apiKey && !headers.authorization && !headers.Authorization)
@@ -416,12 +401,10 @@ export class OpenAiResponsesChannel implements ModelChannel {
                 parse: parseOpenAiChatSse,
             });
         if (this.cfg.mode === "chat") return yield* runChat();
-
         let fallback = false;
         let stripEncryptedContent = false;
         let disableRetention =
             this.disableCacheRetention || this.cfg.promptCacheRetention === false;
-
         for (let recovery = 0; recovery < 3; recovery += 1) {
             const body = buildResponsesPayload(req, {
                 stripEncryptedContent,

@@ -7,7 +7,6 @@ export class ContextOverflowError extends Error {
         this.name = "ContextOverflowError";
     }
 }
-
 export interface ModelProviderErrorOptions {
     status?: number;
     headers?: Headers;
@@ -16,14 +15,12 @@ export interface ModelProviderErrorOptions {
     cause?: unknown;
     retriesExhausted?: boolean;
 }
-
 export class ModelProviderError extends Error {
     readonly status?: number;
     readonly headers?: Headers;
     readonly retryable: boolean;
     readonly code?: string;
     readonly retriesExhausted?: boolean;
-
     constructor(message: string, opts: ModelProviderErrorOptions = {}) {
         super(message, opts.cause !== undefined ? { cause: opts.cause } : undefined);
         this.name = "ModelProviderError";
@@ -34,23 +31,19 @@ export class ModelProviderError extends Error {
         this.retriesExhausted = opts.retriesExhausted;
     }
 }
-
 export class StreamInterruptedError extends ModelProviderError {
     constructor(message: string, opts: Omit<ModelProviderErrorOptions, "retryable"> = {}) {
         super(message, { ...opts, retryable: true });
         this.name = "StreamInterruptedError";
     }
 }
-
 export const isAbortError = (err: unknown) => err instanceof Error && err.name === "AbortError";
-
 export function createAbortError(signal?: AbortSignal, fallback = "Aborted"): Error {
     if (signal?.reason instanceof Error) return signal.reason;
     const err = new Error(fallback);
     err.name = "AbortError";
     return err;
 }
-
 export async function sleepWithAbort(ms: number, signal: AbortSignal, msg = "Aborted") {
     if (ms <= 0) return;
     if (signal.aborted) throw createAbortError(signal, msg);
@@ -64,7 +57,6 @@ export async function sleepWithAbort(ms: number, signal: AbortSignal, msg = "Abo
         signal.addEventListener("abort", onAbort, { once: true });
     });
 }
-
 const NON_OVERFLOW_RE = /^(?:Throttling error|Service unavailable):|rate limit|too many requests/iu;
 const OVERFLOW_RE =
     /prompt (?:is )?too long|prompt exceeds max length|(?<![a-z0-9_])request_too_large(?![a-z0-9_])|decoded body exceeds \d+ bytes|input is too long for requested model|exceeds the context window|exceeds (?:the )?(?:model'?s )?maximum context length|context window exceeded|input token count.*exceeds the maximum|maximum prompt length is \d+|reduce the length of the messages|maximum context length is \d+ tokens|exceeds (?:the )?maximum allowed input length|longer than the model'?s context length|exceeds the available context size|greater than the context length|context window exceeds limit|exceeded model token limit|too large for model with \d+ maximum context length|prompt has [\d,]+ tokens?, but the configured context size is [\d,]+ tokens?|model_context_window_exceeded|range of input length should be|context[_ ]length[_ ]exceeded|too many tokens|token limit exceeded/iu;
@@ -73,10 +65,8 @@ const NON_RETRYABLE_RE =
 const RETRYABLE_RE =
     /overloaded|server_busy|servers are currently busy|currently experiencing high demand|model is at capacity|admission ceiling|rate.?limit|too many requests|rate increased too quickly|(?<![a-z0-9])(?:429|500|502|503|504|520|524|525|529)(?![a-z0-9])|service.?(?:is.?)?(?:temporarily.?)?unavailable|provider.?(?:is.?)?temporarily.?unavailable|server.?error|internal.?error|provider.?returned.?(?:an.?)?error|"type"\s*:\s*"api_error"|unable to forward upstream|upstream.?request.?failed|upstream_stream_read_error|stream was interrupted|upstream.?sse.?stream.?failed|network.?error|connection.?error|connection.?refused|connection.?lost|connection.?closed|other side closed|fetch failed|getaddrinfo|(?<![a-z0-9_])(?:ECONNRESET|ECONNABORTED|ECONNREFUSED|ETIMEDOUT|EPIPE)(?![a-z0-9_])|connection reset by peer|ENOTFOUND|EAI_AGAIN|upstream.?connect|reset before headers|socket hang up|socket connection was closed|timed? out|timeout|terminated|ended without|stream ended before|stream disconnected before completion|ended the response before it was complete|provider finish_reason: error|you can retry your request|try your request again|please retry your request/iu;
 const RETRYABLE_HTTP = new Set([408, 409, 429, 500, 502, 503, 504, 520, 524, 525, 529]);
-
 export const isContextOverflowMessage = (msg: string, status?: number) =>
     !NON_OVERFLOW_RE.test(msg) && (status === 413 || OVERFLOW_RE.test(msg));
-
 export const isContextOverflowError = (err: unknown): err is ContextOverflowError =>
     err instanceof ContextOverflowError ||
     (err instanceof Error &&
@@ -84,7 +74,6 @@ export const isContextOverflowError = (err: unknown): err is ContextOverflowErro
             err.message,
             err instanceof ModelProviderError ? err.status : undefined,
         ));
-
 export function classifyHttpError(label: string, status: number, text: string, headers?: Headers) {
     const msg = `${label} request failed (${status}): ${text}`;
     if (isContextOverflowMessage(text, status)) return new ContextOverflowError(msg, status);
@@ -95,7 +84,6 @@ export function classifyHttpError(label: string, status: number, text: string, h
             : hdr === "true" || RETRYABLE_HTTP.has(status) || status >= 500;
     return new ModelProviderError(msg, { status, headers, retryable });
 }
-
 export function classifyStreamError(message: string): Error {
     return isContextOverflowMessage(message)
         ? new ContextOverflowError(message)
@@ -103,7 +91,6 @@ export function classifyStreamError(message: string): Error {
               retryable: !NON_RETRYABLE_RE.test(message) && RETRYABLE_RE.test(message),
           });
 }
-
 export function isRetryableModelError(err: unknown): boolean {
     if (isAbortError(err) || isContextOverflowError(err)) return false;
     if (err instanceof ModelProviderError) return err.retryable;
@@ -111,11 +98,9 @@ export function isRetryableModelError(err: unknown): boolean {
     const msg = err.cause instanceof Error ? `${err.message} ${err.cause.message}` : err.message;
     return !NON_RETRYABLE_RE.test(msg) && RETRYABLE_RE.test(msg);
 }
-
 export const DEFAULT_MAX_RETRIES = 4;
 export const DEFAULT_RETRY_BASE_DELAY_MS = 500;
 export const DEFAULT_MAX_RETRY_DELAY_MS = 60_000;
-
 export function parseRetryAfterMs(headers?: Headers): number | undefined {
     const ms = Number.parseFloat(headers?.get("retry-after-ms") ?? "");
     if (Number.isFinite(ms) && ms >= 0) return ms;
@@ -126,7 +111,6 @@ export function parseRetryAfterMs(headers?: Headers): number | undefined {
     const dateMs = Date.parse(ra);
     return Number.isFinite(dateMs) ? Math.max(0, dateMs - Date.now()) : undefined;
 }
-
 export function computeRetryDelayMs(
     error: unknown,
     retryIndex: number,

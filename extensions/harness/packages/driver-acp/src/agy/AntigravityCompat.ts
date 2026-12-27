@@ -11,7 +11,6 @@ import { pickRec, type TurnState } from "../process/WarmHandle.js";
 
 export const AGY_DEFAULT_MODES = ["default", "plan", "auto_edit", "auto"] as const;
 export const inferAgyModelContextWindow = Core.inferModelContextWindow;
-
 const AGY_USAGE_WIN: Readonly<Record<string, [C.UsageQuotaWindow["kind"], string, number]>> = {
     "5h": ["session", "Session", 300],
     weekly: ["weekly", "Weekly", 10_080],
@@ -22,27 +21,22 @@ const TSV_WIN: readonly [RegExp, C.UsageQuotaWindow["kind"], number][] = [
     [/week|7d/u, "weekly", 10_080],
     [/month|30d/u, "monthly", 43_200],
 ];
-
 export const isAgyCmd = (cmd: string): boolean =>
     basename(cmd)
         .replace(/\.(exe|cmd|bat)$/iu, "")
         .toLowerCase() === "agy";
-
 export const cmpVer = (a: readonly number[], b: readonly number[]): number =>
     a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
-
 export function parseAntigravityVersion(
     v: string | null | undefined,
 ): readonly [number, number, number] | undefined {
     const m = /^(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)/u.exec(v?.trim() ?? "");
     return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : undefined;
 }
-
 export function getAgyPromptAppendFlag(caps: Record<string, unknown>): boolean | undefined {
     const sp = pickRec(pickRec(pickRec(caps, "_meta"), "antigravity"), "systemPrompt");
     return typeof sp?.append === "boolean" ? sp.append : undefined;
 }
-
 export function resolveAntigravitySessionMode(
     profile: C.ApprovalProfile,
     ids: readonly string[],
@@ -51,7 +45,6 @@ export function resolveAntigravitySessionMode(
     if (profile === "full-auto") return ids.includes("auto") ? "auto" : "default";
     return "default";
 }
-
 function readPbVarint(buf: Uint8Array, pos: number): readonly [bigint, number] | undefined {
     let val = 0n;
     let shift = 0n;
@@ -63,7 +56,6 @@ function readPbVarint(buf: Uint8Array, pos: number): readonly [bigint, number] |
     }
     return undefined;
 }
-
 function readPbField(
     buf: Uint8Array,
     fieldNo: number,
@@ -95,7 +87,6 @@ function readPbField(
     }
     return undefined;
 }
-
 function parseCliFlag(args: readonly string[] | undefined, flag: string): string | undefined {
     for (let i = 0; i < (args?.length ?? 0); i += 1) {
         const a = args![i]!;
@@ -104,7 +95,6 @@ function parseCliFlag(args: readonly string[] | undefined, flag: string): string
     }
     return undefined;
 }
-
 export function readAgySessionContextWindow(
     sessionId: string | undefined,
     args?: readonly string[],
@@ -149,12 +139,10 @@ export function readAgySessionContextWindow(
         }
     }
 }
-
 export const resolveAgyContextWindow = (ts: TurnState): number | undefined =>
     ts.handle.isAgySession && ts.handle.sessionId
         ? readAgySessionContextWindow(ts.handle.sessionId, ts.inst.args, ts.homeDir)
         : undefined;
-
 export function syncAgyContextWindow(ts: TurnState): void {
     const win = resolveAgyContextWindow(ts);
     if (win !== undefined && ts.emittedContextWindow !== win) {
@@ -163,7 +151,6 @@ export function syncAgyContextWindow(ts: TurnState): void {
         ts.ctx.emit({ type: "driver_metadata_discovered", contextWindow: win });
     }
 }
-
 export async function ensureManagedAgyStrictAgent(
     keepWebSearch: boolean,
     homeDir?: string,
@@ -193,7 +180,6 @@ Use those DevShell MCP tools (and \`tool_search\` / \`tool_call\` for additional
     await Core.writeAtomicFile0600(target, content);
     return name;
 }
-
 export async function cleanupManagedAgyStrictAgents(homeDir?: string): Promise<void> {
     const dir = join(homeDir?.trim() || homedir(), ".gemini", "config", "agents");
     await Promise.all(
@@ -204,7 +190,6 @@ export async function cleanupManagedAgyStrictAgents(homeDir?: string): Promise<v
         ),
     );
 }
-
 function stripTerm(line: string): string {
     const s = line.includes("\r") ? line.slice(line.lastIndexOf("\r") + 1) : line;
     let out = "";
@@ -217,7 +202,6 @@ function stripTerm(line: string): string {
     }
     return out.trim();
 }
-
 export function parseAgyModelsOutput(stdout: string): C.ModelDescriptor[] {
     const byId = new Map<string, Core.RawModelEntry>();
     for (const rawLine of stdout.split("\n")) {
@@ -242,12 +226,10 @@ export function parseAgyModelsOutput(stdout: string): C.ModelDescriptor[] {
     }
     return Core.foldEffortSuffixedModels([...byId.values()], { defaultSupportsVision: true });
 }
-
 const roundPcts = (raw: number): readonly [number, number] => {
     const rem = Math.round(Math.min(100, Math.max(0, raw)) * 10) / 10;
     return [rem, Math.max(0, Math.round((100 - rem) * 10) / 10)];
 };
-
 export const usageRes = (
     checkedAt: string,
     extra: Partial<Omit<C.DriverUsageLimits, "checkedAt" | "source">>,
@@ -257,7 +239,6 @@ export const usageRes = (
     source: "active_probe",
     ...Core.compactObj(extra),
 });
-
 export function parseAgyUsageJsonOutput(
     stdout: string,
     checkedAt = new Date().toISOString(),
@@ -271,7 +252,6 @@ export function parseAgyUsageJsonOutput(
         return undefined;
     }
     if (!Core.isRecord(raw)) return undefined;
-
     const cmd = pickRec(raw, "command");
     const data = pickRec(cmd, "data");
     const groups = data && Array.isArray(data.groups) ? data.groups : undefined;
@@ -289,7 +269,6 @@ export function parseAgyUsageJsonOutput(
         Core.asOptionalString(acct?.email),
         Core.pickString(raw, "email", "accountEmail", "account_email"),
     ].find((c) => c?.includes("@"));
-
     const recs = groups.filter(Core.isRecord);
     if (
         recs.every((g) => !Array.isArray(g.buckets) || g.buckets.length === 0) &&
@@ -302,7 +281,6 @@ export function parseAgyUsageJsonOutput(
             accountEmail: email,
         });
     }
-
     const windows: C.UsageQuotaWindow[] = [];
     for (const g of recs) {
         const gName = Core.asOptionalString(g.name)?.replace(
@@ -345,7 +323,6 @@ export function parseAgyUsageJsonOutput(
           })
         : usageRes(checkedAt, { windows, accountEmail: email });
 }
-
 export function parseAgyUsageOutput(
     stdout: string,
     checkedAt = new Date().toISOString(),

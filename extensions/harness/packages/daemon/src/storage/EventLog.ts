@@ -31,9 +31,7 @@ export interface ListPollEventsResult {
     highestScannedSeq: number;
 }
 export type EventStoreListener = (envelope: C.StoredEventEnvelope) => void;
-
 const POLL_RELEVANT_TYPES = ["thread.created", "turn.completed", "item.appended"] as const;
-
 export const rowToEnvelope = (r: DbRow): C.StoredEventEnvelope => ({
     seq: num(r.seq),
     eventLogId: str(r.event_log_id),
@@ -45,7 +43,6 @@ export const rowToEnvelope = (r: DbRow): C.StoredEventEnvelope => ({
         threadId: optStr(r.thread_id),
     }),
 });
-
 export function deriveEventScope(ev: C.HarnessEvent, explicit: EventScope): EventScope {
     let { projectId, sid, threadId } = explicit;
     const r = ev as unknown as Record<
@@ -80,7 +77,6 @@ export function deriveEventScope(ev: C.HarnessEvent, explicit: EventScope): Even
     } else if (typeof r.threadId === "string") threadId ??= r.threadId;
     return { projectId, sid, threadId };
 }
-
 export function validateCursor(
     db: SqlDb,
     curLogId: string,
@@ -97,7 +93,6 @@ export function validateCursor(
     }
     return true;
 }
-
 export function queryEventsAfter(
     db: SqlDb,
     seq: number,
@@ -122,7 +117,6 @@ export function queryEventsAfter(
     }
     return db.all(sql, ...params).map(rowToEnvelope);
 }
-
 export function queryPollEventsAfter(
     db: SqlDb,
     afterSeq: number,

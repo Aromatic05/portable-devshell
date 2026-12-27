@@ -9,7 +9,6 @@ import type {
     RunState,
     ThreadLifecycle,
 } from "../domain/Primitives.js";
-
 export interface AgentSpawnInput {
     name: string;
     task: string;
@@ -23,7 +22,6 @@ export interface AgentSpawnInput {
     approvalProfile?: ApprovalProfile;
     reasoningEffort?: ReasoningEffort;
 }
-
 export interface AgentSpawnResult {
     agent: string;
     threadId: string;
@@ -31,7 +29,6 @@ export interface AgentSpawnResult {
     status: RunState;
     driver: DriverKind;
 }
-
 export interface AgentPollEvent {
     seq: number;
     agent: string;
@@ -41,7 +38,6 @@ export interface AgentPollEvent {
     summary: string;
     timestamp: string;
 }
-
 export interface AgentPollAgentState {
     agent: string;
     threadId: string;
@@ -49,20 +45,17 @@ export interface AgentPollAgentState {
     runState: RunState;
     pendingApprovalCount: number;
 }
-
 export interface AgentPollResult {
     self: string;
     cursor: number;
     events: AgentPollEvent[];
     agents: AgentPollAgentState[];
 }
-
 export interface AgentInteractInput {
     agent: string;
     message: string;
     mode?: InteractMode;
 }
-
 export interface AgentInteractResult {
     agent: string;
     threadId: string;
@@ -71,15 +64,12 @@ export interface AgentInteractResult {
     status: RunState;
     readonly handoffApplied?: boolean;
 }
-
 export type AgentManageAction = "interrupt" | "terminate";
-
 export interface AgentManageInput {
     agent: string;
     action: AgentManageAction;
     reason?: string;
 }
-
 export interface AgentManageResult {
     agent: string;
     threadId: string;
@@ -87,18 +77,15 @@ export interface AgentManageResult {
     lifecycle: ThreadLifecycle;
     runState: RunState;
 }
-
 export interface ThreadDiffQueryOptions {
     readonly baseRef?: string;
     readonly ignoreWhitespace?: boolean;
 }
-
 export interface EventWaitInput {
     readonly events: readonly EventMatcher[];
     readonly match?: EventWaitMatchMode;
     readonly timeoutMs?: number;
 }
-
 export interface EventWaitResult {
     readonly self: string;
     readonly matched: boolean;
@@ -108,7 +95,6 @@ export interface EventWaitResult {
     readonly events: readonly HarnessEventMatch[];
     readonly pendingCount: number;
 }
-
 export interface ChannelSendInput {
     readonly bindingId?: string;
     readonly channelId?: string;
@@ -116,7 +102,6 @@ export interface ChannelSendInput {
     readonly text: string;
     readonly parseMode?: "plain" | "markdown";
 }
-
 export interface ChannelSendResult {
     readonly ok: boolean;
     readonly channelId: string;
