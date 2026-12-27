@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -15,7 +15,6 @@ import {
     MAX_SKILL_FILE_BYTES,
     MAX_SKILL_INJECT_BYTES,
     MIN_USAGE_COOLDOWN_MS,
-    OrchestratorError,
     SkillScanner,
     UsageQuotaManager,
     computeDriverStatusesDigest,
@@ -34,7 +33,9 @@ import {
     deq,
     eq,
     gate,
+    isOrchCode,
     mkAllDrivers,
+    mkFiles,
     mkWin,
     ok,
     rejects,
@@ -82,10 +83,7 @@ describe("Provider Status, Driver Ordering, Usage Quota & Skill Scanner", () => 
             ORDER,
         );
         const pid = await h.mkProj("Ord", dir);
-        await rejects(
-            () => h.mkT(pid, "acp-generic"),
-            (e: unknown) => e instanceof OrchestratorError && e.code === "driver.disabled",
-        );
+        await rejects(() => h.mkT(pid, "acp-generic"), isOrchCode("driver.disabled"));
         const mkDef = (x: typeof h, p: string) =>
             x.run<{ threadId: string }>({ type: "thread.create", projectId: p });
         eq(h.th((await mkDef(h, pid)).threadId)?.driverInstanceId, "native-default");
@@ -569,98 +567,91 @@ describe("Provider Status, Driver Ordering, Usage Quota & Skill Scanner", () => 
             join(dir, "project-b"),
             join(dir, "outside"),
         ];
-        const folded = parseSkillFrontmatter(
-            '---\nname: "auth-debug"\ndescription: >\n  Debug OAuth2: token\n  and expiry.\nargument-hint: "<ep>"\n---\n# B',
-        );
-        deq(
-            [folded.name, folded.description, folded.argumentHint, folded.userInvocable],
-            ["auth-debug", "Debug OAuth2: token and expiry.", "<ep>", true],
-        );
-        const lit = parseSkillFrontmatter(
-            "---\nname: ml\ndescription: |\n  L1: a\n  L2: b\nuser-invocable: false\n---",
-        );
-        deq([lit.description, lit.userInvocable], ["L1: a\nL2: b", false]);
-        eq(
-            parseSkillFrontmatter("---\nname: q\ndescription: Use when: fixing lint: errors\n---")
-                .description,
-            "Use when: fixing lint: errors",
-        );
-        const commentedAndArrays = parseSkillFrontmatter(
+        for (const [md, exp] of [
             [
-                "---",
-                "name: deploy-check # skill name",
-                'description: "Handle #42 issues cleanly" # inline comment',
-                "user-invocable: true # visible",
-                "tags:",
-                "  - ops",
-                "  - release",
-                "allowed-tools: [bash_run, file_read]",
-                "---",
-                "# Body",
-            ].join("\n"),
-        );
-        deq(
-            [
-                commentedAndArrays.name,
-                commentedAndArrays.description,
-                commentedAndArrays.userInvocable,
-                commentedAndArrays.tags,
-                commentedAndArrays.allowedTools,
+                '---\nname: "auth-debug"\ndescription: >\n  Debug OAuth2: token\n  and expiry.\nargument-hint: "<ep>"\n---\n# B',
+                {
+                    name: "auth-debug",
+                    description: "Debug OAuth2: token and expiry.",
+                    argumentHint: "<ep>",
+                    userInvocable: true,
+                },
             ],
             [
-                "deploy-check",
-                "Handle #42 issues cleanly",
-                true,
-                ["ops", "release"],
-                ["bash_run", "file_read"],
+                "---\nname: ml\ndescription: |\n  L1: a\n  L2: b\nuser-invocable: false\n---",
+                { name: "ml", description: "L1: a\nL2: b", userInvocable: false },
             ],
-        );
-        eq(
-            parseSkillFrontmatter("---\nname: hidden\nuser-invocable: false # hidden\n---")
-                .userInvocable,
-            false,
-        );
-        deq(parseSkillFrontmatter("---\nname: [unclosed\n---"), { userInvocable: true });
-        deq(
-            extractSkillTokens(
-                "Spent $100 at https://ex.com:8080/p; run $code-review, :deploy-check, ($v1.2-audit).",
-            ),
-            ["code-review", "deploy-check", "v1.2-audit"],
-        );
-        deq(extractSkillTokens("Costs $500, visit https://google.com"), []);
-        deq(extractSkillTokens("请用/skill:review-pr、$lint-fix，以及:test-runner！"), [
-            "review-pr",
-            "lint-fix",
-            "test-runner",
-        ]);
-        const writeSkill = async (root: string, name: string, body: string, meta = "") => {
-            await mkdir(join(root, name), { recursive: true });
-            await writeFile(
-                join(root, name, "SKILL.md"),
-                `---\nname: ${name}\n${meta}---\n${body}`,
-                "utf8",
-            );
-        };
-        const sk = (base: string, sub: string) => join(base, sub, "skills");
-        for (const [r, n, b, m] of [
-            [sk(fakeHome, ".devshell"), "sys-diag", "Run sys diag."],
-            [sk(fakeHome, ".claude"), "claude-helper", "C."],
-            [sk(fakeHome, ".codex"), "codex-helper", "X."],
-            [join(fakeHome, ".gemini", "config", "skills"), "gemini-cfg", "G."],
-            [join(fakeHome, ".gemini", "antigravity-cli", "skills"), "agy-helper", "A."],
-            [sk(projA, ".agents"), "code-review", "1. Check types"],
-            [sk(projA, ".agent"), "alt-repo-skill", "Alt."],
-            [sk(projA, ".claude"), "proj-claude", "Proj Claude."],
-            [sk(projA, ".gemini"), "proj-gemini", "PG."],
-            [sk(projA, ".agents"), "hidden-internal", "H.", "user-invocable: false\n"],
-            [sk(projA, ".agents"), "too-big", "A".repeat(MAX_SKILL_FILE_BYTES + 512)],
-            [sk(projA, ".agents"), "large-skill", "X".repeat(MAX_SKILL_INJECT_BYTES + 4096)],
-            [sk(projA, ".agents"), "skill-four", "4th."],
+            [
+                "---\nname: q\ndescription: Use when: fixing lint: errors\n---",
+                { name: "q", description: "Use when: fixing lint: errors", userInvocable: true },
+            ],
+            [
+                '---\nname: deploy-check # skill name\ndescription: "Handle #42 issues cleanly" # inline comment\nuser-invocable: true # visible\ntags:\n  - ops\n  - release\nallowed-tools: [bash_run, file_read]\n---\n# Body',
+                {
+                    name: "deploy-check",
+                    description: "Handle #42 issues cleanly",
+                    userInvocable: true,
+                    tags: ["ops", "release"],
+                    allowedTools: ["bash_run", "file_read"],
+                },
+            ],
+            [
+                "---\nname: hidden\nuser-invocable: false # hidden\n---",
+                { name: "hidden", userInvocable: false },
+            ],
+            ["---\nname: [unclosed\n---", { userInvocable: true }],
         ] as const)
-            await writeSkill(r, n, b, m);
-        await writeSkill(outside, "ext-skill", "body");
-        await mkdir(sk(fakeHome, ".agents"), { recursive: true });
-        await symlink(join(outside, "ext-skill"), join(sk(fakeHome, ".agents"), "evil-sym"));
+            deq(parseSkillFrontmatter(md), exp);
+        for (const [txt, exp] of [
+            [
+                "Spent $100 at https://ex.com:8080/p; run $code-review, :deploy-check, ($v1.2-audit).",
+                ["code-review", "deploy-check", "v1.2-audit"],
+            ],
+            ["Costs $500, visit https://google.com", []],
+            [
+                "请用/skill:review-pr、$lint-fix，以及:test-runner！",
+                ["review-pr", "lint-fix", "test-runner"],
+            ],
+        ] as const)
+            deq(extractSkillTokens(txt), [...exp]);
+        const skillDoc = (name: string, body: string, meta = "") =>
+            `---\nname: ${name}\n${meta}---\n${body}`;
+        await mkFiles(dir, {
+            ...Object.fromEntries(
+                (
+                    [
+                        ["home/.devshell/skills", "sys-diag", "Run sys diag."],
+                        ["home/.claude/skills", "claude-helper", "C."],
+                        ["home/.codex/skills", "codex-helper", "X."],
+                        ["home/.gemini/config/skills", "gemini-cfg", "G."],
+                        ["home/.gemini/antigravity-cli/skills", "agy-helper", "A."],
+                        ["project-a/.agents/skills", "code-review", "1. Check types"],
+                        ["project-a/.agent/skills", "alt-repo-skill", "Alt."],
+                        ["project-a/.claude/skills", "proj-claude", "Proj Claude."],
+                        ["project-a/.gemini/skills", "proj-gemini", "PG."],
+                        [
+                            "project-a/.agents/skills",
+                            "hidden-internal",
+                            "H.",
+                            "user-invocable: false\n",
+                        ],
+                        [
+                            "project-a/.agents/skills",
+                            "too-big",
+                            "A".repeat(MAX_SKILL_FILE_BYTES + 512),
+                        ],
+                        [
+                            "project-a/.agents/skills",
+                            "large-skill",
+                            "X".repeat(MAX_SKILL_INJECT_BYTES + 4096),
+                        ],
+                        ["project-a/.agents/skills", "skill-four", "4th."],
+                        ["outside", "ext-skill", "body"],
+                    ] as const
+                ).map(([base, n, b, m]) => [`${base}/${n}/SKILL.md`, skillDoc(n, b, m)]),
+            ),
+            "home/.agents/skills/evil-sym": { symlink: join(outside, "ext-skill") },
+        });
         const scanner = new SkillScanner({ homeDir: fakeHome });
         ok(
             !scanner

@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -27,16 +27,26 @@ import {
 import { WebSocket } from "ws";
 
 import {
+    KeepAwake,
     McpHttpSseTransport,
-    OrchestratorError,
     TOOL_CALL_NAME,
     TOOL_SEARCH_NAME,
     VcsService,
     WebhookChannelAdapter,
+    generateLightweightText,
+    isBinaryFormat,
+    loadRepoConfig,
+    parseGitDiffPatches,
+    parsePerFilePatches,
+    scanListeningPorts,
+    validateGitCloneUrl,
+    validateGitRefName,
+    validateVcsRelativePath,
     type BridgeScopeGrant,
 } from "../src/index.js";
 
 import {
+    apiFetch,
     createDaemonHarness,
     createFakeControlClient,
     createFakeToolSurface,
@@ -44,12 +54,18 @@ import {
     createScriptedChannel,
     deq,
     eq,
+    exists,
     getJson,
     initGitRepo,
+    isOrchCode,
     match,
     mkDirect,
+    mkFiles,
+    mkMcpReq,
+    mkMsg,
     mkSampleThread,
     mkScope,
+    mkThreadFixtures,
     ok,
     openWs,
     postJson,
@@ -57,6 +73,7 @@ import {
     rejects,
     runGit,
     sleep,
+    throws,
     waitFor,
 } from "./DaemonTestSupport.js";
 
@@ -81,11 +98,11 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
             start: false,
         });
         const [workDir, outDir] = [join(h.tempDir, "workspace"), join(h.tempDir, "outside")];
-        await mkdir(workDir, { recursive: true });
-        await mkdir(outDir, { recursive: true });
-        await writeFile(join(workDir, "hello.ts"), "export const answer = 42;\n");
-        await writeFile(join(outDir, "secret.txt"), "top-secret\n");
-        await symlink(join(outDir, "secret.txt"), join(workDir, "escape-link.txt"));
+        await mkFiles(h.tempDir, {
+            "outside/secret.txt": "top-secret\n",
+            "workspace/hello.ts": "export const answer = 42;\n",
+            "workspace/escape-link.txt": { symlink: join(outDir, "secret.txt") },
+        });
         h.orch.channels.registerAdapter(
             new WebhookChannelAdapter({ id: "no-secret-hook", name: "NoSec" }),
         );
@@ -213,10 +230,10 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
         const h = await createDaemonHarness(t, { orchestrator: { controlClient: control } });
         const { orch } = h;
         const [workDir, outDir] = [join(h.tempDir, "workspace"), join(h.tempDir, "outside")];
-        await mkdir(workDir, { recursive: true });
-        await mkdir(outDir, { recursive: true });
-        await writeFile(join(outDir, "secret.txt"), "top-secret");
-        await symlink(join(outDir, "secret.txt"), join(workDir, "escape-link.txt"));
+        await mkFiles(h.tempDir, {
+            "outside/secret.txt": "top-secret",
+            "workspace/escape-link.txt": { symlink: join(outDir, "secret.txt") },
+        });
         const pid = await h.mkProj("ApprProj", workDir, { allowedInstances: ["local"] });
         const tPlan = await h.mkThread(pid, { approvalProfile: "plan" });
         const tWs = await h.mkThread(pid, { approvalProfile: "workspace-auto" });
@@ -647,7 +664,6 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
                 headers: { authorization: `Bearer ${token}`, "mcp-session-id": sid },
             });
             deq([delRes.status, (await rpc("ping", undefined, 7)).status], [204, 404]);
-            // Idle session TTL eviction closes stale sessions cleanly
             const ttlTransport = new McpHttpSseTransport(
                 {
                     resolveScope: (tk) => orch.bridge.resolveScope(tk),
@@ -659,32 +675,29 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
             );
             try {
                 const initRes = await ttlTransport.handleWebRequest(
-                    new Request("http://127.0.0.1/mcp/bridge", {
-                        method: "POST",
-                        headers: {
-                            "content-type": "application/json",
-                            authorization: `Bearer ${token}`,
-                        },
-                        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
-                    }),
+                    mkMcpReq(token, { jsonrpc: "2.0", id: 1, method: "initialize" }),
                 );
                 const ttlSid = initRes.headers.get("mcp-session-id")!;
-                eq(ttlTransport.sessionCount, 1);
-                eq(ttlTransport.evictIdleSessions(Date.now() + 100), 1);
-                eq(ttlTransport.sessionCount, 0);
-                const expiredRes = await ttlTransport.handleWebRequest(
-                    new Request("http://127.0.0.1/mcp/bridge", {
-                        method: "POST",
-                        headers: {
-                            "content-type": "application/json",
-                            authorization: `Bearer ${token}`,
-                            "mcp-session-id": ttlSid,
-                        },
-                        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }),
-                    }),
+                deq(
+                    [
+                        ttlTransport.sessionCount,
+                        ttlTransport.evictIdleSessions(Date.now() + 100),
+                        ttlTransport.sessionCount,
+                    ],
+                    [1, 1, 0],
                 );
-                eq(expiredRes.status, 404);
-                // Oversized chunked body (no content-length) is rejected with 413
+                eq(
+                    (
+                        await ttlTransport.handleWebRequest(
+                            mkMcpReq(
+                                token,
+                                { jsonrpc: "2.0", id: 2, method: "ping" },
+                                { sid: ttlSid },
+                            ),
+                        )
+                    ).status,
+                    404,
+                );
                 const bigStream = new ReadableStream<Uint8Array>({
                     start(ctrl) {
                         const chunk = new Uint8Array(512 * 1024).fill(65);
@@ -692,22 +705,17 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
                         ctrl.close();
                     },
                 });
-                const tooLargeRes = await ttlTransport.handleWebRequest(
-                    new Request("http://127.0.0.1/mcp/bridge", {
-                        method: "POST",
-                        headers: {
-                            "content-type": "application/json",
-                            authorization: `Bearer ${token}`,
-                        },
-                        body: bigStream,
-                        duplex: "half",
-                    } as RequestInit),
+                eq(
+                    (
+                        await ttlTransport.handleWebRequest(
+                            mkMcpReq(token, undefined, { rawBody: bigStream }),
+                        )
+                    ).status,
+                    413,
                 );
-                eq(tooLargeRes.status, 413);
             } finally {
                 ttlTransport.close();
             }
-            // Concurrent tools/call abort isolation: aborting call A must not abort call B
             const seenSignals = new Map<string, AbortSignal>();
             const resolvers = new Map<string, () => void>();
             const isoTransport = new McpHttpSseTransport(
@@ -729,71 +737,45 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
                             sig.addEventListener(
                                 "abort",
                                 () => resolve({ output: `aborted:${tag}` }),
-                                {
-                                    once: true,
-                                },
+                                { once: true },
                             );
                         }),
                 },
                 { sweepIntervalMs: 0 },
             );
             try {
-                const initIso = await isoTransport.handleWebRequest(
-                    new Request("http://127.0.0.1/mcp/bridge", {
-                        method: "POST",
-                        headers: {
-                            "content-type": "application/json",
-                            authorization: `Bearer ${token}`,
-                        },
-                        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
-                    }),
+                const isoSid = (
+                    await isoTransport.handleWebRequest(
+                        mkMcpReq(token, { jsonrpc: "2.0", id: 1, method: "initialize" }),
+                    )
+                ).headers.get("mcp-session-id")!;
+                const [acA, acB] = [new AbortController(), new AbortController()];
+                const [callA, callB] = (
+                    [
+                        [10, "A", acA],
+                        [11, "B", acB],
+                    ] as const
+                ).map(([id, tag, ac]) =>
+                    isoTransport.handleWebRequest(
+                        mkMcpReq(
+                            token,
+                            {
+                                jsonrpc: "2.0",
+                                id,
+                                method: "tools/call",
+                                params: { name: "slow_iso", arguments: { tag } },
+                            },
+                            { sid: isoSid, signal: ac.signal },
+                        ),
+                    ),
                 );
-                const isoSid = initIso.headers.get("mcp-session-id")!;
-                const acA = new AbortController();
-                const acB = new AbortController();
-                const callA = isoTransport.handleWebRequest(
-                    new Request("http://127.0.0.1/mcp/bridge", {
-                        method: "POST",
-                        headers: {
-                            "content-type": "application/json",
-                            authorization: `Bearer ${token}`,
-                            "mcp-session-id": isoSid,
-                        },
-                        body: JSON.stringify({
-                            jsonrpc: "2.0",
-                            id: 10,
-                            method: "tools/call",
-                            params: { name: "slow_iso", arguments: { tag: "A" } },
-                        }),
-                        signal: acA.signal,
-                    }),
-                );
-                const callB = isoTransport.handleWebRequest(
-                    new Request("http://127.0.0.1/mcp/bridge", {
-                        method: "POST",
-                        headers: {
-                            "content-type": "application/json",
-                            authorization: `Bearer ${token}`,
-                            "mcp-session-id": isoSid,
-                        },
-                        body: JSON.stringify({
-                            jsonrpc: "2.0",
-                            id: 11,
-                            method: "tools/call",
-                            params: { name: "slow_iso", arguments: { tag: "B" } },
-                        }),
-                        signal: acB.signal,
-                    }),
-                );
-                await new Promise((r) => setTimeout(r, 20));
+                await sleep(20);
                 acA.abort();
-                await new Promise((r) => setTimeout(r, 10));
-                eq(seenSignals.get("A")?.aborted, true);
-                eq(seenSignals.get("B")?.aborted, false);
+                await sleep(10);
+                deq([seenSignals.get("A")?.aborted, seenSignals.get("B")?.aborted], [true, false]);
                 resolvers.get("B")?.();
-                const [resA, resB] = await Promise.all([callA, callB]);
-                eq(resA.status, 200);
-                eq(resB.status, 200);
+                const [resA, resB] = await Promise.all([callA!, callB!]);
+                deq([resA.status, resB.status], [200, 200]);
                 match(await resB.text(), /done:B/);
             } finally {
                 isoTransport.close();
@@ -1290,18 +1272,18 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
             await rejects(() =>
                 h.run({ type: "project.clone_git", url: badUrl, parentDir: dir, name: "cloned" }),
             );
-        await rejects(
-            () => vcs.createWorktree(repoDir, "-bad-branch", join(dataDir, "wt1")),
-            /Invalid branchName/u,
-        );
-        await rejects(
-            () => vcs.restoreCheckpoint(repoDir, "HEAD"),
-            /must start with "refs\/harness\/checkpoints\/"/u,
-        );
-        await rejects(
-            () => vcs.removeWorktree(repoDir, dir, "evil"),
-            /outside allowed worktrees root/iu,
-        );
+        for (const [fn, re] of [
+            [
+                () => vcs.createWorktree(repoDir, "-bad-branch", join(dataDir, "wt1")),
+                /Invalid branchName/u,
+            ],
+            [
+                () => vcs.restoreCheckpoint(repoDir, "HEAD"),
+                /must start with "refs\/harness\/checkpoints\/"/u,
+            ],
+            [() => vcs.removeWorktree(repoDir, dir, "evil"), /outside allowed worktrees root/iu],
+        ] as const)
+            await rejects(fn, re);
         const pid = await h.mkProj("VcsRepo", repoDir);
         const { threadId: tid } = await h.mkThread(pid);
         await rejects(
@@ -1313,7 +1295,7 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
                         worktree: { path: dir, branch: "evil" },
                     },
                 }),
-            (e: unknown) => e instanceof OrchestratorError && e.code === "workspace.path_forbidden",
+            isOrchCode("workspace.path_forbidden"),
         );
         const wt = await h.mkThread(pid, { worktree: true });
         const wtPath = h.th(wt.threadId)?.target.worktree?.path;
@@ -1407,10 +1389,7 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
         const ac = new AbortController();
         const slow = orch.execThreadCommand(tid, "sleep 10", ac.signal);
         await sleep(80);
-        await rejects(
-            () => orch.execThreadCommand(tid, "echo 2"),
-            (e: unknown) => e instanceof OrchestratorError && e.code === "exec.busy",
-        );
+        await rejects(() => orch.execThreadCommand(tid, "echo 2"), isOrchCode("exec.busy"));
         ac.abort();
         const ab = await slow;
         ok(
@@ -1439,35 +1418,21 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
             server: { gatewayToken: tok },
         });
         const [workDir, outDir] = [join(h.tempDir, "workspace"), join(h.tempDir, "outside")];
-        await mkdir(join(workDir, "project", "data"), { recursive: true });
-        await mkdir(join(workDir, "a"), { recursive: true });
-        await mkdir(join(workDir, "b"), { recursive: true });
-        await mkdir(outDir, { recursive: true });
-        await writeFile(join(workDir, "project", "optimize.py"), "def optimize():\n    return 1\n");
-        await writeFile(join(workDir, "project", "data", "table.csv"), "id,val\n1,42\n");
-        await writeFile(join(workDir, "project", "my file.txt"), "spaced content\n");
-        await writeFile(join(workDir, "a", "dup.py"), "a = 1\n");
-        await writeFile(join(workDir, "b", "dup.py"), "b = 2\n");
-        await writeFile(join(outDir, "secret.txt"), "top-secret\n");
-        await symlink(join(outDir, "secret.txt"), join(workDir, "project", "escape.txt"));
-
+        await mkFiles(h.tempDir, {
+            "outside/secret.txt": "top-secret\n",
+            "workspace/project/optimize.py": "def optimize():\n    return 1\n",
+            "workspace/project/data/table.csv": "id,val\n1,42\n",
+            "workspace/project/my file.txt": "spaced content\n",
+            "workspace/a/dup.py": "a = 1\n",
+            "workspace/b/dup.py": "b = 2\n",
+            "workspace/project/escape.txt": { symlink: join(outDir, "secret.txt") },
+        });
         const url = h.started!.url;
-        const auth = { authorization: `Bearer ${tok}` };
         const pid = await h.mkProj("SmartResolveProj", workDir);
         const { threadId: tid } = await h.mkThread(pid);
 
-        // 1. Binary POST /api/attachments upload + download round-trip (query params)
         const rawBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xde, 0xad]);
-        const binRes = await fetch(
-            `${url}/api/attachments?name=${encodeURIComponent("chart.png")}&mimeType=${encodeURIComponent("image/png")}`,
-            {
-                method: "POST",
-                headers: { ...auth, "content-type": "image/png" },
-                body: rawBytes,
-            },
-        );
-        eq(binRes.status, 200);
-        const { attachment: binAtt } = (await binRes.json()) as {
+        const binRes = await apiFetch<{
             attachment: {
                 id: string;
                 name: string;
@@ -1476,120 +1441,116 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
                 url: string;
                 previewDataUrl?: string;
             };
-        };
+        }>(
+            url,
+            `/api/attachments?name=${encodeURIComponent("chart.png")}&mimeType=${encodeURIComponent("image/png")}`,
+            {
+                token: tok,
+                headers: { "content-type": "image/png" },
+                rawBody: rawBytes,
+            },
+        );
+        eq(binRes.status, 200);
+        const binAtt = binRes.json.attachment;
         deq(
             [binAtt.name, binAtt.mimeType, binAtt.size, binAtt.previewDataUrl],
             ["chart.png", "image/png", rawBytes.byteLength, undefined],
         );
         const dlRes = await fetch(`${url}${binAtt.url}`);
-        eq(dlRes.status, 200);
-        eq(dlRes.headers.get("content-type"), "image/png");
-        deq(Buffer.from(await dlRes.arrayBuffer()), rawBytes);
+        deq(
+            [
+                dlRes.status,
+                dlRes.headers.get("content-type"),
+                Buffer.from(await dlRes.arrayBuffer()),
+            ],
+            [200, "image/png", rawBytes],
+        );
 
-        // Binary upload via x-attachment-name header & application/octet-stream
-        const hdrRes = await fetch(`${url}/api/attachments`, {
-            method: "POST",
+        const hdrRes = await apiFetch<{
+            attachment: { name: string; mimeType: string; url: string };
+        }>(url, "/api/attachments", {
+            token: tok,
             headers: {
-                ...auth,
                 "content-type": "application/octet-stream",
                 "x-attachment-name": encodeURIComponent("weights.bin"),
             },
-            body: Buffer.from("binary-payload"),
+            rawBody: Buffer.from("binary-payload"),
         });
-        eq(hdrRes.status, 200);
-        const hdrJson = (await hdrRes.json()) as {
-            attachment: { name: string; mimeType: string; url: string };
-        };
         deq(
-            [hdrJson.attachment.name, hdrJson.attachment.mimeType],
-            ["weights.bin", "application/octet-stream"],
+            [hdrRes.status, hdrRes.json.attachment.name, hdrRes.json.attachment.mimeType],
+            [200, "weights.bin", "application/octet-stream"],
         );
-        eq(await (await fetch(`${url}${hdrJson.attachment.url}`)).text(), "binary-payload");
+        eq((await apiFetch(url, hdrRes.json.attachment.url)).text, "binary-payload");
 
-        // Form content-type is still rejected with 415
         eq(
             (
-                await fetch(`${url}/api/attachments`, {
-                    method: "POST",
-                    headers: { ...auth, "content-type": "application/x-www-form-urlencoded" },
-                    body: "a=b",
+                await apiFetch(url, "/api/attachments", {
+                    token: tok,
+                    headers: { "content-type": "application/x-www-form-urlencoded" },
+                    rawBody: "a=b",
                 })
             ).status,
             415,
         );
-        // Oversized (> 8 MiB) binary upload is rejected with 413 attachment_too_large
-        const hugeRes = await fetch(`${url}/api/attachments?name=huge.bin`, {
-            method: "POST",
-            headers: { ...auth, "content-type": "application/octet-stream" },
-            body: Buffer.alloc(8 * 1024 * 1024 + 64, 0x61),
+        const hugeRes = await apiFetch<{ code: string }>(url, "/api/attachments?name=huge.bin", {
+            token: tok,
+            headers: { "content-type": "application/octet-stream" },
+            rawBody: Buffer.alloc(8 * 1024 * 1024 + 64, 0x61),
         });
-        eq(hugeRes.status, 413);
-        eq(((await hugeRes.json()) as { code: string }).code, "attachment_too_large");
+        deq([hugeRes.status, hugeRes.json.code], [413, "attachment_too_large"]);
 
-        // 2. Smart workspace file resolution via HTTP and orchestrator
-        const byBase = await getJson<{ path: string; content: string; truncated: boolean }>(
-            `${url}/api/threads/${tid}/file?path=${encodeURIComponent("optimize.py")}`,
-            auth,
+        for (const [query, expected] of [
+            [
+                "optimize.py",
+                {
+                    path: "project/optimize.py",
+                    content: "def optimize():\n    return 1\n",
+                    truncated: false,
+                },
+            ],
+            [
+                "data/table.csv:2",
+                { path: "project/data/table.csv", content: "id,val\n1,42\n", truncated: false },
+            ],
+            [
+                `file://${join(workDir, "project", "my%20file.txt")}#L1-L2`,
+                { path: "project/my file.txt", content: "spaced content\n", truncated: false },
+            ],
+        ] as const) {
+            const r = await apiFetch(
+                url,
+                `/api/threads/${tid}/file?path=${encodeURIComponent(query)}`,
+                { token: tok },
+            );
+            deq([r.status, r.json], [200, expected]);
+        }
+
+        const amb = await apiFetch<{ code: string; message: string }>(
+            url,
+            `/api/threads/${tid}/file?path=${encodeURIComponent("dup.py")}`,
+            { token: tok },
         );
-        eq(byBase.status, 200);
-        deq(byBase.json, {
-            path: "project/optimize.py",
-            content: "def optimize():\n    return 1\n",
-            truncated: false,
-        });
+        deq([amb.status, amb.json.code], [409, "workspace.file_ambiguous"]);
+        ok(amb.json.message.includes("a/dup.py") && amb.json.message.includes("b/dup.py"));
 
-        const bySub = await getJson<{ path: string; content: string; truncated: boolean }>(
-            `${url}/api/threads/${tid}/file?path=${encodeURIComponent("data/table.csv:2")}`,
-            auth,
-        );
-        eq(bySub.status, 200);
-        deq(bySub.json, {
-            path: "project/data/table.csv",
-            content: "id,val\n1,42\n",
-            truncated: false,
-        });
-
-        const fileUri = `file://${join(workDir, "project", "my%20file.txt")}#L1-L2`;
-        const byUri = await getJson<{ path: string; content: string; truncated: boolean }>(
-            `${url}/api/threads/${tid}/file?path=${encodeURIComponent(fileUri)}`,
-            auth,
-        );
-        eq(byUri.status, 200);
-        deq(byUri.json, {
-            path: "project/my file.txt",
-            content: "spaced content\n",
-            truncated: false,
-        });
-
-        // Ambiguous basename fails with 409 workspace.file_ambiguous listing candidates
-        const ambRes = await fetch(
-            `${url}/api/threads/${tid}/file?path=${encodeURIComponent("dup.py")}`,
-            { headers: auth },
-        );
-        eq(ambRes.status, 409);
-        const ambJson = (await ambRes.json()) as { code: string; message: string };
-        eq(ambJson.code, "workspace.file_ambiguous");
-        ok(ambJson.message.includes("a/dup.py") && ambJson.message.includes("b/dup.py"));
-
-        // Security invariants: path traversal, file:// outside workspace, and symlinks remain rejected
         for (const badPath of [
             "../outside/secret.txt",
             `file://${join(outDir, "secret.txt")}`,
             "project/escape.txt",
-        ]) {
+        ])
             eq(
                 (
-                    await fetch(
-                        `${url}/api/threads/${tid}/file?path=${encodeURIComponent(badPath)}`,
-                        { headers: auth },
+                    await apiFetch(
+                        url,
+                        `/api/threads/${tid}/file?path=${encodeURIComponent(badPath)}`,
+                        { token: tok },
                     )
                 ).status,
                 403,
             );
-        }
     });
 
-    it("10. Streamlined MCP surface: agent_inspect, cross-thread handoff, strict agent_spawn, consolidated CRUD & deferred-proxy", async (t) => {
+    it("8. Streamlined MCP surface: agent_inspect, cross-thread handoff, strict agent_spawn, consolidated CRUD & deferred-proxy", async (t) => {
         const receivedByThread = new Map<string, string[]>();
         const native = createMockDriver("native");
         const claude = createMockDriver("claude");
@@ -1620,53 +1581,36 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
         });
         await orch.providerStatus.probeAllEnabled();
 
-        const projA = await h.mkProj("StreamProjA");
-        const projB = await h.mkProj("StreamProjB");
-        const tMain = await h.mkThread(projA, { sid: "st111111", title: "Main Coord" });
-        const tWarm = await h.mkT(projA, "claude-cli", "local-hybrid", {
-            sid: "st222222",
-            title: "Warm Worker",
-        });
-        const tExpired = await h.mkT(projA, "claude-cli", "local-hybrid", {
-            sid: "st333333",
-            title: "Expired Worker",
-        });
-        const tSettled = await h.mkThread(projA, { sid: "st444444", title: "Settled Notes" });
-        const tOther = await h.mkThread(projB, { sid: "st555555", title: "Other Proj Thread" });
-
-        // Give tWarm a warm cache, tExpired an expired cache + history + externalSessionId
-        const now = new Date().toISOString();
+        const [projA, projB] = [await h.mkProj("StreamProjA"), await h.mkProj("StreamProjB")];
         const futureIso = new Date(Date.now() + 300_000).toISOString();
         const pastIso = new Date(Date.now() - 60_000).toISOString();
-        await h.sendWait(tWarm.threadId, "warm initial");
-        store.appendEvent(
-            {
-                type: "thread.updated",
-                thread: {
-                    ...store.getThread(tWarm.threadId)!,
-                    promptCacheExpiresAt: futureIso,
-                    updatedAt: now,
-                },
+        const { tMain, tWarm, tExpired, tSettled, tOther } = await mkThreadFixtures(h, projA, {
+            tMain: { sid: "st111111", title: "Main Coord" },
+            tWarm: {
+                driver: "claude-cli",
+                mode: "local-hybrid",
+                sid: "st222222",
+                title: "Warm Worker",
+                send: "warm initial",
+                patch: { promptCacheExpiresAt: futureIso },
             },
-            { projectId: projA, sid: tWarm.sid, threadId: tWarm.threadId },
-        );
-        await h.sendWait(tExpired.threadId, "expired original goal");
-        const expBefore = store.getThread(tExpired.threadId)!;
-        ok(expBefore.externalSessionId?.startsWith("ext-"));
-        store.appendEvent(
-            {
-                type: "thread.updated",
-                thread: {
-                    ...expBefore,
-                    latestInputTokens: 120_000,
-                    promptCacheExpiresAt: pastIso,
-                    updatedAt: now,
-                },
+            tExpired: {
+                driver: "claude-cli",
+                mode: "local-hybrid",
+                sid: "st333333",
+                title: "Expired Worker",
+                send: "expired original goal",
+                patch: { latestInputTokens: 120_000, promptCacheExpiresAt: pastIso },
             },
-            { projectId: projA, sid: tExpired.sid, threadId: tExpired.threadId },
-        );
-        await h.sendWait(tSettled.threadId, "settled historical fact");
-        await h.run({ type: "thread.settle", threadId: tSettled.threadId });
+            tSettled: {
+                sid: "st444444",
+                title: "Settled Notes",
+                send: "settled historical fact",
+                settle: true,
+            },
+            tOther: { projectId: projB, sid: "st555555", title: "Other Proj Thread" },
+        });
+        ok(store.getThread(tExpired.threadId)!.externalSessionId?.startsWith("ext-"));
 
         const sig = new AbortController().signal;
         const { exec: proxyExec } = mkDirect(orch, tMain, projA, {
@@ -1798,51 +1742,30 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
         );
 
         // 5. Strict agent_spawn: NO silent fallback when requested driver is disabled/unavailable or mismatched
-        const noCodex = await call("agent_spawn", {
-            name: "need-codex",
-            task: "run",
-            driver: "codex",
-        });
-        eq(noCodex.isError, true);
-        ok(
-            noCodex.output.includes('No enabled "codex"') &&
-                noCodex.output.includes("agent_inspect"),
-        );
-
-        const mismatch = await call("agent_spawn", {
-            name: "mismatch",
-            task: "run",
-            driver: "native",
-            driverInstanceId: "claude-cli",
-        });
-        eq(mismatch.isError, true);
-        ok(mismatch.output.includes('uses driver "claude", not "native"'));
+        for (const [args, needles] of [
+            [
+                { name: "need-codex", task: "run", driver: "codex" },
+                ['No enabled "codex"', "agent_inspect"],
+            ],
+            [
+                { name: "mismatch", task: "run", driver: "native", driverInstanceId: "claude-cli" },
+                ['uses driver "claude", not "native"'],
+            ],
+        ] as const) {
+            const res = await call("agent_spawn", args);
+            eq(res.isError, true);
+            for (const n of needles) ok(res.output.includes(n), `missing ${n}`);
+        }
 
         // 6. Consolidated memory CRUD (including delete by id & by key + cross-project denial) & board via tool_call
-        const up1 = (
-            await call(TOOL_CALL_NAME, {
-                name: "memory",
-                arguments: {
-                    action: "upsert",
-                    scope: "project",
-                    key: "k1",
-                    title: "T1",
-                    content: "Body1",
-                },
-            })
-        ).raw as { memory: { id: string } };
-        const up2 = (
-            await call(TOOL_CALL_NAME, {
-                name: "memory",
-                arguments: {
-                    action: "upsert",
-                    scope: "project",
-                    key: "k2",
-                    title: "T2",
-                    content: "Body2",
-                },
-            })
-        ).raw as { memory: { id: string } };
+        const memUp = async (key: string, title: string, content: string) =>
+            (
+                await call(TOOL_CALL_NAME, {
+                    name: "memory",
+                    arguments: { action: "upsert", scope: "project", key, title, content },
+                })
+            ).raw as { memory: { id: string } };
+        const [up1, up2] = [await memUp("k1", "T1", "Body1"), await memUp("k2", "T2", "Body2")];
         const otherProjMem = await h.run<{ memoryId: string }>({
             type: "memory.upsert",
             scope: "project",
@@ -1851,23 +1774,15 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
             title: "B",
             content: "KeepB",
         });
-        // Delete by id
-        const del1 = (
-            await call(TOOL_CALL_NAME, {
-                name: "memory",
-                arguments: { action: "delete", id: up1.memory.id },
-            })
-        ).raw as { memoryId: string; deleted: boolean };
-        deq([del1.deleted, store.getMemory(up1.memory.id)], [true, undefined]);
-        // Delete by (scope, key)
-        const del2 = (
-            await call(TOOL_CALL_NAME, {
-                name: "memory",
-                arguments: { action: "delete", scope: "project", key: "k2" },
-            })
-        ).raw as { memoryId: string; deleted: boolean };
-        deq([del2.deleted, store.getMemory(up2.memory.id)], [true, undefined]);
-        // Cross-project delete denied
+        for (const [delArgs, checkId] of [
+            [{ action: "delete", id: up1.memory.id }, up1.memory.id],
+            [{ action: "delete", scope: "project", key: "k2" }, up2.memory.id],
+        ] as const) {
+            const d = (await call(TOOL_CALL_NAME, { name: "memory", arguments: delArgs })).raw as {
+                deleted: boolean;
+            };
+            deq([d.deleted, store.getMemory(checkId)], [true, undefined]);
+        }
         eq(
             (
                 await call(TOOL_CALL_NAME, {
@@ -1879,20 +1794,16 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
         );
         eq(store.getMemory(otherProjMem.memoryId)?.content, "KeepB");
 
-        // Board post + read via tool_call
-        const bp = await call(TOOL_CALL_NAME, {
-            name: "board",
-            arguments: { action: "post", title: "Status", content: "Green" },
-        });
-        ok(!bp.isError && bp.output.includes("Status"));
-        const br = await call(TOOL_CALL_NAME, {
-            name: "board",
-            arguments: { action: "read", limit: 5 },
-        });
-        ok(!br.isError && br.output.includes("Green"));
+        for (const [args, needle] of [
+            [{ action: "post", title: "Status", content: "Green" }, "Status"],
+            [{ action: "read", limit: 5 }, "Green"],
+        ] as const) {
+            const r = await call(TOOL_CALL_NAME, { name: "board", arguments: args });
+            ok(!r.isError && r.output.includes(needle));
+        }
     });
 
-    it("11. Stale background compaction never drops newer turns during cache-expired agent_interact handoff", async (t) => {
+    it("9. Stale background compaction never drops newer turns during cache-expired agent_interact handoff", async (t) => {
         const receivedByThread = new Map<string, string[]>();
         const claude = createMockDriver("claude");
         let nextTokens = 120_000;
@@ -1927,9 +1838,11 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
         });
 
         const proj = await h.mkProj("StaleBgProj");
-        const tMain = await h.mkT(proj, "claude-cli", "local-hybrid", { sid: "bg111111" });
-        const tMultiTurn = await h.mkT(proj, "claude-cli", "local-hybrid", { sid: "bg222222" });
-        const tPostPrep = await h.mkT(proj, "claude-cli", "local-hybrid", { sid: "bg333333" });
+        const { tMain, tMultiTurn, tPostPrep } = await mkThreadFixtures(h, proj, {
+            tMain: { driver: "claude-cli", mode: "local-hybrid", sid: "bg111111" },
+            tMultiTurn: { driver: "claude-cli", mode: "local-hybrid", sid: "bg222222" },
+            tPostPrep: { driver: "claude-cli", mode: "local-hybrid", sid: "bg333333" },
+        });
         for (const tid of [tMultiTurn.threadId, tPostPrep.threadId]) {
             store.appendEvent({
                 type: "thread.usage_updated",
@@ -1998,15 +1911,11 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
         store.appendEvent(
             {
                 type: "item.appended",
-                item: {
-                    kind: "user_message",
+                item: mkMsg(newerSeq, "user_message", "post_prep_newer_history_item", {
                     id: `user:post-prep-${newerSeq}`,
                     threadId: tPostPrep.threadId,
                     turnId: `turn-post-prep-${newerSeq}`,
-                    seq: newerSeq,
-                    createdAt: new Date().toISOString(),
-                    text: "post_prep_newer_history_item",
-                },
+                }),
             },
             { projectId: proj, sid: tPostPrep.sid, threadId: tPostPrep.threadId },
         );
@@ -2032,7 +1941,7 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
         );
     });
 
-    it("12. Bridge Hardening: non-ds_* policy gating (plan/supervised vs read-only) & >24KB disk offloading with 0o600 perms", async (t) => {
+    it("10. Bridge Hardening: non-ds_* policy gating (plan/supervised vs read-only) & >24KB disk offloading with 0o600 perms", async (t) => {
         const h = await createDaemonHarness(t, { drivers: [createMockDriver("native")] });
         const { orch, store } = h;
         const pid = await h.mkProj("BridgeHardeningProj");
@@ -2092,71 +2001,61 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
         }
         eq(store.listPendingApprovals(supTh.threadId).length, 0);
 
-        // 2. Supervised mode gates mutating bridge-native tools via approval (deny & approve)
-        const deniedMemP = call(supSc, "memory", {
-            action: "upsert",
-            scope: "project",
-            key: "sup-k",
-            title: "Sup",
-            content: "secret",
-        });
-        const appr1 = await h.approveNext(supTh.threadId, "deny");
-        eq(appr1.toolName, "memory");
-        const deniedMem = await deniedMemP;
-        eq(deniedMem.isError, true);
-        match(deniedMem.output, /denied by approval policy/u);
-        eq(store.searchMemories({ projectId: pid, query: "secret" }).length, 0);
-
-        const okBoardP = call(supSc, "board", {
-            action: "post",
-            title: "Approved Post",
-            content: "Body",
-        });
-        const appr2 = await h.approveNext(supTh.threadId, "approve");
-        eq(appr2.toolName, "board");
-        const okBoard = await okBoardP;
-        eq(okBoard.isError, undefined);
-        eq(store.listBoardPosts(supTh.sid).length, 1);
-
-        const deniedSpawnP = call(supSc, "agent_spawn", { name: "sub", task: "check" });
-        const appr3 = await h.approveNext(supTh.threadId, "deny");
-        eq(appr3.toolName, "agent_spawn");
-        eq((await deniedSpawnP).isError, true);
-
         const supChild = await h.mkThread(pid, {
             parentThreadId: supTh.threadId,
             name: "sup-child",
         });
-        const deniedInteractP = call(supSc, "agent_interact", {
-            agent: supChild.threadId,
-            message: "ping child",
-        });
-        const appr4 = await h.approveNext(supTh.threadId, "deny");
-        eq(appr4.toolName, "agent_interact");
-        const deniedInteract = await deniedInteractP;
-        eq(deniedInteract.isError, true);
-        match(deniedInteract.output, /denied by approval policy/u);
-        eq(store.listItems(supChild.threadId).length, 0);
-
-        const deniedManageP = call(supSc, "agent_manage", {
-            agent: supChild.threadId,
-            action: "terminate",
-        });
-        const appr5 = await h.approveNext(supTh.threadId, "deny");
-        eq(appr5.toolName, "agent_manage");
-        const deniedManage = await deniedManageP;
-        eq(deniedManage.isError, true);
-        match(deniedManage.output, /denied by approval policy/u);
-        eq(store.getThread(supChild.threadId)?.lifecycle, "alive");
-
-        const approvedManageP = call(supSc, "agent_manage", {
-            agent: supChild.threadId,
-            action: "terminate",
-        });
-        const appr6 = await h.approveNext(supTh.threadId, "approve");
-        eq(appr6.toolName, "agent_manage");
-        eq((await approvedManageP).isError, undefined);
-        eq(store.getThread(supChild.threadId)?.lifecycle, "terminated");
+        for (const [tool, args, decision, expErr, check] of [
+            [
+                "memory",
+                {
+                    action: "upsert",
+                    scope: "project",
+                    key: "sup-k",
+                    title: "Sup",
+                    content: "secret",
+                },
+                "deny",
+                true,
+                () => eq(store.searchMemories({ projectId: pid, query: "secret" }).length, 0),
+            ],
+            [
+                "board",
+                { action: "post", title: "Approved Post", content: "Body" },
+                "approve",
+                undefined,
+                () => eq(store.listBoardPosts(supTh.sid).length, 1),
+            ],
+            ["agent_spawn", { name: "sub", task: "check" }, "deny", true, () => undefined],
+            [
+                "agent_interact",
+                { agent: supChild.threadId, message: "ping child" },
+                "deny",
+                true,
+                () => eq(store.listItems(supChild.threadId).length, 0),
+            ],
+            [
+                "agent_manage",
+                { agent: supChild.threadId, action: "terminate" },
+                "deny",
+                true,
+                () => eq(store.getThread(supChild.threadId)?.lifecycle, "alive"),
+            ],
+            [
+                "agent_manage",
+                { agent: supChild.threadId, action: "terminate" },
+                "approve",
+                undefined,
+                () => eq(store.getThread(supChild.threadId)?.lifecycle, "terminated"),
+            ],
+        ] as const) {
+            const p = call(supSc, tool, args as JsonObject);
+            eq((await h.approveNext(supTh.threadId, decision)).toolName, tool);
+            const res = await p;
+            eq(res.isError, expErr, `${tool}:${decision}`);
+            if (expErr && tool !== "agent_spawn") match(res.output, /denied by approval policy/u);
+            check();
+        }
 
         // 3. Oversized (>24KB) bridge JSON output offloads to 0o600 scratch file with head+tail preview
         const bigBody = `START_PAYLOAD_${"A".repeat(32_000)}_END_PAYLOAD`;
@@ -2184,5 +2083,223 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
             memories: Array<{ content: string }>;
         };
         eq(fullJson.memories[0]?.content, bigBody);
+    });
+
+    it("11. HarnessOps: loadRepoConfig, generateLightweightText, KeepAwake ref-counting, & scanListeningPorts", async (t) => {
+        const dir = await mkdtemp(join(tmpdir(), "harness-ops-"));
+        t.after(() => rm(dir, { recursive: true, force: true }));
+        eq(await loadRepoConfig(dir), undefined);
+        await mkFiles(dir, {
+            "harness.json": JSON.stringify({
+                defaultThreadEnvMode: "local-hybrid",
+                worktreeSubmodules: "top-level",
+                worktreeRetentionLimit: 3,
+                scripts: [
+                    {
+                        name: "Setup",
+                        command: "pnpm i",
+                        runOnWorktreeCreate: true,
+                        previewUrl: "http://127.0.0.1:5173",
+                    },
+                ],
+            }),
+        });
+        const c1 = await loadRepoConfig(dir);
+        deq(
+            [
+                c1?.sourceFile,
+                c1?.worktreeSubmodules,
+                c1?.worktreeRetentionLimit,
+                c1?.scripts?.[0]?.runOnWorktreeCreate,
+                c1?.scripts?.[0]?.previewUrl,
+            ],
+            ["harness.json", "top-level", 3, true, "http://127.0.0.1:5173"],
+        );
+        await mkFiles(dir, {
+            ".devshell-harness.json": JSON.stringify({ worktreeSubmodules: "recursive" }),
+        });
+        const c2 = await loadRepoConfig(dir);
+        deq([c2?.sourceFile, c2?.worktreeSubmodules], [".devshell-harness.json", "recursive"]);
+
+        for (const [kind, text, expected] of [
+            [
+                "thread_title",
+                "Fix login redirect loop in auth middleware. Extra details.",
+                "Fix login redirect loop in auth middleware",
+            ],
+            [
+                "commit_message",
+                "diff --git a/src/a.ts b/src/a.ts\n+hi\ndiff --git a/src/b.ts b/src/b.ts\n+yo",
+                "chore: update src/a.ts, src/b.ts",
+            ],
+            ["branch_name", "Add OAuth PKCE", "feat/add-oauth-pkce"],
+        ] as const)
+            eq(await generateLightweightText(kind, { text }), expected);
+        match(
+            await generateLightweightText("pr_description", { text: "Added parser\nAdded tests" }),
+            /- Added parser/,
+        );
+        eq(
+            await generateLightweightText(
+                "thread_title",
+                { text: "hello" },
+                async () => '"Clean LLM Title"\nsecond line',
+            ),
+            "Clean LLM Title",
+        );
+
+        const ka = new KeepAwake({ enabled: true });
+        ka.acquire("run-1");
+        ka.acquire("run-2");
+        eq(ka.activeCount, 2);
+        ka.release("run-1");
+        eq(ka.activeCount, 1);
+        ka.dispose();
+        eq(ka.activeCount, 0);
+        deq(await scanListeningPorts([]), []);
+    });
+
+    it("12. VcsService: binary format filter (not .svg/.db), index.lock retry, targeted checkpoint restore & missing worktree restore", async (t) => {
+        for (const [p, expected] of [
+            ["logo.png", true],
+            ["doc.PDF", true],
+            ["app.wasm", true],
+            ["data.sqlite3", true],
+            ["icon.svg", false],
+            ["local.db", false],
+            ["main.ts", false],
+        ] as const)
+            eq(isBinaryFormat(p), expected, `isBinaryFormat(${p})`);
+
+        const dir = await mkdtemp(join(tmpdir(), "harness-vcs-enh-"));
+        t.after(() => rm(dir, { recursive: true, force: true }));
+        const repoDir = join(dir, "repo");
+        await initGitRepo(repoDir, {
+            "keep.txt": "keep\n",
+            "mod.txt": "v1\n",
+            "icon.svg": "<svg>v1</svg>\n",
+            "pic.png": "raw-png-v1",
+        });
+        const vcs = new VcsService({ worktreesRoot: join(dir, "wt") });
+        await mkFiles(repoDir, {
+            "pic.png": "raw-png-v2",
+            "new.pdf": "%PDF-1.7",
+            "icon.svg": "<svg>v2</svg>\n",
+        });
+        const byPath = new Map((await vcs.getWorkingDiff(repoDir)).map((d) => [d.path, d]));
+        deq(
+            [
+                byPath.get("pic.png")?.patch,
+                byPath.get("pic.png")?.additions,
+                byPath.get("new.pdf")?.patch,
+                byPath.get("new.pdf")?.additions,
+            ],
+            ["Binary file", 0, "Binary file", 0],
+        );
+        ok(
+            (byPath.get("icon.svg")?.additions ?? 0) > 0 &&
+                byPath.get("icon.svg")?.patch !== "Binary file",
+        );
+
+        let lockCalls = 0;
+        const retryVcs = vcs.withExecutor(async () => {
+            if (++lockCalls < 3)
+                throw Object.assign(
+                    new Error("fatal: Unable to create '.git/index.lock': File exists."),
+                    { stderr: "index.lock" },
+                );
+            return { stdout: "true\n", stderr: "" };
+        });
+        deq([await retryVcs.isGitRepo(repoDir), lockCalls], [true, 3]);
+
+        await writeFile(join(repoDir, "mod.txt"), "v2-cp\n");
+        const cp = await vcs.captureCheckpoint(repoDir, "th1", "turn1");
+        ok(cp?.startsWith("refs/harness/checkpoints/"));
+        await mkFiles(repoDir, { "mod.txt": "v3-dirty\n", "extra.txt": "delete-me\n" });
+        deq(
+            [
+                await vcs.restoreCheckpoint(repoDir, cp!),
+                await readFile(join(repoDir, "mod.txt"), "utf8"),
+                await exists(join(repoDir, "extra.txt")),
+            ],
+            [true, "v2-cp\n", false],
+        );
+
+        const wt = await vcs.createWorktree(repoDir, "harness/test/wt1", join(dir, "wt", "wt1"));
+        await rm(wt.path, { recursive: true, force: true });
+        deq(
+            [
+                await vcs.restoreMissingWorktree(repoDir, wt),
+                await stat(wt.path).then(
+                    (s) => s.isDirectory(),
+                    () => false,
+                ),
+            ],
+            [true, true],
+        );
+    });
+
+    it("13. GitParsers (diff parsePatch): preserves literal `diff --git` inside hunk, paths containing ` b/`, deleted/renamed/binary, & security validators", () => {
+        const rawDiff = [
+            "diff --git a/docs/notes.md b/docs/notes.md",
+            "index 1111111..2222222 100644",
+            "--- a/docs/notes.md",
+            "+++ b/docs/notes.md",
+            "@@ -1,2 +1,4 @@",
+            " Intro",
+            "+diff --git a/fake b/fake",
+            "+--- a/fake",
+            " Outro",
+            "diff --git a/dir b/file.ts b/dir b/file.ts",
+            "index 3333333..4444444 100644",
+            "--- a/dir b/file.ts",
+            "+++ b/dir b/file.ts",
+            "@@ -1 +1 @@",
+            "-const x = 1;",
+            "+const x = 2;",
+            "diff --git a/old.txt b/old.txt",
+            "deleted file mode 100644",
+            "--- a/old.txt",
+            "+++ /dev/null",
+            "@@ -1 +0,0 @@",
+            "-removed",
+            "diff --git a/before.txt b/after.txt",
+            "similarity index 100%",
+            "rename from before.txt",
+            "rename to after.txt",
+            "",
+        ].join("\n");
+
+        const perFile = parsePerFilePatches(rawDiff);
+        deq([...perFile.keys()], ["docs/notes.md", "dir b/file.ts", "old.txt", "after.txt"]);
+        ok(
+            !perFile.has("fake") &&
+                perFile.get("docs/notes.md")?.includes("+diff --git a/fake b/fake"),
+        );
+
+        const byPath = new Map(parseGitDiffPatches(rawDiff).map((r) => [r.path, r]));
+        deq(
+            [byPath.get("docs/notes.md")?.additions, byPath.get("docs/notes.md")?.deletions],
+            [2, 0],
+        );
+        deq(
+            [byPath.get("dir b/file.ts")?.additions, byPath.get("dir b/file.ts")?.deletions],
+            [1, 1],
+        );
+        deq(
+            [byPath.get("old.txt")?.status, byPath.get("after.txt")?.status],
+            ["deleted", "renamed"],
+        );
+
+        eq(validateGitRefName("branch", "feat/ok-1"), "feat/ok-1");
+        throws(() => validateGitRefName("branch", "--orphan"));
+        eq(validateVcsRelativePath("src/app.ts"), "src/app.ts");
+        throws(() => validateVcsRelativePath("../etc/passwd"));
+        eq(
+            validateGitCloneUrl("https://github.com/org/repo.git"),
+            "https://github.com/org/repo.git",
+        );
+        for (const bad of ["ext::sh -c id", "file:///etc/passwd"])
+            throws(() => validateGitCloneUrl(bad));
     });
 });

@@ -18,10 +18,11 @@ import {
     ChannelManager,
     EffectWorker,
     EventStore,
-    OrchestratorError,
     TelegramChannelAdapter,
     WebhookChannelAdapter,
     computeNextCronFireAt,
+    markdownToTelegramHtml,
+    splitTelegramMessage,
     type TelegramUpdate,
 } from "../src/index.js";
 
@@ -31,6 +32,7 @@ import {
     deq,
     eq,
     getJson,
+    isOrchCode,
     jsonRes,
     mkDirect,
     mkSampleThread,
@@ -671,7 +673,7 @@ describe("EventKernel, Persistent Triggers, Session-first Bot & Channel Adapters
                 exp,
             );
         }
-        const isNF = (e: unknown) => e instanceof OrchestratorError && e.code === "bot.not_found";
+        const isNF = isOrchCode("bot.not_found");
         await rejects(
             () => h.run({ type: "bot.set_enabled", botId: "missing", enabled: true }),
             isNF,
@@ -886,5 +888,261 @@ describe("EventKernel, Persistent Triggers, Session-first Bot & Channel Adapters
         eq(tg.getMappedThreadId("1001"), undefined);
         await tg.stop();
         eq(tg.getStatus().connected, false);
+    });
+
+    it("6. ScheduleMath (croner): DOM/DOW OR, */5 1-based DOM, 5/15 step, leap-day, named days, nicknames, IANA tz, @every, & invalid rejection", () => {
+        const t0 = Date.parse("2026-06-15T10:00:00.000Z");
+        const stepChain = (expr: string, startIso: string, count: number) => {
+            const out: string[] = [];
+            let cur = Date.parse(startIso);
+            for (let i = 0; i < count; i += 1) {
+                cur = computeNextCronFireAt(expr, cur, "UTC")!;
+                out.push(new Date(cur).toISOString());
+            }
+            return out;
+        };
+        for (const [expr, start, expected] of [
+            [
+                "0 0 15 * 1",
+                "2026-07-01T00:00:00.000Z",
+                [
+                    "2026-07-06T00:00:00.000Z",
+                    "2026-07-13T00:00:00.000Z",
+                    "2026-07-15T00:00:00.000Z",
+                ],
+            ],
+            [
+                "0 0 */5 * *",
+                "2026-05-31T00:00:00.000Z",
+                [
+                    "2026-06-01T00:00:00.000Z",
+                    "2026-06-06T00:00:00.000Z",
+                    "2026-06-11T00:00:00.000Z",
+                ],
+            ],
+            [
+                "5/15 * * * *",
+                "2026-06-15T10:00:00.000Z",
+                ["2026-06-15T10:05:00.000Z", "2026-06-15T10:20:00.000Z"],
+            ],
+        ] as const)
+            deq(stepChain(expr, start, expected.length), [...expected], expr);
+
+        for (const [expr, fromMs, tz, expIso] of [
+            [
+                "0 0 29 2 *",
+                Date.parse("2026-06-15T00:00:00.000Z"),
+                "UTC",
+                "2028-02-29T00:00:00.000Z",
+            ],
+            [
+                "0 9 * * MON-FRI",
+                Date.parse("2026-06-13T10:00:00.000Z"),
+                "UTC",
+                "2026-06-15T09:00:00.000Z",
+            ],
+            ["@daily", t0, "UTC", "2026-06-16T00:00:00.000Z"],
+            ["@hourly", t0, "UTC", "2026-06-15T11:00:00.000Z"],
+            ["@weekly", t0, "UTC", "2026-06-21T00:00:00.000Z"],
+            [
+                "0 9 * * *",
+                Date.parse("2026-06-15T12:00:00.000Z"),
+                "America/New_York",
+                "2026-06-15T13:00:00.000Z",
+            ],
+        ] as const)
+            eq(new Date(computeNextCronFireAt(expr, fromMs, tz)!).toISOString(), expIso, expr);
+
+        eq(computeNextCronFireAt("@every 30s", t0), t0 + 30_000);
+        eq(computeNextCronFireAt("@every 2d", t0), t0 + 2 * 86_400_000);
+
+        for (const bad of [
+            "",
+            "not a cron",
+            "* * *",
+            "60 * * * *",
+            "0 25 * * *",
+            "0 0 32 * *",
+            "*/0 * * * *",
+            "5/0 * * * *",
+            "/10 * * * *",
+            "5-2 * * * *",
+            "0 0 31 2 *",
+            "@every 0s",
+            "@every 5w",
+            "2026-06-15T12:00:00Z",
+        ])
+            eq(computeNextCronFireAt(bad, t0, "UTC"), undefined, `expected reject: ${bad}`);
+    });
+
+    it("7. TelegramChannelAdapter (grammy): 4000-char splitting, safe HTML formatting & plain fallback, 429 retry_after, & long-polling lifecycle", async (t) => {
+        const html = markdownToTelegramHtml(
+            "**Alert**: check `x < y` in foo_bar_baz (2 * 3) & [docs](https://example.com)",
+        );
+        for (const sub of [
+            "<b>Alert</b>",
+            "<code>x &lt; y</code>",
+            "foo_bar_baz",
+            "2 * 3",
+            "&amp;",
+            '<a href="https://example.com">docs</a>',
+        ])
+            ok(html.includes(sub), `missing ${sub}`);
+
+        const longText = `${"alpha ".repeat(700)}\n\n${"beta ".repeat(700)}`;
+        const chunks = splitTelegramMessage(longText, 4_000);
+        ok(
+            chunks.length >= 2 &&
+                chunks.every((c) => c.length <= 4_000) &&
+                chunks.join("\n\n").includes("alpha") &&
+                chunks.join("\n\n").includes("beta"),
+        );
+
+        const store = new EventStore({ dbPath: ":memory:", env: {} });
+        t.after(() => store.close());
+        const sentPayloads: Array<Record<string, unknown>> = [];
+        let attempts429 = 0;
+        let forceHtml400Once = false;
+        const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+            const url =
+                typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            const body =
+                typeof init?.body === "string"
+                    ? (JSON.parse(init.body) as Record<string, unknown>)
+                    : {};
+            if (url.endsWith("/sendMessage")) {
+                sentPayloads.push(body);
+                if (attempts429 === 0 && body.text === "retry-me") {
+                    attempts429 += 1;
+                    return jsonRes(
+                        {
+                            ok: false,
+                            error_code: 429,
+                            description: "Too Many Requests: retry after 0",
+                            parameters: { retry_after: 0 },
+                        },
+                        429,
+                    );
+                }
+                if (forceHtml400Once && body.parse_mode === "HTML") {
+                    forceHtml400Once = false;
+                    return jsonRes(
+                        {
+                            ok: false,
+                            error_code: 400,
+                            description: "Bad Request: can't parse entities",
+                        },
+                        400,
+                    );
+                }
+                return jsonRes({ ok: true, result: { message_id: sentPayloads.length } });
+            }
+            return jsonRes(
+                url.endsWith("/getMe")
+                    ? { ok: true, result: { id: 1, is_bot: true, username: "grammy_bot" } }
+                    : { ok: true, result: true },
+            );
+        }) as typeof fetch;
+
+        const tg = new TelegramChannelAdapter({
+            id: "tg-grammy",
+            name: "Grammy TG",
+            botTokenRef: "TG_TOK",
+            apiBaseUrl: "https://tg-mock.local",
+            allowedChatIds: ["555"],
+            env: { TG_TOK: "123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ" },
+            fetchImpl: mockFetch,
+            disablePolling: true,
+        });
+        await tg.start({ store, dispatchCommand: async () => ({ ok: true }) });
+        deq([(await tg.sendMessage("555", "retry-me")).ok, attempts429], [true, 1]);
+
+        forceHtml400Once = true;
+        sentPayloads.length = 0;
+        eq((await tg.sendMessage("555", "**hello** _world_ foo_bar", "markdown")).ok, true);
+        deq(
+            [sentPayloads.map((p) => p.parse_mode), sentPayloads[1]?.text],
+            [["HTML", undefined], "**hello** _world_ foo_bar"],
+        );
+
+        sentPayloads.length = 0;
+        eq((await tg.sendMessage("555", longText)).ok, true);
+        ok(
+            sentPayloads.length >= 2 &&
+                sentPayloads.every((p) => String(p.text ?? "").length <= 4_000),
+        );
+        await tg.stop();
+
+        const dispatched: HarnessCommand[] = [];
+        let getUpdatesCount = 0;
+        const pollFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+            const url =
+                typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (url.endsWith("/getMe"))
+                return jsonRes({ ok: true, result: { id: 2, is_bot: true, username: "poll_bot" } });
+            if (url.endsWith("/deleteWebhook")) return jsonRes({ ok: true, result: true });
+            if (url.endsWith("/getUpdates")) {
+                if (++getUpdatesCount === 1)
+                    return jsonRes({
+                        ok: true,
+                        result: [
+                            {
+                                update_id: 10,
+                                message: {
+                                    message_id: 100,
+                                    date: 1700000000,
+                                    chat: { id: 777, type: "private" },
+                                    from: { id: 42, is_bot: false, first_name: "Alice" },
+                                    text: "hello from polling",
+                                },
+                            },
+                        ],
+                    });
+                return new Promise<Response>((resolve) => {
+                    const sig = init?.signal;
+                    const done = () => resolve(jsonRes({ ok: true, result: [] }));
+                    if (sig?.aborted) done();
+                    else sig?.addEventListener("abort", done, { once: true });
+                });
+            }
+            return jsonRes({ ok: true, result: { message_id: 1 } });
+        }) as typeof fetch;
+
+        const pollingTg = new TelegramChannelAdapter({
+            id: "tg-poll",
+            name: "Polling TG",
+            botTokenRef: "TG_TOK",
+            apiBaseUrl: "https://tg-poll.local",
+            allowedChatIds: ["777"],
+            defaultProjectId: "p-poll",
+            env: { TG_TOK: "123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ" },
+            fetchImpl: pollFetch,
+            disablePolling: false,
+            pollTimeoutSeconds: 1,
+        });
+        await pollingTg.start({
+            store: {
+                ...store,
+                getThread: () => undefined,
+                listProjects: () => [{ id: "p-poll" }],
+                listItems: () => [],
+            } as unknown as EventStore,
+            dispatchCommand: async (cmd): Promise<JsonValue> => {
+                dispatched.push(cmd);
+                return cmd.type === "thread.create" ? { threadId: "poll-t1" } : { ok: true };
+            },
+        });
+        await waitFor(() => dispatched.some((c) => c.type === "thread.send"));
+        eq(
+            (
+                dispatched.find((c) => c.type === "thread.send") as Extract<
+                    HarnessCommand,
+                    { type: "thread.send" }
+                >
+            ).message,
+            "hello from polling",
+        );
+        await pollingTg.stop();
+        eq(pollingTg.getStatus().connected, false);
     });
 });
