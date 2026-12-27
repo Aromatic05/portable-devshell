@@ -233,6 +233,23 @@ export function parseWorkspaceFileRef(raw: string): ParsedFileRef | null {
         : null;
 }
 
+function renderTaskCheckbox(cb: Tokens.Checkbox, key: string): ReactNode {
+    return (
+        <input
+            key={key}
+            type="checkbox"
+            className="md-task-checkbox"
+            checked={cb.checked}
+            readOnly
+            disabled
+        />
+    );
+}
+
+function stripInlineMarkdownMarkers(raw: string): string {
+    return raw.replace(/\*\*|__|~~|[`*_]/gu, "").trim();
+}
+
 function renderInlineTokens(
     tokens: readonly Token[] | undefined,
     prefix: string,
@@ -262,6 +279,9 @@ function renderInlineTokens(
                 break;
             case "br":
                 nodes.push(<br key={key} />);
+                break;
+            case "checkbox":
+                nodes.push(renderTaskCheckbox(tok as Tokens.Checkbox, key));
                 break;
             case "codespan": {
                 const code = (tok as Tokens.Codespan).text;
@@ -587,7 +607,9 @@ function renderBlockToken(
                                         const align = tb.align[ci];
                                         const isNum =
                                             align === "right" ||
-                                            NUMERIC_CELL_RE.test(cell.text.trim());
+                                            NUMERIC_CELL_RE.test(
+                                                stripInlineMarkdownMarkers(cell.text),
+                                            );
                                         return (
                                             <td
                                                 key={ci}
@@ -658,19 +680,8 @@ function renderBlockToken(
                 </Tag>
             );
         }
-        case "checkbox": {
-            const cb = tok as Tokens.Checkbox;
-            return (
-                <input
-                    key={key}
-                    type="checkbox"
-                    className="md-task-checkbox"
-                    checked={cb.checked}
-                    readOnly
-                    disabled
-                />
-            );
-        }
+        case "checkbox":
+            return renderTaskCheckbox(tok as Tokens.Checkbox, key);
         case "paragraph": {
             const p = tok as Tokens.Paragraph;
             return <p key={key}>{renderInlineTokens(p.tokens, `${key}-p`, onOpenFile)}</p>;

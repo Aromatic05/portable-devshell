@@ -962,6 +962,10 @@
 .segmented-control {
     display: inline-flex;
     padding: 2px;
+    background: var(--bg-panel);
+}
+[data-theme="light"] .segmented-control {
+    background: var(--bg-surface);
 }
 .popover-menu-panel {
     background: var(--bg-elevated);
@@ -1363,6 +1367,9 @@
     background: var(--bg-elevated);
     color: var(--text-primary);
     font-weight: 500;
+    box-shadow:
+        inset 0 0 0 1px var(--border-subtle),
+        var(--shadow-sm);
 }
 .status-dot--running {
     background: var(--accent-blue);

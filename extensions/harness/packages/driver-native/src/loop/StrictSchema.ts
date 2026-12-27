@@ -52,15 +52,30 @@ const STRICT_UNSUPPORTED_KEYS = new Set([
     "additionalItems",
 ]);
 
+const ANYOF_SIBLING_SCHEMA_KEYS = new Set([
+    "type",
+    "properties",
+    "items",
+    "enum",
+    "const",
+    "oneOf",
+    "allOf",
+    "required",
+    "additionalProperties",
+    "$ref",
+]);
+
 const LOCAL_DEF_PREFIX = "#/$defs/";
 const MAX_STRICT_FALLBACK_CACHE = 512;
 const strictUnsupportedEndpoints = new Set<string>();
 
-const NON_STRICT_400_RE =
-    /invalid_encrypted_content|prompt_cache_retention|model_not_found|model\b.*\bdoes not exist|invalid_api_key|authentication_error|permission_error|billing|quota/iu;
+const EXPLICIT_STRICT_SCHEMA_RE =
+    /\bstrict\b|additionalProperties|input_schema|json[_\s-]?schema|invalid[_\s-]?schema|structured[_\s-]?output/iu;
 
-const EXPLICIT_STRICT_400_RE =
-    /\bstrict\b|additionalProperties|input_schema|json.?schema|extra inputs are not permitted|unknown parameter|unrecognized request argument|unsupported parameter|invalid schema/iu;
+const TOOL_PARAM_KEYWORD_RE = /\b(?:tools?|function|parameters)\b/iu;
+
+const SCHEMA_REJECTION_RE =
+    /\b(?:unsupported|unknown|unrecognized|extra inputs|not permitted|required|invalid)\b/iu;
 
 export function makeStrictFallbackKey(provider: string, baseUrl: string, model: string): string {
     return `${provider}\0${baseUrl}\0${model}`;
@@ -85,19 +100,11 @@ export function clearStrictFallbackCache(): void {
 }
 
 export function isStrictFallbackCandidateError(err: unknown): boolean {
+    if (!(err instanceof E.ModelProviderError) || err.status !== 400) return false;
+    const msg = err.message;
     return (
-        err instanceof E.ModelProviderError &&
-        err.status === 400 &&
-        !NON_STRICT_400_RE.test(err.message) &&
-        !(err.code !== undefined && NON_STRICT_400_RE.test(err.code))
-    );
-}
-
-export function isExplicitStrictSchemaError(err: unknown): boolean {
-    return (
-        err instanceof E.ModelProviderError &&
-        err.status === 400 &&
-        EXPLICIT_STRICT_400_RE.test(err.message)
+        EXPLICIT_STRICT_SCHEMA_RE.test(msg) ||
+        (TOOL_PARAM_KEYWORD_RE.test(msg) && SCHEMA_REJECTION_RE.test(msg))
     );
 }
 
@@ -106,14 +113,41 @@ function isNullSchemaNode(node: unknown): boolean {
 }
 
 function isAlreadyNullable(node: C.JsonObject): boolean {
+    if ("const" in node && node.const !== null) return false;
+    if (Array.isArray(node.enum) && !node.enum.includes(null)) return false;
     if (node.type === "null") return true;
-    if (Array.isArray(node.type) && node.type.includes("null")) {
-        if (Array.isArray(node.enum) && !node.enum.includes(null)) return false;
-        if ("const" in node && node.const !== null) return false;
-        return true;
-    }
+    if (Array.isArray(node.type) && node.type.includes("null")) return true;
     if (Array.isArray(node.anyOf) && node.anyOf.some(isNullSchemaNode)) return true;
     return false;
+}
+
+function inferScalarEnumType(values: unknown[]): C.JsonValue | undefined {
+    if (values.length === 0) return undefined;
+    let kind: "string" | "number" | "boolean" | undefined;
+    let allInt = true;
+    let hasNull = false;
+    for (const v of values) {
+        if (v === null) {
+            hasNull = true;
+            continue;
+        }
+        if (typeof v === "string") {
+            if (kind !== undefined && kind !== "string") return undefined;
+            kind = "string";
+        } else if (typeof v === "boolean") {
+            if (kind !== undefined && kind !== "boolean") return undefined;
+            kind = "boolean";
+        } else if (typeof v === "number" && Number.isFinite(v)) {
+            if (kind !== undefined && kind !== "number") return undefined;
+            kind = "number";
+            if (!Number.isInteger(v)) allInt = false;
+        } else {
+            return undefined;
+        }
+    }
+    if (kind === undefined) return undefined;
+    const scalarType = kind === "number" ? (allInt ? "integer" : "number") : kind;
+    return hasNull ? [scalarType, "null"] : scalarType;
 }
 
 function makeNullable(node: C.JsonObject): C.JsonObject {
@@ -160,8 +194,11 @@ function transformStrictNode(node: unknown): C.JsonObject | undefined {
     const out: C.JsonObject = {};
     if (typeof node.description === "string") out.description = node.description;
 
-    if (Array.isArray(node.anyOf)) {
-        if (node.anyOf.length === 0) return undefined;
+    if ("anyOf" in node) {
+        if (!Array.isArray(node.anyOf) || node.anyOf.length === 0) return undefined;
+        for (const key of Object.keys(node)) {
+            if (ANYOF_SIBLING_SCHEMA_KEYS.has(key)) return undefined;
+        }
         const branches: C.JsonValue[] = [];
         for (const branch of node.anyOf) {
             const transformed = transformStrictNode(branch);
@@ -181,6 +218,14 @@ function transformStrictNode(node: unknown): C.JsonObject | undefined {
         typeVal === "array" || (Array.isArray(typeVal) && typeVal.includes("array"));
 
     if (hasObjectType) {
+        const isNullableObject =
+            Array.isArray(typeVal) &&
+            typeVal.length === 2 &&
+            typeVal.includes("object") &&
+            typeVal.includes("null");
+        if (typeVal !== undefined && typeVal !== "object" && !isNullableObject) {
+            return undefined;
+        }
         if (!isRecord(node.properties)) return undefined;
         if (node.additionalProperties !== undefined && node.additionalProperties !== false) {
             return undefined;
@@ -198,11 +243,17 @@ function transformStrictNode(node: unknown): C.JsonObject | undefined {
                 ? transformed
                 : makeNullable(transformed);
         }
-        out.type = (typeVal as C.JsonValue) ?? "object";
-        out.properties = newProps;
-        out.required = Object.keys(newProps);
-        out.additionalProperties = false;
-        return out;
+        const strictObj: C.JsonObject = {
+            type: "object",
+            properties: newProps,
+            required: Object.keys(newProps),
+            additionalProperties: false,
+        };
+        if (isNullableObject) {
+            out.anyOf = [strictObj, { type: "null" }];
+            return out;
+        }
+        return { ...out, ...strictObj };
     }
 
     if (hasArrayType) {
@@ -214,7 +265,13 @@ function transformStrictNode(node: unknown): C.JsonObject | undefined {
         return out;
     }
 
-    if (typeVal !== undefined) out.type = typeVal as C.JsonValue;
+    if (typeVal !== undefined) {
+        out.type = typeVal as C.JsonValue;
+    } else if (Array.isArray(node.enum)) {
+        const inferred = inferScalarEnumType(node.enum);
+        if (inferred === undefined) return undefined;
+        out.type = inferred;
+    }
     if (Array.isArray(node.enum)) out.enum = node.enum as C.JsonValue[];
     if ("const" in node) out.const = node.const as C.JsonValue;
 
@@ -275,6 +332,15 @@ function schemaAllowsNull(
 ): boolean {
     const resolved = resolveRef(schema, rootDefs, seen);
     if (!resolved) return false;
+    if ("const" in resolved && resolved.const !== null) return false;
+    if (Array.isArray(resolved.enum) && !resolved.enum.includes(null)) return false;
+    if (
+        resolved.type !== undefined &&
+        resolved.type !== "null" &&
+        !(Array.isArray(resolved.type) && resolved.type.includes("null"))
+    ) {
+        return false;
+    }
     if (resolved.type === "null") return true;
     if (Array.isArray(resolved.type) && resolved.type.includes("null")) return true;
     if ("const" in resolved && resolved.const === null) return true;
@@ -300,7 +366,22 @@ function stripNullOptionalsNode(
     if (!resolved) return value;
 
     if (Array.isArray(value)) {
-        const itemsSchema = isRecord(resolved.items) ? resolved.items : undefined;
+        let itemsSchema = isRecord(resolved.items) ? resolved.items : undefined;
+        if (!itemsSchema) {
+            const union = Array.isArray(resolved.anyOf)
+                ? resolved.anyOf
+                : Array.isArray(resolved.oneOf)
+                  ? resolved.oneOf
+                  : undefined;
+            if (union) {
+                const arrBranches = union
+                    .map((b) => resolveRef(b, rootDefs))
+                    .filter((b): b is Record<string, unknown> => Boolean(b && isRecord(b.items)));
+                if (arrBranches.length === 1) {
+                    itemsSchema = arrBranches[0]!.items as Record<string, unknown>;
+                }
+            }
+        }
         if (!itemsSchema) return value;
         return value.map((item) => stripNullOptionalsNode(item, itemsSchema, rootDefs));
     }

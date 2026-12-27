@@ -852,6 +852,33 @@ describe("WorkspaceSheet Diff/Files, TerminalDrawer, BranchToolbar & ThreadDetai
         expect(rich.container).toHaveTextContent("flowchart LR");
         rich.unmount();
 
+        // Loose GFM task lists & bold/code numeric table cells
+        const looseAndTableMd =
+            "- [x] Done\n\n- [ ] Todo\n\n" +
+            "| Metric | Value | Latency |\n| --- | --- | --- |\n" +
+            "| **Total** | **138.4607** | `42ms` |\n" +
+            "| `src/App.tsx` | ~~99.5%~~ | _120_ |";
+        const looseView = render(<MarkdownView text={looseAndTableMd} />);
+        const taskCheckboxes = looseView.container.querySelectorAll<HTMLInputElement>(
+            'input[type="checkbox"].md-task-checkbox',
+        );
+        expect(taskCheckboxes).toHaveLength(2);
+        expect(taskCheckboxes[0]!.checked).toBe(true);
+        expect(taskCheckboxes[1]!.checked).toBe(false);
+        expect(looseView.container.textContent).not.toContain("[x]");
+        expect(looseView.container.textContent).not.toContain("[ ]");
+        expect(looseView.container.textContent).toContain("Done");
+        expect(looseView.container.textContent).toContain("Todo");
+        const tableCells = Array.from(looseView.container.querySelectorAll("tbody td"));
+        expect(tableCells).toHaveLength(6);
+        expect(tableCells[0]!.classList.contains("md-td--num")).toBe(false);
+        expect(tableCells[1]!.classList.contains("md-td--num")).toBe(true);
+        expect(tableCells[2]!.classList.contains("md-td--num")).toBe(true);
+        expect(tableCells[3]!.classList.contains("md-td--num")).toBe(false);
+        expect(tableCells[4]!.classList.contains("md-td--num")).toBe(true);
+        expect(tableCells[5]!.classList.contains("md-td--num")).toBe(true);
+        looseView.unmount();
+
         render(
             <TurnWorkGroup
                 {...STEP_CB}

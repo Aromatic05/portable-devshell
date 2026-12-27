@@ -421,6 +421,9 @@
     background: var(--bg-elevated);
     color: var(--text-primary);
     font-weight: 500;
+    box-shadow:
+        inset 0 0 0 1px var(--border-subtle),
+        var(--shadow-sm);
 }
 .cap-pill--yes {
     background: var(--accent-emerald-soft);
@@ -444,6 +447,9 @@
 .settings-segmented-btn--danger.settings-segmented-btn--active {
     background: var(--accent-rose-soft);
     color: var(--accent-rose);
+    box-shadow:
+        inset 0 0 0 1px var(--accent-rose-border),
+        var(--shadow-sm);
 }
 .theme-preview--dark {
     background: #0d1117;
@@ -493,6 +499,9 @@
 [data-theme="light"] :is(.theme-choice-card, .shortcuts-table) {
     background: var(--bg-card);
     border-color: var(--border-subtle);
+}
+[data-theme="light"] .settings-segmented {
+    background: var(--bg-surface);
 }
 @media (max-width: 720px) {
     .ui-dialog.settings-dialog {

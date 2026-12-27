@@ -4,7 +4,6 @@ import OpenAI from "openai";
 
 import * as E from "../ModelErrors.js";
 import {
-    isExplicitStrictSchemaError,
     isStrictFallbackCandidateError,
     isStrictModeDisabled,
     makeStrictFallbackKey,
@@ -342,9 +341,6 @@ export class OpenAiResponsesChannel implements ModelChannel {
                     ) {
                         disableStrict = true;
                         strictFallbackAttempted = true;
-                        if (isExplicitStrictSchemaError(classified)) {
-                            markStrictModeDisabled(strictKey);
-                        }
                         continue;
                     }
                 }
@@ -601,9 +597,6 @@ export class OpenAiResponsesChannel implements ModelChannel {
                 ) {
                     disableStrict = true;
                     strictFallbackAttempted = true;
-                    if (isExplicitStrictSchemaError(classified)) {
-                        markStrictModeDisabled(strictKey);
-                    }
                     continue;
                 }
                 throw classified;

@@ -32,7 +32,11 @@ import {
     formatStepItemLine,
     GoogleGeminiChannel,
     isRetryableModelError,
+    isStrictFallbackCandidateError,
+    isStrictModeDisabled,
+    makeStrictFallbackKey,
     MAX_INLINE_MEMORY_CHARS,
+    ModelProviderError,
     NATIVE_DRIVER_CAPABILITIES,
     NativeDriver,
     PARALLEL_SAFE_READ_ONLY_TOOLS,
@@ -3015,6 +3019,180 @@ test("StrictSchema: toStrictToolSchema normalizes closed schemas, opts out open 
     );
     eq(turn.res.status, "completed");
     deq(receivedArgs, [{ command: "list" }]);
+
+    // Edge cases: nullable object -> anyOf, reject multi-type non-null object, reject anyOf + sibling schema keys,
+    // infer scalar type for untyped homogeneous enum, opt out mixed untyped enum
+    const nullableObjStrict = toStrictToolSchema({
+        type: "object",
+        required: ["cfg"],
+        properties: {
+            cfg: {
+                type: ["object", "null"],
+                description: "Nullable config.",
+                properties: {
+                    host: { type: "string" },
+                    port: { type: "integer" },
+                },
+                required: ["host"],
+            },
+            cfgRev: {
+                type: ["null", "object"],
+                properties: { ok: { type: "boolean" } },
+            },
+        },
+    });
+    ok(nullableObjStrict);
+    const nullableObjProps = nullableObjStrict.properties as Record<string, JsonObject>;
+    deq(nullableObjProps.cfg, {
+        description: "Nullable config.",
+        anyOf: [
+            {
+                type: "object",
+                properties: {
+                    host: { type: "string" },
+                    port: { type: ["integer", "null"] },
+                },
+                required: ["host", "port"],
+                additionalProperties: false,
+            },
+            { type: "null" },
+        ],
+    });
+    deq(nullableObjProps.cfgRev, {
+        anyOf: [
+            {
+                type: "object",
+                properties: { ok: { type: ["boolean", "null"] } },
+                required: ["ok"],
+                additionalProperties: false,
+            },
+            { type: "null" },
+        ],
+    });
+
+    // Reject multi-type object unions other than ["object", "null"]
+    eq(
+        toStrictToolSchema({
+            type: "object",
+            properties: {
+                x: { type: ["object", "string"], properties: { a: { type: "string" } } },
+            },
+        }),
+        undefined,
+    );
+    eq(
+        toStrictToolSchema({
+            type: "object",
+            properties: {
+                x: { type: ["object", "array"], properties: { a: { type: "string" } } },
+            },
+        }),
+        undefined,
+    );
+
+    // Reject anyOf alongside sibling schema keywords (e.g. properties, type)
+    eq(
+        toStrictToolSchema({
+            type: "object",
+            properties: {
+                x: {
+                    anyOf: [{ type: "string" }, { type: "null" }],
+                    properties: { a: { type: "string" } },
+                },
+            },
+        }),
+        undefined,
+    );
+    eq(
+        toStrictToolSchema({
+            type: "object",
+            properties: {
+                x: {
+                    type: "string",
+                    anyOf: [{ enum: ["a"] }, { enum: ["b"] }],
+                },
+            },
+        }),
+        undefined,
+    );
+
+    // Untyped homogeneous enum infers scalar type (and [scalarType, "null"] when null included)
+    const inferredEnumStrict = toStrictToolSchema({
+        type: "object",
+        required: ["strEnum", "intEnum", "numEnum", "boolEnum", "nullableStrEnum"],
+        properties: {
+            strEnum: { enum: ["a", "b"] },
+            intEnum: { enum: [1, 2, 3] },
+            numEnum: { enum: [1, 2.5] },
+            boolEnum: { enum: [true, false] },
+            nullableStrEnum: { enum: ["a", null] },
+        },
+    });
+    ok(inferredEnumStrict);
+    const enumProps = inferredEnumStrict.properties as Record<string, JsonObject>;
+    deq(enumProps.strEnum, { type: "string", enum: ["a", "b"] });
+    deq(enumProps.intEnum, { type: "integer", enum: [1, 2, 3] });
+    deq(enumProps.numEnum, { type: "number", enum: [1, 2.5] });
+    deq(enumProps.boolEnum, { type: "boolean", enum: [true, false] });
+    deq(enumProps.nullableStrEnum, { type: ["string", "null"], enum: ["a", null] });
+
+    // Mixed or non-scalar untyped enum opts out cleanly
+    eq(
+        toStrictToolSchema({
+            type: "object",
+            properties: { bad: { enum: ["a", 1] } },
+        }),
+        undefined,
+    );
+    eq(
+        toStrictToolSchema({
+            type: "object",
+            properties: { bad: { enum: [{ a: 1 }] } },
+        }),
+        undefined,
+    );
+
+    // stripStrictNullOptionals: unwraps single array branch inside anyOf/oneOf AND aligns schemaAllowsNull with enum/const
+    const arrayAnyOfAndEnumSchema: JsonObject = {
+        type: "object",
+        properties: {
+            items: {
+                anyOf: [
+                    {
+                        type: "array",
+                        items: {
+                            type: "object",
+                            required: ["id"],
+                            properties: {
+                                id: { type: "string" },
+                                label: { type: "string" },
+                            },
+                        },
+                    },
+                    { type: "null" },
+                ],
+            },
+            mode: { type: ["string", "null"], enum: ["a", "b"] },
+            nullableMode: { type: ["string", "null"], enum: ["a", "b", null] },
+            fixedTag: { type: ["string", "null"], const: "v1" },
+        },
+    };
+    deq(
+        stripStrictNullOptionals(
+            {
+                items: [{ id: "1", label: null }],
+                mode: null,
+                nullableMode: null,
+                fixedTag: null,
+            },
+            arrayAnyOfAndEnumSchema,
+        ),
+        {
+            items: [{ id: "1" }],
+            nullableMode: null,
+        },
+    );
+    deq(stripStrictNullOptionals({ items: null }, arrayAnyOfAndEnumSchema), { items: null });
 });
 
 test("Channels: OpenAI (Responses + Chat) and Anthropic send strict: true with 400 fallback caching; Gemini preserves additionalProperties: false", async () => {
@@ -3231,4 +3409,164 @@ test("Channels: OpenAI (Responses + Chat) and Anthropic send strict: true with 4
     eq(gemDecl?.additionalProperties, false);
     const gemNested = (gemDecl?.properties as Record<string, { items?: JsonObject }>).files?.items;
     eq(gemNested?.additionalProperties, false);
+
+    // 5. Targeted allowlist: unrelated 400 (e.g., reasoning.effort) does NOT trigger strict fallback or poison cache
+    eq(
+        isStrictFallbackCandidateError(
+            new ModelProviderError("Unsupported parameter: 'reasoning.effort'", { status: 400 }),
+        ),
+        false,
+    );
+    eq(
+        isStrictFallbackCandidateError(
+            new ContextOverflowError("tools strict prompt is too long", 400),
+        ),
+        false,
+    );
+    eq(
+        isStrictFallbackCandidateError(
+            new ModelProviderError("Unknown parameter: 'tools[0].strict'", { status: 400 }),
+        ),
+        true,
+    );
+    eq(
+        isStrictFallbackCandidateError(
+            new ModelProviderError("Unsupported parameters in tools[0]", { status: 400 }),
+        ),
+        true,
+    );
+
+    const unrelatedBodies: JsonObject[] = [];
+    const chUnrelated = mkOai(
+        seqFetch(
+            [
+                () =>
+                    new Response(
+                        JSON.stringify({
+                            error: {
+                                message: "Unsupported parameter: 'reasoning.effort'",
+                                type: "invalid_request_error",
+                            },
+                        }),
+                        { status: 400, headers: { "content-type": "application/json" } },
+                    ),
+                () => oaiTextSse("Next call keeps strict"),
+            ],
+            unrelatedBodies,
+        ),
+        { baseUrl: "https://unrelated-400.example.test/v1", maxRetries: 0 },
+    );
+    await assert.rejects(
+        () => drain(chUnrelated, { model: "strict-model", tools: [closedTool] }),
+        /reasoning\.effort/u,
+    );
+    // Only 1 request was made (no strict fallback retry), and cache was NOT poisoned
+    eq(unrelatedBodies.length, 1);
+    eq(
+        isStrictModeDisabled(
+            makeStrictFallbackKey(
+                "openai-responses",
+                "https://unrelated-400.example.test/v1",
+                "strict-model",
+            ),
+        ),
+        false,
+    );
+    deq(await drain(chUnrelated, { model: "strict-model", tools: [closedTool] }), [
+        td("Next call keeps strict"),
+        DONE,
+    ]);
+    eq(unrelatedBodies.length, 2);
+    eq((unrelatedBodies[1]!.tools as Array<Record<string, unknown>>)[0]?.strict, true);
+
+    // 6. Failed non-strict retry does NOT poison cache; only a successful non-strict retry caches disablement
+    const failedRetryBodies: JsonObject[] = [];
+    const chFailedRetry = mkAnt(
+        seqFetch(
+            [
+                // Attempt 1 (strict): strict-candidate 400
+                () =>
+                    new Response(
+                        JSON.stringify({
+                            type: "error",
+                            error: {
+                                type: "invalid_request_error",
+                                message: "tools.0.strict: Extra inputs are not permitted",
+                            },
+                        }),
+                        { status: 400, headers: { "content-type": "application/json" } },
+                    ),
+                // Attempt 2 (non-strict retry): also fails with 400 (e.g. bad image/gateway error)
+                () =>
+                    new Response(
+                        JSON.stringify({
+                            type: "error",
+                            error: {
+                                type: "invalid_request_error",
+                                message: "Invalid image payload",
+                            },
+                        }),
+                        { status: 400, headers: { "content-type": "application/json" } },
+                    ),
+                // Next turn attempt 1 (strict still tried because cache was NOT poisoned!)
+                () =>
+                    new Response(
+                        JSON.stringify({
+                            type: "error",
+                            error: {
+                                type: "invalid_request_error",
+                                message: "tools.0.strict: Extra inputs are not permitted",
+                            },
+                        }),
+                        { status: 400, headers: { "content-type": "application/json" } },
+                    ),
+                // Next turn attempt 2 (non-strict retry SUCCEEDS -> now caches disablement)
+                () => antTextSse("Recovered after retry"),
+                // Third turn skips strict immediately
+                () => antTextSse("Cached after success"),
+            ],
+            failedRetryBodies,
+        ),
+        { baseUrl: "https://failed-retry.example.test", maxRetries: 0 },
+    );
+    await assert.rejects(
+        () => drain(chFailedRetry, { model: "claude-retry-test", tools: [closedTool] }),
+        /Invalid image payload/u,
+    );
+    eq(failedRetryBodies.length, 2);
+    eq(
+        isStrictModeDisabled(
+            makeStrictFallbackKey(
+                "anthropic",
+                "https://failed-retry.example.test",
+                "claude-retry-test",
+            ),
+        ),
+        false,
+    );
+    const recoveredChunks = await drain(chFailedRetry, {
+        model: "claude-retry-test",
+        tools: [closedTool],
+    });
+    ok(recoveredChunks.some((c) => c.type === "text_delta" && c.delta === "Recovered after retry"));
+    eq(failedRetryBodies.length, 4);
+    eq((failedRetryBodies[2]!.tools as Array<Record<string, unknown>>)[0]?.strict, true);
+    eq((failedRetryBodies[3]!.tools as Array<Record<string, unknown>>)[0]?.strict, undefined);
+    eq(
+        isStrictModeDisabled(
+            makeStrictFallbackKey(
+                "anthropic",
+                "https://failed-retry.example.test",
+                "claude-retry-test",
+            ),
+        ),
+        true,
+    );
+    const cachedChunks = await drain(chFailedRetry, {
+        model: "claude-retry-test",
+        tools: [closedTool],
+    });
+    ok(cachedChunks.some((c) => c.type === "text_delta" && c.delta === "Cached after success"));
+    eq(failedRetryBodies.length, 5);
+    eq((failedRetryBodies[4]!.tools as Array<Record<string, unknown>>)[0]?.strict, undefined);
 });
