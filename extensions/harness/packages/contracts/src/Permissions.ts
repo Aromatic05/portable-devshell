@@ -1,4 +1,4 @@
-import type { DriverKind, ExecutionMode, JsonValue } from "./Domain.js";
+import type { DriverKind, ExecutionMode, JsonValue } from "./domain/Primitives.js";
 
 export type ApprovalProfile = "plan" | "supervised" | "workspace-auto" | "full-auto";
 export type WorkspaceScope = "worktree-only" | "project-root" | "unrestricted";

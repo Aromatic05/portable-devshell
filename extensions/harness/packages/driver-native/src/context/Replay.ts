@@ -7,12 +7,9 @@ import {
     type DriverTurnResult,
 } from "@portable-devshell/harness-driver-core";
 
-import {
-    MockModelChannel,
-    type ModelStreamChunk,
-    type ModelStreamRequest,
-} from "./ModelChannel.js";
-import { NativeDriver } from "./NativeDriver.js";
+import { MockModelChannel } from "../channel/MockChannel.js";
+import type { ModelStreamChunk, ModelStreamRequest } from "../channel/Types.js";
+import { NativeDriver } from "../NativeDriver.js";
 
 export interface ReplayToolContext {
     callIndex: number;

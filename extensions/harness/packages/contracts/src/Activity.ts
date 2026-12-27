@@ -1,5 +1,6 @@
-import type { JsonValue, RunState, StepItem, ToolCallStepItem, TurnRecord } from "./Domain.js";
-import type { ThreadBackgroundItem, ThreadBackgroundStatus } from "./Protocol.js";
+import type { JsonValue, RunState } from "./domain/Primitives.js";
+import type { StepItem, ToolCallStepItem, TurnRecord } from "./domain/Transcript.js";
+import type { ThreadBackgroundItem, ThreadBackgroundStatus } from "./protocol/Snapshots.js";
 
 const ACTIVE_STATES = new Set<string>([
     "queued",

@@ -1,4 +1,4 @@
-import type { UiNode, UiRenderSpec, UiStateMap, UiStateValue } from "./Domain.js";
+import type { UiNode, UiRenderSpec, UiStateMap, UiStateValue } from "./domain/UiSpec.js";
 
 type Tok = { k: "num"; v: number } | { k: "str" | "id" | "op"; v: string };
 

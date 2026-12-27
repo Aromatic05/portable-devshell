@@ -12,7 +12,7 @@ import type {
     CompiledImagePart,
     CompiledMessage,
     CompiledReasoningBlock,
-} from "./ModelChannel.js";
+} from "../channel/Types.js";
 import { DEFAULT_NATIVE_SYSTEM_PROMPT } from "./SystemPrompt.js";
 
 export { DEFAULT_NATIVE_SYSTEM_PROMPT };

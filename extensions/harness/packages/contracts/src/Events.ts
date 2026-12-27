@@ -1,28 +1,27 @@
+import type { ApprovalProfile, CapabilityBoundary, PermissionRule } from "./Permissions.js";
+import type { BotStatusEntry, SessionChannelBinding, TriggerRecord } from "./domain/Automation.js";
 import type {
-    ApprovalRecord,
     BoardPostRecord,
-    BotStatusEntry,
     DiffCommentRecord,
     DiffFileRecord,
+    MemoryRecord,
+} from "./domain/Collaboration.js";
+import type {
     DriverStatusEntry,
     FavoriteModelRef,
-    GlobalSettings,
-    MemoryRecord,
-    ProjectRecord,
-    RunState,
-    SessionChannelBinding,
-    SessionRecord,
     SlashCommandDescriptor,
-    StepItem,
+} from "./domain/Driver.js";
+import type { ApprovalRecord, UserQuestionRecord } from "./domain/Interaction.js";
+import type { RunState, ToolCallStatus } from "./domain/Primitives.js";
+import type { GlobalSettings } from "./domain/Settings.js";
+import type { StepItem, TurnRecord } from "./domain/Transcript.js";
+import type {
+    ProjectRecord,
+    SessionRecord,
     ThreadPlanStep,
     ThreadRecord,
-    ToolCallStatus,
-    TriggerRecord,
-    TurnRecord,
-    UserQuestionRecord,
-} from "./Domain.js";
-import type { ApprovalProfile, CapabilityBoundary, PermissionRule } from "./Permissions.js";
-import type { InstanceStatusEntry } from "./Protocol.js";
+} from "./domain/Workspace.js";
+import type { InstanceStatusEntry } from "./protocol/Snapshots.js";
 
 export interface ReplayCursor {
     eventLogId: string;
