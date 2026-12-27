@@ -92,11 +92,18 @@ interface PendingCommand {
     reject: (error: Error) => void;
     timer: TimerHandle;
 }
-interface ActiveWsProbe {
+interface ActiveProbe {
     promise: Promise<boolean>;
     resolve: (healthy: boolean) => void;
     timer: TimerHandle;
     sentTs: number;
+    onCancel?: () => void;
+}
+export interface TimedProbeContext {
+    sentTs: number;
+    generation: number;
+    setCancel: (fn: () => void) => void;
+    fail: (reason: string) => void;
 }
 
 export const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -150,6 +157,7 @@ export abstract class BaseHarnessTransport<
     protected reconnectTimer?: TimerHandle;
     protected healthyTimer?: TimerHandle;
     protected handshakeTimer?: TimerHandle;
+    protected activeProbe?: ActiveProbe;
 
     constructor(protected readonly options: TOptions) {
         this.backoffBaseMs = options.backoffBaseMs ?? DEFAULT_BACKOFF_BASE_MS;
@@ -195,6 +203,69 @@ export abstract class BaseHarnessTransport<
         this.resubscribeShell(this.options.getShellCursor?.());
         const active = this.options.getActiveThreadSubscription?.();
         if (active) this.subscribeThread(active.threadId, active.cursor);
+    }
+
+    protected beginConnectAttempt(): number {
+        this.clearTimer("handshakeTimer");
+        this.clearTimer("healthyTimer");
+        this.resolveProbe(false);
+        const generation = ++this.generation;
+        this.handshakeComplete = false;
+        this.transition(this.attempt > 0 ? "reconnecting" : "connecting", this.lastError);
+        return generation;
+    }
+
+    protected completeHelloOk(msg: Extract<WsServerMessage, { type: "hello_ok" }>): void {
+        this.clearTimer("handshakeTimer");
+        this.handshakeComplete = true;
+        this.transition("connected", undefined);
+        this.scheduleHealthyReset();
+        this.options.onHelloOk?.(msg);
+        this.options.onMessage?.(msg);
+        this.sendInitialSubscriptions();
+    }
+
+    protected runTimedProbe(
+        canSend: boolean,
+        onDead: (reason: string) => void,
+        send: (ctx: TimedProbeContext) => boolean | void,
+    ): Promise<boolean> {
+        if (!this.desiredConnected) return Promise.resolve(false);
+        if (this.state === "reconnecting" && this.reconnectTimer !== undefined) {
+            this.clearTimer("reconnectTimer");
+            this.reconnectNow();
+            return Promise.resolve(false);
+        }
+        if (!this.isReady() || !canSend) return Promise.resolve(false);
+        if (this.activeProbe) return this.activeProbe.promise;
+
+        const [sentTs, generation] = [this.now(), this.generation];
+        let resolve!: (healthy: boolean) => void;
+        const promise = new Promise<boolean>((r) => (resolve = r));
+        const fail = (reason: string) => {
+            if (!this.activeProbe || this.generation !== generation) return;
+            this.resolveProbe(false);
+            onDead(reason);
+        };
+        const timer = setTimeout(() => fail("Connection probe timed out."), this.probeTimeoutMs);
+        const entry: ActiveProbe = { promise, resolve, timer, sentTs };
+        this.activeProbe = entry;
+        if (
+            send({ sentTs, generation, setCancel: (fn) => (entry.onCancel = fn), fail }) === false
+        ) {
+            fail("Failed to send connection probe.");
+            return Promise.resolve(false);
+        }
+        return promise;
+    }
+
+    protected resolveProbe(healthy: boolean): void {
+        const probe = this.activeProbe;
+        if (!probe) return;
+        this.activeProbe = undefined;
+        clearTimeout(probe.timer);
+        if (!healthy) probe.onCancel?.();
+        probe.resolve(healthy);
     }
 
     protected handleDisconnectedOutcome(reason: string, authFailed: boolean): void {
@@ -288,7 +359,6 @@ export class ConnectionSupervisor extends BaseHarnessTransport<ConnectionSupervi
     private detachSocket?: () => void;
     private pendingSocketError?: string;
     private readonly pendingCommands = new Map<string, PendingCommand>();
-    private activeProbe?: ActiveWsProbe;
 
     constructor(options: ConnectionSupervisorOptions) {
         super(options);
@@ -306,32 +376,11 @@ export class ConnectionSupervisor extends BaseHarnessTransport<ConnectionSupervi
     }
 
     probe(): Promise<boolean> {
-        if (!this.desiredConnected) return Promise.resolve(false);
-        if (this.state === "reconnecting" && this.reconnectTimer !== undefined) {
-            this.clearTimer("reconnectTimer");
-            this.openSocket();
-            return Promise.resolve(false);
-        }
-        if (!this.isReady() || this.socket?.readyState !== WS_READY_STATE_OPEN)
-            return Promise.resolve(false);
-        if (this.activeProbe) return this.activeProbe.promise;
-
-        const [sentTs, gen] = [this.now(), this.generation];
-        let resolveProbe!: (healthy: boolean) => void;
-        const promise = new Promise<boolean>((r) => (resolveProbe = r));
-        const timer = setTimeout(() => {
-            if (!this.activeProbe || this.generation !== gen) return;
-            this.resolveProbe(false);
-            this.replaceDeadSocket("Connection probe timed out.");
-        }, this.probeTimeoutMs);
-
-        this.activeProbe = { promise, resolve: resolveProbe, timer, sentTs };
-        if (!this.sendMessage({ type: "ping", ts: sentTs })) {
-            this.resolveProbe(false);
-            this.replaceDeadSocket("Failed to send connection probe.");
-            return Promise.resolve(false);
-        }
-        return promise;
+        return this.runTimedProbe(
+            this.socket?.readyState === WS_READY_STATE_OPEN,
+            (reason) => this.replaceDeadSocket(reason),
+            ({ sentTs }) => this.sendMessage({ type: "ping", ts: sentTs }),
+        );
     }
 
     sendMessage(message: WsClientMessage): boolean {
@@ -385,14 +434,8 @@ export class ConnectionSupervisor extends BaseHarnessTransport<ConnectionSupervi
 
     private openSocket(): void {
         this.teardownSocket(true, 1000, "Replacing socket");
-        this.clearTimer("handshakeTimer");
-        this.clearTimer("healthyTimer");
-        this.resolveProbe(false);
-
-        const generation = ++this.generation;
-        this.handshakeComplete = false;
+        const generation = this.beginConnectAttempt();
         this.pendingSocketError = undefined;
-        this.transition(this.attempt > 0 ? "reconnecting" : "connecting", this.lastError);
 
         let socket: WebSocketLike;
         try {
@@ -473,15 +516,7 @@ export class ConnectionSupervisor extends BaseHarnessTransport<ConnectionSupervi
         )
             return;
         const msg = parsed as WsServerMessage;
-        if (msg.type === "hello_ok") {
-            this.clearTimer("handshakeTimer");
-            this.handshakeComplete = true;
-            this.transition("connected", undefined);
-            this.scheduleHealthyReset();
-            this.options.onHelloOk?.(msg);
-            this.options.onMessage?.(msg);
-            return this.sendInitialSubscriptions();
-        }
+        if (msg.type === "hello_ok") return this.completeHelloOk(msg);
         if (
             msg.type === "pong" &&
             this.activeProbe &&
@@ -536,14 +571,6 @@ export class ConnectionSupervisor extends BaseHarnessTransport<ConnectionSupervi
     private replaceDeadSocket(reason: string): void {
         this.resetActiveSocket(true, reason, `Connection replaced after probe failure: ${reason}`);
         this.restartAfterDeadProbe(reason);
-    }
-
-    private resolveProbe(healthy: boolean): void {
-        if (!this.activeProbe) return;
-        const probe = this.activeProbe;
-        this.activeProbe = undefined;
-        clearTimeout(probe.timer);
-        probe.resolve(healthy);
     }
 
     private rejectAllPendingCommands(error: Error): void {

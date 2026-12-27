@@ -8,7 +8,6 @@ import { wrapAnsi } from "../terminal/MarkdownRenderer.js";
 
 export const formatExecutionModeLabel = CR.formatExecutionModeLabel;
 export const isAbortableRunState = CR.isThreadActiveRunState;
-export type TuiMode = "browse" | "compose";
 export type DetailTab = "transcript" | "approvals" | "memory" | "diff";
 export const DETAIL_TABS: readonly DetailTab[] = ["transcript", "approvals", "memory", "diff"];
 export const EXECUTION_MODES: readonly K.ExecutionMode[] = [
@@ -299,41 +298,46 @@ const chLabel = (st: CS, b: K.SessionChannelBinding) => {
 const chFlags = (b: K.SessionChannelBinding) =>
     `${[b.inboundEnabled && "in", b.outboundEnabled && "out"].filter(Boolean).join("/") || "off"}${b.replyMode === "explicit_only" ? ",explicit" : ""}`;
 const actTrgs = (trgs: readonly K.TriggerRecord[]) => trgs.filter((t) => t.enabled).length;
+export const getThreadAutomations = (st: CS, tid?: string) => {
+    const triggers = tid ? getTriggersForThread(st, tid) : st.triggers;
+    const bindings = tid ? getChannelBindingsForThread(st, tid) : st.channelBindings;
+    return { triggers, bindings, activeTriggers: actTrgs(triggers) };
+};
 const connStr = (bots: readonly BS[]) => `${countConnectedBots(bots)}/${bots.length} connected`;
+const botStatus = (b: BS) => (b.connected ? "connected" : b.status);
+const botEntry = (b: BS) => `${b.config.name}[${b.config.kind}:${botStatus(b)}]`;
+const fmtBotList = (label: string, bots: readonly BS[]) =>
+    `${label} (${connStr(bots)}): ${bots.map(botEntry).join(", ")}`;
 
 export function formatTriggersSummary(st: CS, threadId?: string): string {
     const tid = threadId ?? st.activeThreadId;
+    const { triggers: trgs, bindings: binds, activeTriggers: act } = getThreadAutomations(st, tid);
     if (!tid)
-        return !st.triggers.length && !st.channelBindings.length
+        return !trgs.length && !binds.length
             ? "No active thread selected (no triggers or bound channels)."
-            : `Global: Triggers (${actTrgs(st.triggers)}/${st.triggers.length} active) · Bound Channels (${st.channelBindings.length})`;
-    const [trgs, binds] = [getTriggersForThread(st, tid), getChannelBindingsForThread(st, tid)];
+            : `Global: Triggers (${act}/${trgs.length} active) · Bound Channels (${binds.length})`;
     if (!trgs.length && !binds.length) return "No triggers or bound channels for this thread.";
-    const parts: string[] = [];
-    if (trgs.length)
-        parts.push(
-            `Triggers (${actTrgs(trgs)}/${trgs.length} active): ${trgs.map((t) => `${t.label}[${fmtMatchers(t.matchers, 2, ",")}:${t.enabled ? "on" : "off"}${t.once ? ",once" : ""}]`).join(", ")}`,
-        );
-    if (binds.length)
-        parts.push(
+    return [
+        trgs.length &&
+            `Triggers (${act}/${trgs.length} active): ${trgs.map((t) => `${t.label}[${fmtMatchers(t.matchers, 2, ",")}:${t.enabled ? "on" : "off"}${t.once ? ",once" : ""}]`).join(", ")}`,
+        binds.length &&
             `Channels (${binds.length} bound): ${binds.map((b) => `${chLabel(st, b)}${b.targetChatId ? `@${b.targetChatId}` : ""}[${chFlags(b)}]`).join(", ")}`,
-        );
-    return parts.join(" · ");
+    ]
+        .filter(Boolean)
+        .join(" · ");
 }
 
 export function formatTriggersPanelLines(st: CS, threadId?: string): string[] {
     const tid = threadId ?? st.activeThreadId;
     const t = tid ? st.threads[tid] : undefined;
-    const [trgs, binds] = tid
-        ? [getTriggersForThread(st, tid), getChannelBindingsForThread(st, tid)]
-        : [st.triggers, st.channelBindings];
+    const { triggers: trgs, bindings: binds, activeTriggers: act } = getThreadAutomations(st, tid);
     const sess = t
         ? `${isBotSessionThread(t) ? "[BOT] " : ""}${t.path}${t.botPersona?.name ? ` (${t.botPersona.name})` : ""}`
         : "(no active thread — showing global state)";
     const lines = [`SESSION: ${sess}`];
     pushSec(
         lines,
-        `TRIGGERS (${actTrgs(trgs)}/${trgs.length} active)`,
+        `TRIGGERS (${act}/${trgs.length} active)`,
         trgs,
         "No triggers registered for this session.",
         (x) => {
@@ -366,27 +370,19 @@ export function formatTriggersPanelLines(st: CS, threadId?: string): string[] {
 export const countConnectedBots = (bots: readonly BS[]) => bots.filter((b) => b.connected).length;
 export const formatBotsStatusBadge = (bots: readonly BS[]) =>
     bots.length ? `Bots:${countConnectedBots(bots)}/${bots.length}` : "";
-const botEntry = (b: BS) =>
-    `${b.config.name}[${b.config.kind}:${b.connected ? "connected" : b.status}]`;
 export const formatBotsSummary = (bots: readonly BS[]) =>
-    bots.length
-        ? `Bots (${connStr(bots)}): ${bots.map(botEntry).join(", ")}`
-        : "No bots configured.";
+    bots.length ? fmtBotList("Bots", bots) : "No bots configured.";
 
 export function formatBotsAndSessionsSummary(st: CS): string {
     const sessions = getBotSessionThreads(st);
     if (!sessions.length) return formatBotsSummary(st.bots);
     const sessStr = sessions
         .map((t) => {
-            const [ch, trgs] = [
-                getChannelBindingsForThread(st, t.id).length,
-                getTriggersForThread(st, t.id),
-            ];
-            const act = actTrgs(trgs);
-            return `${botName(t)}[ch:${ch},trg:${act === trgs.length ? trgs.length : `${act}/${trgs.length}`}]`;
+            const { bindings, triggers, activeTriggers: act } = getThreadAutomations(st, t.id);
+            return `${botName(t)}[ch:${bindings.length},trg:${act === triggers.length ? triggers.length : `${act}/${triggers.length}`}]`;
         })
         .join(", ");
-    return `Bot Sessions (${sessions.length}): ${sessStr} · ${st.bots.length ? `Channels (${connStr(st.bots)}): ${st.bots.map(botEntry).join(", ")}` : "Channels: none"}`;
+    return `Bot Sessions (${sessions.length}): ${sessStr} · ${st.bots.length ? fmtBotList("Channels", st.bots) : "Channels: none"}`;
 }
 
 export function formatBotsPanelLines(st: CS): string[] {
@@ -394,12 +390,9 @@ export function formatBotsPanelLines(st: CS): string[] {
     const lines: string[] = [];
     pushSec(lines, `BOT SESSIONS (${sessions.length})`, sessions, "No bot sessions found.", (t) => {
         const g = getThreadRunStatusGlyph(t.runState, t.lifecycle, t.pendingApprovalCount);
-        const [ch, trgs] = [
-            getChannelBindingsForThread(st, t.id).length,
-            getTriggersForThread(st, t.id),
-        ];
+        const { bindings, triggers, activeTriggers: act } = getThreadAutomations(st, t.id);
         lines.push(
-            `  ${g} ${botName(t)} (${t.path}) · ch:${ch} · trg:${actTrgs(trgs)}/${trgs.length}${st.activeThreadId === t.id ? " [active]" : ""}`,
+            `  ${g} ${botName(t)} (${t.path}) · ch:${bindings.length} · trg:${act}/${triggers.length}${st.activeThreadId === t.id ? " [active]" : ""}`,
         );
     });
     pushSec(
@@ -410,7 +403,7 @@ export function formatBotsPanelLines(st: CS): string[] {
         (b) => {
             const ex = b.lastError || b.detail;
             lines.push(
-                `  ${b.connected ? "●" : b.status === "error" ? "✗" : "○"} ${b.config.name} [${b.config.kind}:${b.connected ? "connected" : b.status}]${ex ? ` — ${prev(ex, 60)}` : ""}`,
+                `  ${b.connected ? "●" : b.status === "error" ? "✗" : "○"} ${b.config.name} [${b.config.kind}:${botStatus(b)}]${ex ? ` — ${prev(ex, 60)}` : ""}`,
             );
         },
     );
@@ -626,6 +619,7 @@ export function buildTreeRows(st: CS, collapsedIds?: ReadonlySet<string>): TreeR
             const [pend, childCount] = [pendFor(t), CR.countDescendants(node)];
             const collapsed = childCount > 0 && Boolean(collapsedIds?.has(t.id));
             const persona = t.botPersona?.name?.trim();
+            const { bindings, activeTriggers } = getThreadAutomations(st, t.id);
             rows.push({
                 kind: "thread",
                 key: `thread:${t.id}`,
@@ -653,8 +647,8 @@ export function buildTreeRows(st: CS, collapsedIds?: ReadonlySet<string>): TreeR
                 ...(t.snoozedUntil && Date.parse(t.snoozedUntil) > Date.now()
                     ? { isSnoozed: true }
                     : {}),
-                channelBindingCount: getChannelBindingsForThread(st, t.id).length,
-                activeTriggerCount: actTrgs(getTriggersForThread(st, t.id)),
+                channelBindingCount: bindings.length,
+                activeTriggerCount: activeTriggers,
             });
             if (!collapsed) for (const c of sortNodes(node.children, true)) visit(c);
         };

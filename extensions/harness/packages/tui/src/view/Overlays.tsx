@@ -90,6 +90,24 @@ export const renderBanner = (
         </Box>
     ) : null;
 
+type InfoOv = Exclude<OverlayKind, "palette" | "model_picker">;
+const INFO_OV: Record<
+    InfoOv,
+    readonly [string, (s: HarnessClientState, a?: K.ThreadRecord) => readonly string[], string?]
+> = {
+    triggers: [
+        "TRIGGERS & MOUNTED CHANNELS (Esc / Enter / q to close)",
+        (s, a) => VM.formatTriggersPanelLines(s, a?.id),
+        "error:",
+    ],
+    bots: [
+        "BOT SESSIONS & GLOBAL CHANNELS (Esc / Enter / q to close)",
+        VM.formatBotsPanelLines,
+        "✗",
+    ],
+    help: ["HELP — KEYBOARD SHORTCUTS (Esc to close)", () => HELP_LINES],
+};
+
 export function renderOverlayView(
     overlay: OverlayKind,
     query: string,
@@ -139,29 +157,18 @@ export function renderOverlayView(
             },
         );
     }
-    const [isT, isB] = [overlay === "triggers", overlay === "bots"];
-    const title = isT
-        ? "TRIGGERS & MOUNTED CHANNELS (Esc / Enter / q to close)"
-        : isB
-          ? "BOT SESSIONS & GLOBAL CHANNELS (Esc / Enter / q to close)"
-          : "HELP — KEYBOARD SHORTCUTS (Esc to close)";
-    const lines = isT
-        ? VM.formatTriggersPanelLines(state, act?.id)
-        : isB
-          ? VM.formatBotsPanelLines(state)
-          : HELP_LINES;
-    const rows: PanelRow[] = lines.map((l, i) => {
-        const t = l.trimStart();
-        const err = (isT && t.startsWith("error:")) || (isB && t.startsWith("✗"));
+    const [title, getLines, errPfx] = INFO_OV[overlay];
+    const rows: PanelRow[] = getLines(state, act).map((l, i) => {
+        const [t, hdr] = [l.trimStart(), !l.startsWith(" ")];
         return {
             key: `${overlay}:${i}`,
             text: l,
-            bold: !l.startsWith(" "),
-            color: !l.startsWith(" ")
+            bold: hdr,
+            color: hdr
                 ? "yellow"
-                : err
+                : errPfx && t.startsWith(errPfx)
                   ? "red"
-                  : (isT || isB) && t.startsWith("●")
+                  : errPfx && t.startsWith("●")
                     ? "green"
                     : undefined,
         };

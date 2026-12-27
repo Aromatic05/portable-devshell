@@ -322,8 +322,3 @@ export function pickPreferredInstanceName(
         "local"
     );
 }
-
-export const pickPreferredDriverId = (drivers: readonly DriverStatusEntry[]): string =>
-    drivers.find((e) => e.config.enabled && e.available)?.config.id ??
-    drivers.find((e) => e.config.enabled)?.config.id ??
-    "";

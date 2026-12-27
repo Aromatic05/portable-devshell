@@ -89,6 +89,9 @@ type CommandPayload<T extends HarnessCommand["type"]> = Omit<
     Extract<HarnessCommand, { type: T }>,
     "type"
 >;
+type TailArg<V> = undefined extends V
+    ? [v?: V, options?: SendCommandOptions]
+    : [v: V, options?: SendCommandOptions];
 
 export class HarnessClient extends HarnessRestClient {
     private readonly options: HarnessClientOptions;
@@ -221,25 +224,60 @@ export class HarnessClient extends HarnessRestClient {
 
     // ---- Commands ----
 
-    private cmd<T extends HarnessCommand["type"]>(
-        type: T,
-    ): (input: CommandPayload<T>, options?: SendCommandOptions) => Promise<JsonValue> {
-        return (input, options) => this.sendCommand({ type, ...input } as HarnessCommand, options);
+    private cmd<T extends HarnessCommand["type"]>(type: T) {
+        return (input: CommandPayload<T>, o?: SendCommandOptions) =>
+            this.sendCommand({ type, ...input } as HarnessCommand, o);
     }
 
     private cmdId<T extends HarnessCommand["type"], K extends keyof CommandPayload<T>>(
         type: T,
         key: K,
-    ): (id: CommandPayload<T>[K], options?: SendCommandOptions) => Promise<JsonValue> {
-        return (id, options) =>
-            this.sendCommand({ type, [key]: id } as unknown as HarnessCommand, options);
+    ) {
+        return (id: CommandPayload<T>[K], o?: SendCommandOptions) =>
+            this.sendCommand({ type, [key]: id } as unknown as HarnessCommand, o);
+    }
+
+    private cmdOpt<T extends HarnessCommand["type"], K extends keyof CommandPayload<T>>(
+        type: T,
+        key: K,
+    ) {
+        return (v?: CommandPayload<T>[K], o?: SendCommandOptions) =>
+            this.sendCommand({ type, ...compactObj({ [key]: v }) } as unknown as HarnessCommand, o);
+    }
+
+    private cmd2<
+        T extends HarnessCommand["type"],
+        K1 extends keyof CommandPayload<T>,
+        K2 extends keyof CommandPayload<T>,
+    >(type: T, k1: K1, k2: K2) {
+        return (a: CommandPayload<T>[K1], ...[b, o]: TailArg<CommandPayload<T>[K2]>) =>
+            this.sendCommand(
+                { type, [k1]: a, ...compactObj({ [k2]: b }) } as unknown as HarnessCommand,
+                o,
+            );
+    }
+
+    private cmd3<
+        T extends HarnessCommand["type"],
+        K1 extends keyof CommandPayload<T>,
+        K2 extends keyof CommandPayload<T>,
+        K3 extends keyof CommandPayload<T>,
+    >(type: T, k1: K1, k2: K2, k3: K3) {
+        return (
+            a: CommandPayload<T>[K1],
+            b: CommandPayload<T>[K2],
+            ...[c, o]: TailArg<CommandPayload<T>[K3]>
+        ) =>
+            this.sendCommand(
+                { type, [k1]: a, [k2]: b, ...compactObj({ [k3]: c }) } as unknown as HarnessCommand,
+                o,
+            );
     }
 
     createProject = this.cmd("project.create");
     updateProject = this.cmd("project.update");
     deleteProject = this.cmdId("project.delete", "projectId");
-    openScratchProject = (instance?: string, o?: SendCommandOptions) =>
-        this.sendCommand({ type: "project.open_scratch", ...compactObj({ instance }) }, o);
+    openScratchProject = this.cmdOpt("project.open_scratch", "instance");
     initGitProject = this.cmd("project.init_git");
     cloneGitProject = this.cmd("project.clone_git");
 
@@ -247,14 +285,11 @@ export class HarnessClient extends HarnessRestClient {
     updateThread = this.cmd("thread.update");
     deleteThread = this.cmdId("thread.delete", "threadId");
     sendMessage = this.cmd("thread.send");
-    cancelQueuedTurn = (threadId: string, turnId: string, o?: SendCommandOptions) =>
-        this.sendCommand({ type: "thread.cancel_queued_turn", threadId, turnId }, o);
-    editQueuedTurn = (threadId: string, turnId: string, message: string, o?: SendCommandOptions) =>
-        this.sendCommand({ type: "thread.edit_queued_turn", threadId, turnId, message }, o);
+    cancelQueuedTurn = this.cmd2("thread.cancel_queued_turn", "threadId", "turnId");
+    editQueuedTurn = this.cmd3("thread.edit_queued_turn", "threadId", "turnId", "message");
     compactThread = this.cmdId("thread.compact", "threadId");
     abortThread = this.cmdId("thread.abort", "threadId");
-    terminateThread = (threadId: string, reason?: string, o?: SendCommandOptions) =>
-        this.sendCommand({ type: "thread.terminate", threadId, ...compactObj({ reason }) }, o);
+    terminateThread = this.cmd2("thread.terminate", "threadId", "reason");
     rollbackThread = (
         threadId: string,
         turnId: string,
@@ -270,24 +305,13 @@ export class HarnessClient extends HarnessRestClient {
             o,
         );
     editAndResend = this.cmd("thread.edit_and_resend");
-    settleThread = (threadId: string, unsettle?: boolean, o?: SendCommandOptions) =>
-        this.sendCommand({ type: "thread.settle", threadId, ...compactObj({ unsettle }) }, o);
+    settleThread = this.cmd2("thread.settle", "threadId", "unsettle");
     regenerateTitle = this.cmdId("thread.regenerate_title", "threadId");
-    switchDriver = (
-        threadId: string,
-        driverInstanceId: string,
-        model?: string,
-        o?: SendCommandOptions,
-    ) =>
-        this.sendCommand(
-            { type: "thread.switch_driver", threadId, driverInstanceId, ...compactObj({ model }) },
-            o,
-        );
-    moveThreadProject = (threadId: string, projectId: string, o?: SendCommandOptions) =>
-        this.sendCommand({ type: "thread.move_project", threadId, projectId }, o);
+    switchDriver = this.cmd3("thread.switch_driver", "threadId", "driverInstanceId", "model");
+    moveThreadProject = this.cmd2("thread.move_project", "threadId", "projectId");
     forkThread = (
         threadId: string,
-        opts?: string | Omit<Extract<HarnessCommand, { type: "thread.fork" }>, "type" | "threadId">,
+        opts?: string | Omit<CommandPayload<"thread.fork">, "threadId">,
         o?: SendCommandOptions,
     ) =>
         this.sendCommand(
@@ -360,25 +384,16 @@ export class HarnessClient extends HarnessRestClient {
 
     refreshDiff = this.cmdId("diff.refresh", "threadId");
     addDiffComment = this.cmd("diff.add_comment");
-    resolveDiffComment = (
-        threadId: string,
-        commentId: string,
-        resolved: boolean,
-        o?: SendCommandOptions,
-    ) => this.sendCommand({ type: "diff.resolve_comment", threadId, commentId, resolved }, o);
-    editDiffComment = (threadId: string, commentId: string, body: string, o?: SendCommandOptions) =>
-        this.sendCommand({ type: "diff.edit_comment", threadId, commentId, body }, o);
-    deleteDiffComment = (threadId: string, commentId: string, o?: SendCommandOptions) =>
-        this.sendCommand({ type: "diff.delete_comment", threadId, commentId }, o);
+    resolveDiffComment = this.cmd3("diff.resolve_comment", "threadId", "commentId", "resolved");
+    editDiffComment = this.cmd3("diff.edit_comment", "threadId", "commentId", "body");
+    deleteDiffComment = this.cmd2("diff.delete_comment", "threadId", "commentId");
 
     upsertDriver = this.cmdId("driver.upsert", "config");
     deleteDriver = this.cmdId("driver.delete", "driverInstanceId");
-    probeDrivers = (driverInstanceId?: string, o?: SendCommandOptions) =>
-        this.sendCommand({ type: "driver.probe", ...compactObj({ driverInstanceId }) }, o);
+    probeDrivers = this.cmdOpt("driver.probe", "driverInstanceId");
     refreshDriverUsage = this.cmdId("driver.refresh_usage", "driverInstanceId");
     refreshDriverModels = this.cmdId("driver.refresh_models", "driverInstanceId");
-    toggleFavoriteModel = (driverInstanceId: string, model: string, o?: SendCommandOptions) =>
-        this.sendCommand({ type: "favorites.toggle", driverInstanceId, model }, o);
+    toggleFavoriteModel = this.cmd2("favorites.toggle", "driverInstanceId", "model");
 
     upsertPermissionRule = this.cmdId("permission.upsert_rule", "rule");
     deletePermissionRule = this.cmd("permission.delete_rule");
@@ -389,16 +404,13 @@ export class HarnessClient extends HarnessRestClient {
 
     upsertBot = this.cmdId("bot.upsert", "bot");
     deleteBot = this.cmdId("bot.delete", "botId");
-    setBotEnabled = (botId: string, enabled: boolean, o?: SendCommandOptions) =>
-        this.sendCommand({ type: "bot.set_enabled", botId, enabled }, o);
+    setBotEnabled = this.cmd2("bot.set_enabled", "botId", "enabled");
     testBot = this.cmdId("bot.test", "botId");
 
     upsertTrigger = this.cmd("trigger.upsert");
     deleteTrigger = this.cmdId("trigger.delete", "triggerId");
-    setTriggerEnabled = (triggerId: string, enabled: boolean, o?: SendCommandOptions) =>
-        this.sendCommand({ type: "trigger.set_enabled", triggerId, enabled }, o);
-    fireTrigger = (triggerId: string, payload?: JsonValue, o?: SendCommandOptions) =>
-        this.sendCommand({ type: "trigger.fire", triggerId, ...compactObj({ payload }) }, o);
+    setTriggerEnabled = this.cmd2("trigger.set_enabled", "triggerId", "enabled");
+    fireTrigger = this.cmd2("trigger.fire", "triggerId", "payload");
 
     upsertChannelBinding = this.cmd("channel_binding.upsert");
     deleteChannelBinding = this.cmdId("channel_binding.delete", "bindingId");

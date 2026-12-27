@@ -124,19 +124,6 @@ const mkTC = (toolName: string, ov: Partial<C.ToolCallStepItem> = {}): C.ToolCal
     createdAt: T0,
     ...ov,
 });
-type KeyIn = Parameters<typeof VM.resolveKeyAction>[0] | string;
-const act = (
-    key: KeyIn,
-    client: HarnessClientState,
-    mode: VM.TuiMode = "browse",
-    detailTab: VM.DetailTab = "transcript",
-    collapsedThreadIds?: ReadonlySet<string>,
-) =>
-    VM.resolveKeyAction(typeof key === "string" ? { input: key } : key, mode, {
-        client,
-        detailTab,
-        collapsedThreadIds,
-    });
 const sl = (text: string, s: HarnessClientState) => VM.parseTuiSlashCommand(text, s);
 const matchAll = (s: string, res: readonly RegExp[]) => res.forEach((re) => match(s, re));
 const hasAll = (ls: readonly string[], subs: readonly string[]) =>
@@ -317,57 +304,6 @@ describe("formatStepLine", () => {
         );
         eq(badT.tone, "error");
         match(badT.line, /Permission denied/);
-    });
-});
-
-describe("resolveKeyAction", () => {
-    it("handles nav, compose, approvals (+suggestedRule), scroll, abort, tabs, collapse, and read-only guards", () => {
-        const p = mkP("p-1", "Workspace");
-        const t1 = mkT("t-1", p.id, "/a7k2m9/main", { runState: "running", createdAt: ts(1) });
-        const t2 = mkT("t-2", p.id, "/a7k2m9/main/sub", {
-            parentThreadId: "t-1",
-            createdAt: ts(2),
-        });
-        const a1 = mkA("apr-1", "t-1", "ds_bash_run");
-        const a2 = mkA("apr-2", "t-1", "ds_file_edit", { createdAt: "2026-01-01T00:02:00.000Z" });
-        const c1 = mkSt({ activeThreadId: "t-1", ps: [p], ts: [t1, t2], as: [a2, a1] });
-        const c2 = { ...c1, activeThreadId: "t-2" };
-        const NOOP = { type: "noop" };
-        const selT = (threadId: string) => ({ type: "select_thread", threadId });
-        const setM = (mode: VM.TuiMode) => ({ type: "set_mode", mode });
-        const ap = (decision: string) => ({
-            type: "resolve_approval",
-            approvalId: "apr-1",
-            decision,
-        });
-        const scr = (direction: "up" | "down") => ({ type: "scroll_detail", direction });
-        const tIds = VM.getSelectableThreadRows(VM.buildTreeRows(c1)).map((t) => t.threadId);
-        deq(tIds, ["t-1", "t-2"]);
-        const ck = (k: KeyIn, st: HarnessClientState, exp: unknown) => deq(act(k, st), exp);
-        ck("j", c1, selT("t-2"));
-        ck({ downArrow: true }, c1, selT("t-2"));
-        ck("k", c1, NOOP);
-        ck({ upArrow: true }, c2, selT("t-1"));
-        ck("j", c2, NOOP);
-        ck("i", c1, setM("compose"));
-        ck({ return: true }, c1, setM("compose"));
-        ck("a", c1, ap("approve"));
-        ck("s", c1, ap("approve_session"));
-        ck("d", c1, ap("deny"));
-        ck("r", c1, NOOP);
-        ck("a", c2, NOOP);
-        ck("s", c2, NOOP);
-        ck({ pageUp: true }, c1, scr("up"));
-        ck({ pageDown: true }, c1, scr("down"));
-        ck("x", c1, { type: "abort_thread", threadId: "t-1" });
-        ck("x", c2, NOOP);
-        ck("q", c1, { type: "quit" });
-        ck({ ctrl: true, input: "c" }, c1, { type: "quit" });
-        deq(act({ escape: true }, c1, "compose"), setM("browse"));
-        for (const ch of "qaxj") deq(act(ch, c1, "compose"), NOOP);
-        deq(act({ ctrl: true, input: "c" }, c1, "compose"), { type: "quit" });
-        deq(act({ ctrl: true, input: "u" }, c1, "browse", "diff"), scr("up"));
-        deq(act({ ctrl: true, input: "d" }, c1, "browse", "diff"), scr("down"));
         deq(VM.APPROVAL_DECISION_PAST_TENSE, {
             approve: "approved",
             approve_session: "approved for session",
@@ -375,58 +311,20 @@ describe("resolveKeyAction", () => {
             approve_project_rule: "approved with project rule",
             deny: "denied",
         });
-        const rule = {
-            toolName: "ds_bash_run",
-            pattern: "pnpm *",
-            label: "Allow `pnpm *` commands",
-        };
-        const aRule = mkA("apr-rule", "t-1", "ds_bash_run", {
-            input: { command: "pnpm test" },
-            suggestedRule: rule,
-        });
-        const cRule = { ...c1, pendingApprovals: byId([aRule]) };
-        deq(act("r", cRule), {
-            type: "resolve_approval",
-            approvalId: "apr-rule",
-            decision: "approve_rule",
-            rulePattern: "pnpm *",
-            ruleLabel: "Allow `pnpm *` commands",
-        });
-        deq(act("r", cRule, "compose"), NOOP);
         let tab: VM.DetailTab = "transcript";
-        const tabs: VM.DetailTab[] = [];
-        for (let i = 0; i < 4; i += 1) {
-            const a = act({ tab: true }, c1, "browse", tab);
-            ok(a.type === "set_detail_tab");
-            tabs.push((tab = a.tab));
-        }
-        deq(tabs, ["approvals", "memory", "diff", "transcript"]);
-        deq(act({ tab: true, shift: true }, c1), { type: "set_detail_tab", tab: "diff" });
-        const t3 = mkT("t-3", p.id, "/b3x9q1/main", { createdAt: ts(3) });
-        const c3 = { ...c1, threads: byId([t1, t2, t3]) };
-        const colS = (v: boolean) => ({
-            type: "set_thread_collapsed",
-            threadId: "t-1",
-            collapsed: v,
-        });
-        deq([act(" ", c3), act("h", c3), act("l", c3)], [colS(true), colS(true), NOOP]);
-        const col = new Set(["t-1"]);
-        const aC = (k: string) => act(k, c3, "browse", "transcript", col);
-        deq([aC(" "), aC("l"), aC("h"), aC("j")], [colS(false), colS(false), NOOP, selT("t-3")]);
-        for (const k of [" ", "h", "l"]) deq(act(k, { ...c3, activeThreadId: "t-3" }), NOOP);
-        const term = mkT("t-term", p.id, "/a1/main", {
-            lifecycle: "terminated",
-            runState: "completed",
-        });
-        const arch = mkT("t-arch", p.id, "/a1/main/old", {
-            lifecycle: "archived",
-            runState: "completed",
-        });
-        const cTerm = mkSt({ activeThreadId: "t-term", ps: [p], ts: [term, arch] });
-        const ro = (m: string) => ({ type: "notify", message: `Thread is ${m} (read-only).` });
-        ck("i", cTerm, ro("terminated"));
-        ck({ return: true }, cTerm, ro("terminated"));
-        ck("i", { ...cTerm, activeThreadId: "t-arch" }, ro("archived"));
+        deq(
+            Array.from({ length: 4 }, () => (tab = VM.cycleDetailTab(tab))),
+            ["approvals", "memory", "diff", "transcript"],
+        );
+        eq(VM.cycleDetailTab("transcript", true), "diff");
+        eq(
+            VM.formatReadOnlyThreadMessage({ lifecycle: "terminated" }),
+            "Thread is terminated (read-only).",
+        );
+        eq(
+            VM.formatReadOnlyThreadMessage({ lifecycle: "archived" }),
+            "Thread is archived (read-only).",
+        );
     });
 });
 
@@ -660,24 +558,6 @@ describe("3-tier ExecutionMode, globalSettings defaults, and /bots status", () =
         eq(cyc("devshell-disabled", dAcp), "local-hybrid");
         eq(cyc("devshell-strict", dAcp), "devshell-disabled");
         const p = mkP("p-1", "Workspace");
-        const mTs = [
-            mkT("t-s", p.id, "/a1b2c3/main", { driverInstanceId: "drv-strict" }),
-            mkT("t-n", p.id, "/d4e5f6/main", { driverInstanceId: "drv-acp" }),
-            mkT("t-a", p.id, "/g7h8i9/main", {
-                driverInstanceId: "drv-strict",
-                lifecycle: "archived",
-            }),
-        ];
-        const mBase = mkSt({ ps: [p], drivers: [dS, dAcp], ts: mTs });
-        const mK = (id: string) => act("m", { ...mBase, activeThreadId: id });
-        const mSet = (threadId: string, executionMode: string) => ({
-            type: "set_execution_mode",
-            threadId,
-            executionMode,
-        });
-        deq(mK("t-s"), mSet("t-s", "devshell-strict"));
-        deq(mK("t-n"), mSet("t-n", "devshell-disabled"));
-        deq(mK("t-a"), { type: "notify", message: "Thread is archived (read-only)." });
         const dNat = mkD("drv-native", { disableBuiltinTools: true });
         const custom = {
             ...DEFAULT_GLOBAL_SETTINGS,
@@ -698,7 +578,6 @@ describe("3-tier ExecutionMode, globalSettings defaults, and /bots status", () =
         });
         const expDef = defOf("supervised", "devshell-disabled", true);
         deq(VM.resolveNewThreadDefaults(st), expDef);
-        deq(act("n", st), { type: "create_thread", ...expDef });
         const ovP: C.ProjectRecord = {
             ...p,
             defaultApprovalProfile: "full-auto",
@@ -771,8 +650,6 @@ describe("3-tier ExecutionMode, globalSettings defaults, and /bots status", () =
         deq(sl("/new Sprint planning", full), newCmd);
         deq(sl("/compact", full), { kind: "compact_thread", threadId: "t-1" });
         eq(sl("hello world", full), undefined);
-        ok(stringWidth(VM.formatKeybindingHelpLine("browse", 80)) <= 76);
-        ok(stringWidth(VM.formatKeybindingHelpLine("compose", 80)) <= 76);
     });
 });
 

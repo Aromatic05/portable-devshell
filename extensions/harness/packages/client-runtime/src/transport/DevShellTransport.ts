@@ -37,13 +37,6 @@ export interface DevShellTransportOptions extends BaseTransportOptions {
     webSocketFactory?: RpcWebSocketFactory;
 }
 
-interface ActiveRpcProbe {
-    promise: Promise<boolean>;
-    resolve: (healthy: boolean) => void;
-    timer: ReturnType<typeof setTimeout>;
-    controller: AbortController;
-}
-
 function extractErrorMessage(error: unknown): string {
     if (error instanceof Error && error.message.length > 0) return error.message;
     return typeof error === "string" && error.length > 0 ? error : "DevShell RPC transport error.";
@@ -69,7 +62,6 @@ export class DevShellTransport extends BaseHarnessTransport<DevShellTransportOpt
     private eventReceiver?: Event;
     private offTransportClose?: () => void;
     private handshakeController?: AbortController;
-    private activeProbe?: ActiveRpcProbe;
 
     disconnect(_code = 1000, _reason = "Client disconnected"): void {
         this.desiredConnected = false;
@@ -83,48 +75,32 @@ export class DevShellTransport extends BaseHarnessTransport<DevShellTransportOpt
     }
 
     probe(): Promise<boolean> {
-        if (!this.desiredConnected) return Promise.resolve(false);
-        if (this.state === "reconnecting" && this.reconnectTimer !== undefined) {
-            this.clearTimer("reconnectTimer");
-            void this.openSession();
-            return Promise.resolve(false);
-        }
-        if (!this.isReady() || !this.rpc) return Promise.resolve(false);
-        if (this.activeProbe) return this.activeProbe.promise;
-
-        const generation = this.generation;
-        const rpc = this.rpc;
-        const controller = new AbortController();
-        let resolveProbe!: (healthy: boolean) => void;
-        const promise = new Promise<boolean>((resolve) => {
-            resolveProbe = resolve;
-        });
-        const timer = setTimeout(() => {
-            if (!this.activeProbe || this.generation !== generation) return;
-            controller.abort(new Error("Connection probe timed out."));
-            this.resolveProbe(false);
-            this.replaceDeadSession("Connection probe timed out.");
-        }, this.probeTimeoutMs);
-
-        this.activeProbe = { promise, resolve: resolveProbe, timer, controller };
-        const sentTs = this.now();
-        void rpc.request<{ ts: number }>("ping", { ts: sentTs }, controller.signal).then(
-            (reply) => {
-                if (this.generation !== generation) return;
-                this.resolveProbe(true);
-                this.options.onMessage?.({
-                    type: "pong",
-                    ts: sentTs,
-                    serverTs: reply?.ts ?? this.now(),
+        return this.runTimedProbe(
+            Boolean(this.rpc),
+            (reason) => this.replaceDeadSession(reason),
+            ({ sentTs, generation, setCancel, fail }) => {
+                const controller = new AbortController();
+                setCancel(() => {
+                    if (!controller.signal.aborted) controller.abort();
                 });
-            },
-            (error: unknown) => {
-                if (this.generation !== generation || !this.activeProbe) return;
-                this.resolveProbe(false);
-                this.replaceDeadSession(extractErrorMessage(error));
+                void this.rpc!.request<{ ts: number }>(
+                    "ping",
+                    { ts: sentTs },
+                    controller.signal,
+                ).then(
+                    (reply) => {
+                        if (this.generation !== generation) return;
+                        this.resolveProbe(true);
+                        this.options.onMessage?.({
+                            type: "pong",
+                            ts: sentTs,
+                            serverTs: reply?.ts ?? this.now(),
+                        });
+                    },
+                    (error: unknown) => fail(extractErrorMessage(error)),
+                );
             },
         );
-        return promise;
     }
 
     resubscribeShell(cursor?: ReplayCursor): boolean {
@@ -256,13 +232,7 @@ export class DevShellTransport extends BaseHarnessTransport<DevShellTransportOpt
 
     private async openSession(): Promise<void> {
         this.teardownSession();
-        this.clearTimer("handshakeTimer");
-        this.clearTimer("healthyTimer");
-        this.resolveProbe(false);
-
-        const generation = ++this.generation;
-        this.handshakeComplete = false;
-        this.transition(this.attempt > 0 ? "reconnecting" : "connecting", this.lastError);
+        const generation = this.beginConnectAttempt();
 
         const handshakeController = new AbortController();
         this.handshakeController = handshakeController;
@@ -349,22 +319,14 @@ export class DevShellTransport extends BaseHarnessTransport<DevShellTransportOpt
             );
             if (generation !== this.generation) return;
 
-            this.clearTimer("handshakeTimer");
             this.handshakeController = undefined;
-            this.handshakeComplete = true;
-            this.transition("connected", undefined);
-            this.scheduleHealthyReset();
-
-            const helloOk: Extract<WsServerMessage, { type: "hello_ok" }> = {
+            this.completeHelloOk({
                 type: "hello_ok",
                 protocolVersion: hello.protocolVersion,
                 serverVersion: hello.serverVersion,
                 eventLogId: hello.eventLogId,
                 latestSeq: hello.latestSeq ?? 0,
-            };
-            this.options.onHelloOk?.(helloOk);
-            this.options.onMessage?.(helloOk);
-            this.sendInitialSubscriptions();
+            });
         } catch (error: unknown) {
             if (generation !== this.generation) return;
             const failure = timedOut
@@ -394,15 +356,6 @@ export class DevShellTransport extends BaseHarnessTransport<DevShellTransportOpt
     private replaceDeadSession(reason: string): void {
         this.resetActiveSession();
         this.restartAfterDeadProbe(reason);
-    }
-
-    private resolveProbe(healthy: boolean): void {
-        if (!this.activeProbe) return;
-        const probe = this.activeProbe;
-        this.activeProbe = undefined;
-        clearTimeout(probe.timer);
-        if (!healthy && !probe.controller.signal.aborted) probe.controller.abort();
-        probe.resolve(healthy);
     }
 
     private teardownSession(): void {

@@ -23,6 +23,7 @@ export const recField = (v: unknown, k: string) =>
         : undefined;
 
 export const SB_DELTA: Record<string, -1 | 1> = { j: 1, down: 1, k: -1, up: -1 };
+export const OV_DELTA: Record<string, -1 | 1> = { up: -1, "^p": -1, down: 1, "^n": 1 };
 export const SB_FOLD: Record<string, "c" | "e" | "t"> = {
     h: "c",
     left: "c",

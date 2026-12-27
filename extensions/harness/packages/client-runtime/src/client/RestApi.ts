@@ -155,64 +155,58 @@ export class HarnessRestClient {
     protected resolveToken = () => this.restConfig.getToken?.() ?? this.restConfig.token;
     protected threadPath = (threadId: string, suffix = "") =>
         `/api/threads/${encodeURIComponent(threadId)}${suffix}`;
+    private getJson = <T>(
+        path: string,
+        query?: Record<string, string | number | boolean | undefined>,
+    ) => this.fetchJson(query ? buildQueryPath(path, query) : path) as Promise<T>;
+    private getList = async <T>(
+        path: string,
+        key: string,
+        query?: Record<string, string | number | boolean | undefined>,
+    ) => unwrapList<T>(await this.getJson(path, query), key);
     private postThread = <T>(threadId: string, suffix: string, body?: unknown) =>
         this.fetchJson(this.threadPath(threadId, suffix), { method: "POST", body }) as Promise<T>;
-
-    getHealth = () => this.fetchJson("/api/health") as Promise<HarnessHealthResponse>;
-    getThreadDetail = (threadId: string) =>
-        this.fetchJson(this.threadPath(threadId)) as Promise<C.ThreadDetailSnapshot>;
-    getPromptPreview = (driverId: string, projectId?: string) =>
-        this.fetchJson(
-            buildQueryPath("/api/prompts/preview", { driverId, projectId }),
-        ) as Promise<C.PromptPreviewResponse>;
-    listMemories = async (q?: ListMemoriesQuery) =>
-        unwrapList<C.MemoryRecord>(
-            await this.fetchJson(
-                buildQueryPath("/api/memories", {
-                    scope: q?.scope,
-                    projectId: q?.projectId,
-                    threadId: q?.threadId,
-                    q: q?.query,
-                    limit: q?.limit,
-                }),
-            ),
-            "memories",
-        );
-    searchThreads = async (q: SearchThreadsQuery) =>
-        unwrapList<C.ThreadSearchHit>(
-            await this.fetchJson(
-                buildQueryPath("/api/threads/search", {
-                    q: q.query,
-                    projectId: q.projectId,
-                    sid: q.sid,
-                    limit: q.limit,
-                }),
-            ),
-            "threads",
-        );
-    listWorkspaceFiles = async (
+    private postVcs = <T = C.VcsMutationResult>(
         threadId: string,
-        query?: string,
+        op: string,
+        body: Record<string, unknown> = {},
+    ) => this.postThread<T>(threadId, `/vcs/${op}`, body);
+
+    getHealth = () => this.getJson<HarnessHealthResponse>("/api/health");
+    getThreadDetail = (id: string) => this.getJson<C.ThreadDetailSnapshot>(this.threadPath(id));
+    getPromptPreview = (driverId: string, projectId?: string) =>
+        this.getJson<C.PromptPreviewResponse>("/api/prompts/preview", { driverId, projectId });
+    listMemories = (q?: ListMemoriesQuery) =>
+        this.getList<C.MemoryRecord>("/api/memories", "memories", {
+            scope: q?.scope,
+            projectId: q?.projectId,
+            threadId: q?.threadId,
+            q: q?.query,
+            limit: q?.limit,
+        });
+    searchThreads = (q: SearchThreadsQuery) =>
+        this.getList<C.ThreadSearchHit>("/api/threads/search", "threads", {
+            q: q.query,
+            projectId: q.projectId,
+            sid: q.sid,
+            limit: q.limit,
+        });
+    listWorkspaceFiles = async (
+        id: string,
+        q?: string,
         limit?: number,
-        opts?: { includeDirs?: boolean },
+        o?: { includeDirs?: boolean },
     ): Promise<WorkspaceFileListResponse> => ({
-        files: unwrapList<string>(
-            await this.fetchJson(
-                buildQueryPath(this.threadPath(threadId, "/files"), {
-                    q: query,
-                    limit,
-                    includeDirs: opts?.includeDirs === true ? "true" : undefined,
-                }),
-            ),
-            "files",
-        ),
+        files: await this.getList<string>(this.threadPath(id, "/files"), "files", {
+            q,
+            limit,
+            includeDirs: o?.includeDirs === true ? "true" : undefined,
+        }),
     });
-    readWorkspaceFile = (threadId: string, path: string) =>
-        this.fetchJson(
-            buildQueryPath(this.threadPath(threadId, "/file"), { path }),
-        ) as Promise<WorkspaceFileContentResponse>;
-    exportThreadTranscript = (threadId: string, format: "jsonl" | "md" = "jsonl") =>
-        this.postThread<ThreadTranscriptExportResponse>(threadId, "/transcript-export", { format });
+    readWorkspaceFile = (id: string, path: string) =>
+        this.getJson<WorkspaceFileContentResponse>(this.threadPath(id, "/file"), { path });
+    exportThreadTranscript = (id: string, format: "jsonl" | "md" = "jsonl") =>
+        this.postThread<ThreadTranscriptExportResponse>(id, "/transcript-export", { format });
 
     async uploadAttachment(input: UploadAttachmentInput): Promise<C.AttachmentRecord> {
         let data: unknown;
@@ -235,60 +229,38 @@ export class HarnessRestClient {
         ) as C.AttachmentRecord;
     }
 
-    runTerminalCommand = (threadId: string, command: string) =>
-        this.postThread<TerminalExecResponse>(threadId, "/exec", { command });
+    runTerminalCommand = (id: string, command: string) =>
+        this.postThread<TerminalExecResponse>(id, "/exec", { command });
     browseDirectory = (i: BrowseDirectoryQuery = {}) =>
-        this.fetchJson(
-            buildQueryPath("/api/fs/dirs", {
-                instance: i.instance,
-                path: i.path,
-                includeHidden: i.includeHidden,
-            }),
-        ) as Promise<C.DirectoryBrowseResponse>;
-    getVcsStatus = (threadId: string) =>
-        this.fetchJson(this.threadPath(threadId, "/vcs")) as Promise<C.VcsStatusResponse>;
-    stageThreadChanges = (threadId: string, paths?: readonly string[]) =>
-        this.postThread<C.VcsMutationResult>(threadId, "/vcs/stage", compactObj({ paths }));
-    unstageThreadChanges = (threadId: string, paths?: readonly string[]) =>
-        this.postThread<C.VcsMutationResult>(threadId, "/vcs/unstage", compactObj({ paths }));
-    discardThreadChanges = (threadId: string, paths: readonly string[]) =>
-        this.postThread<C.VcsMutationResult>(threadId, "/vcs/discard", { paths });
-    commitThreadChanges = (threadId: string, message: string, stageAll?: boolean) =>
-        this.postThread<C.VcsMutationResult>(threadId, "/vcs/commit", {
-            message,
-            ...compactObj({ stageAll }),
-        });
-    pushThreadChanges = (threadId: string) =>
-        this.postThread<C.VcsMutationResult>(threadId, "/vcs/push", {});
+        this.getJson<C.DirectoryBrowseResponse>("/api/fs/dirs", { ...i });
+    getVcsStatus = (id: string) => this.getJson<C.VcsStatusResponse>(this.threadPath(id, "/vcs"));
+    stageThreadChanges = (id: string, paths?: readonly string[]) =>
+        this.postVcs(id, "stage", compactObj({ paths }));
+    unstageThreadChanges = (id: string, paths?: readonly string[]) =>
+        this.postVcs(id, "unstage", compactObj({ paths }));
+    discardThreadChanges = (id: string, paths: readonly string[]) =>
+        this.postVcs(id, "discard", { paths });
+    commitThreadChanges = (id: string, message: string, stageAll?: boolean) =>
+        this.postVcs(id, "commit", { message, ...compactObj({ stageAll }) });
+    pushThreadChanges = (id: string) => this.postVcs(id, "push");
     createPullRequest = (
-        threadId: string,
+        id: string,
         input?: { title?: string; body?: string; base?: string; draft?: boolean },
-    ) => this.postThread<C.VcsMutationResult>(threadId, "/vcs/pr", compactObj(input ?? {}));
-    generateCommitMessage = (threadId: string) =>
-        this.postThread<{ message: string }>(threadId, "/vcs/commit-message", {});
-    getThreadPorts = async (threadId: string) =>
-        unwrapList<C.ListeningPortEntry>(
-            await this.fetchJson(this.threadPath(threadId, "/ports")),
-            "ports",
-        );
-    getThreadActivity = (threadId: string) =>
-        this.fetchJson(this.threadPath(threadId, "/activity")) as Promise<C.ThreadActivitySnapshot>;
+    ) => this.postVcs(id, "pr", compactObj(input ?? {}));
+    generateCommitMessage = (id: string) => this.postVcs<{ message: string }>(id, "commit-message");
+    getThreadPorts = (id: string) =>
+        this.getList<C.ListeningPortEntry>(this.threadPath(id, "/ports"), "ports");
+    getThreadActivity = (id: string) =>
+        this.getJson<C.ThreadActivitySnapshot>(this.threadPath(id, "/activity"));
     getThreadDiff = async (
-        threadId: string,
-        opts?: string | C.ThreadDiffQueryOptions,
+        id: string,
+        o?: string | C.ThreadDiffQueryOptions,
     ): Promise<{ files: C.DiffFileRecord[] }> => ({
-        files: unwrapList<C.DiffFileRecord>(
-            await this.fetchJson(
-                buildQueryPath(this.threadPath(threadId, "/diff"), {
-                    baseRef: typeof opts === "string" ? opts : opts?.baseRef,
-                    ignoreWhitespace:
-                        typeof opts === "object" && opts?.ignoreWhitespace === true
-                            ? "1"
-                            : undefined,
-                }),
-            ),
-            "files",
-        ),
+        files: await this.getList<C.DiffFileRecord>(this.threadPath(id, "/diff"), "files", {
+            baseRef: typeof o === "string" ? o : o?.baseRef,
+            ignoreWhitespace:
+                typeof o === "object" && o?.ignoreWhitespace === true ? "1" : undefined,
+        }),
     });
     deriveTerminalUrl = (threadId?: string) =>
         deriveTerminalUrl(this.resolveBaseUrl(), threadId, this.resolveToken());

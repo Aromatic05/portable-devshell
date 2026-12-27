@@ -33,7 +33,7 @@ const RESET = `${ESC}[0m`;
 const MAX_CACHE = 16;
 const mdCache = new WeakMap<object, Map<string, readonly string[]>>();
 
-const LANGS = {
+for (const [n, g] of Object.entries({
     bash,
     c,
     cpp,
@@ -56,36 +56,16 @@ const LANGS = {
     typescript,
     xml,
     yaml,
-};
-for (const [name, grammar] of Object.entries(LANGS)) hljs.registerLanguage(name, grammar);
+}))
+    hljs.registerLanguage(n, g);
 
-const LANG_ALIASES: Record<string, string> = {
-    ts: "typescript",
-    tsx: "typescript",
-    js: "javascript",
-    jsx: "javascript",
-    html: "xml",
-    htm: "xml",
-    svg: "xml",
-    jsonc: "json",
-    sh: "bash",
-    zsh: "bash",
-    shell: "bash",
-    console: "bash",
-    py: "python",
-    rs: "rust",
-    kt: "kotlin",
-    h: "c",
-    hpp: "cpp",
-    yml: "yaml",
-    md: "markdown",
-    patch: "diff",
-    docker: "dockerfile",
-    toml: "ini",
-    gql: "graphql",
-    text: "plaintext",
-    txt: "plaintext",
-};
+const LANG_ALIASES: Record<string, string> = {};
+for (const entry of "typescript:ts,tsx|javascript:js,jsx|xml:html,htm,svg|json:jsonc|bash:sh,zsh,shell,console|python:py|rust:rs|kotlin:kt|c:h|cpp:hpp|yaml:yml|markdown:md|diff:patch|dockerfile:docker|ini:toml|graphql:gql|plaintext:text,txt".split(
+    "|",
+)) {
+    const [target, aliases] = entry.split(":");
+    for (const a of aliases.split(",")) LANG_ALIASES[a] = target;
+}
 
 const markedEngine = new Marked({ gfm: true, breaks: false }, markedCjkFriendly());
 
@@ -183,16 +163,15 @@ const decodeEntities = (raw: string) =>
         ? raw.replace(/&(?:amp|lt|gt|quot|#x27|#39);/gu, (m) => ENTITIES[m] ?? m)
         : raw;
 
-function hljsSgr(cls: string): string {
-    if (/(?:^| )hljs-(?:comment|quote|doctag)\b/u.test(cls)) return "2;90";
-    if (/(?:^| )hljs-(?:string|regexp|template-variable|addition|char)\b/u.test(cls)) return "32";
-    if (/(?:^| )(?:hljs-(?:number|literal|symbol|bullet)|constant_)\b/u.test(cls)) return "33";
-    if (/(?:^| )(?:function_|hljs-section)\b/u.test(cls)) return "34";
-    if (/(?:^| )hljs-(?:keyword|selector-tag|meta|template-tag|deletion)\b/u.test(cls)) return "35";
-    if (/(?:^| )(?:hljs-(?:type|built_in|title|attr|tag|name|property)|class_)\b/u.test(cls))
-        return "36";
-    return "";
-}
+const HLJS_SGR: readonly [RegExp, string][] = [
+    [/(?:^| )hljs-(?:comment|quote|doctag)\b/u, "2;90"],
+    [/(?:^| )hljs-(?:string|regexp|template-variable|addition|char)\b/u, "32"],
+    [/(?:^| )(?:hljs-(?:number|literal|symbol|bullet)|constant_)\b/u, "33"],
+    [/(?:^| )(?:function_|hljs-section)\b/u, "34"],
+    [/(?:^| )hljs-(?:keyword|selector-tag|meta|template-tag|deletion)\b/u, "35"],
+    [/(?:^| )(?:hljs-(?:type|built_in|title|attr|tag|name|property)|class_)\b/u, "36"],
+];
+const hljsSgr = (cls: string) => HLJS_SGR.find(([re]) => re.test(cls))?.[1] ?? "";
 
 function highlightCodeBlock(code: string, lang: string, ansi: boolean): string[] {
     if (!ansi || !code) return code.split("\n");
@@ -229,57 +208,35 @@ function highlightCodeBlock(code: string, lang: string, ansi: boolean): string[]
     return lines;
 }
 
+const INLINE_SGR: Readonly<Record<string, readonly [string, string]>> = {
+    strong: ["1", "22"],
+    em: ["3", "23"],
+    del: ["9", "29"],
+};
+
 function renderInlineTokens(tokens: readonly Token[] | undefined, ansi: boolean): string {
     if (!tokens?.length) return "";
     let out = "";
     for (const tok of tokens) {
-        switch (tok.type) {
-            case "text": {
-                const t = tok as Tokens.Text;
-                out += t.tokens?.length ? renderInlineTokens(t.tokens, ansi) : t.text;
-                break;
-            }
-            case "escape":
-                out += (tok as Tokens.Escape).text;
-                break;
-            case "br":
-                out += "\n";
-                break;
-            case "codespan":
-                out += style((tok as Tokens.Codespan).text, "33", ansi);
-                break;
-            case "strong": {
-                const inner = renderInlineTokens((tok as Tokens.Strong).tokens, ansi);
-                out += ansi ? `${ESC}[1m${inner}${ESC}[22m` : inner;
-                break;
-            }
-            case "em": {
-                const inner = renderInlineTokens((tok as Tokens.Em).tokens, ansi);
-                out += ansi ? `${ESC}[3m${inner}${ESC}[23m` : inner;
-                break;
-            }
-            case "del": {
-                const inner = renderInlineTokens((tok as Tokens.Del).tokens, ansi);
-                out += ansi ? `${ESC}[9m${inner}${ESC}[29m` : inner;
-                break;
-            }
-            case "link": {
-                const l = tok as Tokens.Link;
-                const label = l.tokens?.length ? renderInlineTokens(l.tokens, ansi) : l.text;
-                out += ansi
-                    ? `${ESC}[4;36m${label}${RESET} ${ESC}[2m(${l.href})${RESET}`
-                    : `${label} (${l.href})`;
-                break;
-            }
-            case "image": {
-                const img = tok as Tokens.Image;
-                out += img.text || img.href;
-                break;
-            }
-            default:
-                if ("raw" in tok && typeof tok.raw === "string") out += tok.raw;
-                break;
-        }
+        const sgr = INLINE_SGR[tok.type];
+        if (sgr) {
+            const inner = renderInlineTokens((tok as Tokens.Strong).tokens, ansi);
+            out += ansi ? `${ESC}[${sgr[0]}m${inner}${ESC}[${sgr[1]}m` : inner;
+        } else if (tok.type === "text") {
+            const t = tok as Tokens.Text;
+            out += t.tokens?.length ? renderInlineTokens(t.tokens, ansi) : t.text;
+        } else if (tok.type === "escape") out += (tok as Tokens.Escape).text;
+        else if (tok.type === "br") out += "\n";
+        else if (tok.type === "codespan") out += style((tok as Tokens.Codespan).text, "33", ansi);
+        else if (tok.type === "link") {
+            const l = tok as Tokens.Link;
+            const label = l.tokens?.length ? renderInlineTokens(l.tokens, ansi) : l.text;
+            out += ansi
+                ? `${ESC}[4;36m${label}${RESET} ${ESC}[2m(${l.href})${RESET}`
+                : `${label} (${l.href})`;
+        } else if (tok.type === "image")
+            out += (tok as Tokens.Image).text || (tok as Tokens.Image).href;
+        else if ("raw" in tok && typeof tok.raw === "string") out += tok.raw;
     }
     return out;
 }

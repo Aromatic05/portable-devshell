@@ -456,6 +456,43 @@ export function HarnessTuiApp({
         setScroll(0);
     };
 
+    const applyOverlayPick = (idx: number) => {
+        openOv(null);
+        if (overlay === "palette") {
+            const ch = paletteItems[idx];
+            if (ch.actId === "sidebar") setSidebarOpen((p) => !p);
+            else if (ch.actId === "tools") setExpandedTools((p) => !p);
+            else if (ch.actId) {
+                const cmd = SC.parseTuiSlashCommand(`/${ch.actId}`, state);
+                if (cmd) dispatchSlash(cmd);
+            } else if (ch.threadId) selectFocus(ch.threadId);
+            return;
+        }
+        const ch = modelOpts[idx];
+        if (!act) return setNotice("Select a thread before switching driver/model.");
+        if (VM.isReadOnlyThread(act)) return setNotice(VM.formatReadOnlyThreadMessage(act));
+        run(
+            `Switching to ${ch.driverName} / ${ch.modelLabel}…`,
+            client.switchDriver(act.id, ch.driverInstanceId, ch.modelId),
+            `Active model: ${ch.modelLabel} (${ch.driverName}).`,
+            "Model switch failed",
+        );
+    };
+    const stageDiff = () =>
+        act &&
+        run(
+            "Staging all changes…",
+            client
+                .stageThreadChanges(act.id)
+                .then(
+                    async (r) => (await client.refreshDiff(act.id), r.summary || "Changes staged."),
+                ),
+            (m) => m,
+            "Stage failed",
+        );
+    const stepAppr = (d: -1 | 1) =>
+        allAppr.length && setApprovalIdx((p) => AA.wrapIdx(p, d, allAppr.length));
+
     const handlerRef = useRef<(ev: TuiInputEvent) => void>(() => {});
     handlerRef.current = (ev: TuiInputEvent) => {
         if (editorRef.current) return;
@@ -493,98 +530,68 @@ export function HarnessTuiApp({
 
         const { name, ctrl, alt, shift } = ev;
         const [pCtrl, pAlt] = [ctrl && !alt, alt && !ctrl];
-        if (pCtrl && name === "c") {
-            if (overlay !== null) return openOv(null);
-            const now = Date.now();
-            if (composer.text.length && now - miscRef.current.ctrlCAt > 1500) {
-                miscRef.current.ctrlCAt = now;
-                setComposerText("", 0);
-                return setNotice("Draft cleared. Press Ctrl+C again to quit.");
-            }
-            return quit();
-        }
-        if (pCtrl && name === "k") return openOv(overlay === "palette" ? null : "palette");
-        if (pCtrl && name === "o") {
-            const next = !expandedTools;
-            setExpandedTools(next);
-            return setNotice(
-                `${next ? "Expanded" : "Collapsed"} tool calls & thinking (Ctrl+O to ${next ? "collapse" : "expand"}).`,
-            );
-        }
-        if (pAlt && name === "m") return toggleMouse();
-        if (pAlt && name === "y") return copyLatest();
-        if (pAlt && ["1", "2", "3", "4"].includes(name))
-            return (openOv(null), setTab(VM.DETAIL_TABS[Number(name) - 1]));
-        if (name === "pageup" || name === "pagedown")
-            return scrollBy(
-                name === "pageup" ? "up" : "down",
-                Math.max(1, Math.floor(contentH / 2)),
-            );
+        const chord = pCtrl ? `^${name}` : pAlt ? `M-${name}` : !ctrl && !alt ? name : "";
+        const halfPage = Math.max(1, Math.floor(contentH / 2));
+
+        const globalKeys: Record<string, () => void> = {
+            "^c": () => {
+                if (overlay !== null) return openOv(null);
+                const now = Date.now();
+                if (composer.text.length && now - miscRef.current.ctrlCAt > 1500) {
+                    miscRef.current.ctrlCAt = now;
+                    setComposerText("", 0);
+                    return setNotice("Draft cleared. Press Ctrl+C again to quit.");
+                }
+                quit();
+            },
+            "^k": () => openOv(overlay === "palette" ? null : "palette"),
+            "^o": () => {
+                const next = !expandedTools;
+                setExpandedTools(next);
+                setNotice(
+                    `${next ? "Expanded" : "Collapsed"} tool calls & thinking (Ctrl+O to ${next ? "collapse" : "expand"}).`,
+                );
+            },
+            "M-m": () => toggleMouse(),
+            "M-y": copyLatest,
+            ...Object.fromEntries(
+                VM.DETAIL_TABS.map((t, i) => [`M-${i + 1}`, () => (openOv(null), setTab(t))]),
+            ),
+            pageup: () => scrollBy("up", halfPage),
+            pagedown: () => scrollBy("down", halfPage),
+        };
+        const gAct =
+            globalKeys[chord] ??
+            (name === "pageup" || name === "pagedown" ? globalKeys[name] : undefined);
+        if (gAct) return gAct();
 
         if (overlay !== null) {
             if (name === "escape" || (!isFilterOv && (name === "enter" || name === "space")))
                 return openOv(null);
             if (!isFilterOv) return;
             const len = overlay === "palette" ? paletteItems.length : modelOpts.length;
-            const d =
-                name === "up" || (ctrl && name === "p")
-                    ? -1
-                    : name === "down" || (ctrl && name === "n")
-                      ? 1
-                      : 0;
+            const d = AA.OV_DELTA[ctrl ? `^${name}` : name];
             if (d && len) setOvState((p) => (p ? { ...p, idx: AA.wrapIdx(p.idx, d, len) } : null));
             else if (name === "backspace") setOvQ(VM.deleteLastGrapheme);
-            else if (name === "enter" && len) {
-                const idx = Math.max(0, Math.min(len - 1, ovIdx));
-                openOv(null);
-                if (overlay === "palette") {
-                    const ch = paletteItems[idx];
-                    if (ch.actId === "sidebar") setSidebarOpen((p) => !p);
-                    else if (ch.actId === "tools") setExpandedTools((p) => !p);
-                    else if (ch.actId) {
-                        const cmd = SC.parseTuiSlashCommand(`/${ch.actId}`, state);
-                        if (cmd) dispatchSlash(cmd);
-                    } else if (ch.threadId) selectFocus(ch.threadId);
-                } else {
-                    const ch = modelOpts[idx];
-                    if (!act) return setNotice("Select a thread before switching driver/model.");
-                    if (VM.isReadOnlyThread(act))
-                        return setNotice(VM.formatReadOnlyThreadMessage(act));
-                    run(
-                        `Switching to ${ch.driverName} / ${ch.modelLabel}…`,
-                        client.switchDriver(act.id, ch.driverInstanceId, ch.modelId),
-                        `Active model: ${ch.modelLabel} (${ch.driverName}).`,
-                        "Model switch failed",
-                    );
-                }
-            }
+            else if (name === "enter" && len)
+                applyOverlayPick(Math.max(0, Math.min(len - 1, ovIdx)));
             return;
         }
 
-        if (pCtrl && name === "b") {
-            const open = !sidebarOpen || focus === "composer";
-            return (setSidebarOpen(open), setFocus(open ? "sidebar" : "composer"));
-        }
         if (pCtrl && topAppr && AA.APPR_KEYS[name]) return resolveAppr(topAppr, AA.APPR_KEYS[name]);
-        if (tab === "diff") {
-            if (pAlt && name === "s" && act)
-                return run(
-                    "Staging all changes…",
-                    client
-                        .stageThreadChanges(act.id)
-                        .then(
-                            async (r) => (
-                                await client.refreshDiff(act.id),
-                                r.summary || "Changes staged."
-                            ),
-                        ),
-                    (m) => m,
-                    "Stage failed",
-                );
-            if (pCtrl && (name === "n" || name === "p")) return stepDiff(name === "n" ? 1 : -1);
-        }
-        if (tab === "approvals" && allAppr.length && pCtrl && (name === "n" || name === "p"))
-            return setApprovalIdx((p) => AA.wrapIdx(p, name === "n" ? 1 : -1, allAppr.length));
+        const tabKeys: Record<string, () => void> = {
+            "^b": () => {
+                const open = !sidebarOpen || focus === "composer";
+                setSidebarOpen(open);
+                setFocus(open ? "sidebar" : "composer");
+            },
+            ...(tab === "diff"
+                ? { "M-s": stageDiff, "^n": () => stepDiff(1), "^p": () => stepDiff(-1) }
+                : tab === "approvals"
+                  ? { "^n": () => stepAppr(1), "^p": () => stepAppr(-1) }
+                  : {}),
+        };
+        if (tabKeys[chord]) return tabKeys[chord]();
 
         if (focus === "sidebar") {
             if (name === "escape" || name === "tab") return setFocus("composer");
@@ -628,7 +635,7 @@ export function HarnessTuiApp({
             }
             return;
         }
-        if (pCtrl && name === "g") return openEditor();
+        if (chord === "^g") return openEditor();
         if (popKind) {
             const cnt = popKind === "slash" ? slash.length : atFiles.length;
             if (name === "up" || name === "down")
@@ -664,7 +671,7 @@ export function HarnessTuiApp({
         }
         if (name === "tab" && !composer.text.length)
             return setTab((p) => VM.cycleDetailTab(p, shift));
-        if ((name === "enter" && (shift || alt)) || (pCtrl && name === "j"))
+        if ((name === "enter" && (shift || alt)) || chord === "^j")
             return setComposer(C.composerInsertNewline);
         if (name === "enter" && !shift && !alt && !ctrl) {
             if (!composer.text.length && tab === "approvals" && topAppr)
@@ -677,9 +684,7 @@ export function HarnessTuiApp({
         }
         if (name === "up" || name === "down") {
             if (!composer.text.length && tab === "approvals" && allAppr.length)
-                return setApprovalIdx((p) =>
-                    AA.wrapIdx(p, name === "down" ? 1 : -1, allAppr.length),
-                );
+                return stepAppr(name === "down" ? 1 : -1);
             return setComposer((p) => {
                 const m = name === "up" ? C.composerMoveUp(p) : C.composerMoveDown(p);
                 return m.moved
@@ -689,13 +694,7 @@ export function HarnessTuiApp({
                       : C.composerHistoryNext(p);
             });
         }
-        const ek = pCtrl
-            ? `^${name}`
-            : alt && name === "backspace"
-              ? "M-bs"
-              : !ctrl && !alt
-                ? name
-                : "";
+        const ek = alt && name === "backspace" ? "M-bs" : chord;
         if (ek === "^d" && !topAppr) return setComposer(C.composerDeleteForward);
         if (AA.EDITORS[ek]) setComposer(AA.EDITORS[ek]);
     };
@@ -741,6 +740,9 @@ export function HarnessTuiApp({
         ? `──${divLbl}${"─".repeat(Math.max(0, cols - stringWidth(divLbl) - 2))}`
         : "─".repeat(cols);
 
+    const auto = state.activeThreadId
+        ? VM.getThreadAutomations(state, state.activeThreadId)
+        : undefined;
     const footer = VM.formatTelemetryFooter({
         columns: cols,
         thread: act,
@@ -751,10 +753,8 @@ export function HarnessTuiApp({
         toolSurfaceStats: detail?.toolSurfaceStats,
         bots: state.bots,
         planSteps: plan,
-        activeTriggerCount: VM.getTriggersForThread(state, state.activeThreadId).filter(
-            (t) => t.enabled,
-        ).length,
-        channelBindingCount: VM.getChannelBindingsForThread(state, state.activeThreadId).length,
+        activeTriggerCount: auto?.activeTriggers ?? 0,
+        channelBindingCount: auto?.bindings.length ?? 0,
         mouseEnabled: mouse,
         inlineMode,
     });
