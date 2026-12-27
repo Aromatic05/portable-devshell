@@ -9,6 +9,7 @@ import {
     AGENT_SPAWN_TOOL,
     BOARD_TOOL,
     CHANNEL_TOOL,
+    ensureClosedObjectSchemas,
     EVENT_WAIT_TOOL,
     MEMORY_TOOL,
     TOOL_CALL_DESCRIPTOR,
@@ -331,5 +332,40 @@ describe("Core ds_* direct exposure, closed schemas, and deferred-proxy self-hea
             }
         ).properties;
         eq(eventProps.events.items.additionalProperties, false);
+    });
+
+    it("applies additionalProperties: false to closed DevShell schemas in Harness while preserving open maps and freeform objects", () => {
+        const compactedBash: JsonObject = {
+            type: "object",
+            required: ["command"],
+            properties: {
+                command: { type: "string" },
+                env: {
+                    type: "object",
+                    additionalProperties: { type: ["string", "null"] },
+                },
+                meta: { type: "object" },
+                files: {
+                    type: "array",
+                    items: {
+                        type: "object",
+                        required: ["path"],
+                        properties: { path: { type: "string" } },
+                    },
+                },
+            },
+        };
+        const closed = ensureClosedObjectSchemas(compactedBash) as {
+            additionalProperties?: unknown;
+            properties: {
+                env: { additionalProperties?: unknown };
+                meta: { additionalProperties?: unknown };
+                files: { items: { additionalProperties?: unknown } };
+            };
+        };
+        eq(closed.additionalProperties, false);
+        deq(closed.properties.env.additionalProperties, { type: ["string", "null"] });
+        eq(closed.properties.meta.additionalProperties, undefined);
+        eq(closed.properties.files.items.additionalProperties, false);
     });
 });

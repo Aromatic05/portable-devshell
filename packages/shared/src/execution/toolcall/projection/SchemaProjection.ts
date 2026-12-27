@@ -14,6 +14,9 @@ import {
     type AgentToolSpec,
 } from "./ToolSpecs.js";
 
+const COMPACT_TASK_MANAGE_DESCRIPTION =
+    'Manage tasks & login shells (bash_run for one-shot/services). command="list" {state?,cwd?}, command="create" {name?,cwd?}, command="close" {task} (async).';
+
 export function modelToolsUseTaskHandles(
     tools: readonly { readonly inputSchema: unknown; readonly name: string }[],
 ): boolean {
@@ -38,11 +41,14 @@ export function modelToolsUseTaskHandles(
 
 export function projectAgentModelTools(
     tools: readonly AgentToolDefinitionLike[],
-    options: AgentModelToolProjectionOptions = {},
+    options: AgentModelToolProjectionOptions & {
+        readonly preserveAdditionalProperties?: boolean;
+    } = {},
 ): AgentModelToolDefinitionLike[] {
     const codeMode = options.codeMode ?? true;
     const remoteManagement = options.remoteManagement ?? true;
     const taskHandles = options.taskHandles === true;
+    const preserveAdditionalProperties = options.preserveAdditionalProperties === true;
     return tools
         .filter((tool) => {
             const spec = AGENT_TOOL_SPECS.get(tool.name);
@@ -62,7 +68,9 @@ export function projectAgentModelTools(
                     ? tool.description
                     : taskHandles && compact.taskHandleDescription !== undefined
                       ? compact.taskHandleDescription
-                      : compact.description;
+                      : tool.name === "task_manage"
+                        ? COMPACT_TASK_MANAGE_DESCRIPTION
+                        : compact.description;
             const codeMeta =
                 Input.isRecord(tool._meta) &&
                 Input.isRecord(tool._meta.devshell) &&
@@ -79,6 +87,7 @@ export function projectAgentModelTools(
                     spec,
                     remoteManagement,
                     taskHandles,
+                    preserveAdditionalProperties,
                 ),
                 name: tool.name,
             };
@@ -109,6 +118,7 @@ function projectAgentModelInputSchema(
     spec: AgentToolSpec,
     remoteManagement: boolean,
     taskHandles: boolean,
+    preserveAdditionalProperties: boolean,
 ): JsonValue {
     const allowInstance = remoteManagement && toolSupportsRemoteInstance(toolName);
     const consumerHidden = allowInstance
@@ -129,6 +139,7 @@ function projectAgentModelInputSchema(
         hiddenInputProperties: hidden,
         inlineSingleUseObjectDefs: true,
         inputHints,
+        ...(preserveAdditionalProperties ? { preserveAdditionalProperties: true } : {}),
         preserveInputDescriptions: true,
         stripDefaults: true,
         stripUnlistedDescriptions: false,

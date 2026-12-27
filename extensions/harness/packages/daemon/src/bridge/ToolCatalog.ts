@@ -363,6 +363,44 @@ export const HARNESS_CORE_DS_DIRECT_TOOLS: ReadonlySet<string> = new Set([
     "ds_task_input",
     "ds_instance_list",
 ]);
+export function ensureClosedObjectSchemas(schema: C.JsonValue): C.JsonValue {
+    if (Array.isArray(schema)) return schema.map(ensureClosedObjectSchemas);
+    if (typeof schema !== "object" || schema === null) return schema;
+    const obj = schema as C.JsonObject;
+    const out: C.JsonObject = {};
+    for (const [k, v] of Object.entries(obj)) {
+        if (k === "properties" && typeof v === "object" && v !== null && !Array.isArray(v)) {
+            out.properties = Object.fromEntries(
+                Object.entries(v).map(([pk, pv]) => [pk, ensureClosedObjectSchemas(pv)]),
+            );
+        } else if (
+            k === "items" ||
+            k === "anyOf" ||
+            k === "oneOf" ||
+            k === "allOf" ||
+            k === "$defs"
+        ) {
+            out[k] =
+                k === "$defs" && typeof v === "object" && v !== null && !Array.isArray(v)
+                    ? Object.fromEntries(
+                          Object.entries(v).map(([dk, dv]) => [dk, ensureClosedObjectSchemas(dv)]),
+                      )
+                    : ensureClosedObjectSchemas(v);
+        } else {
+            out[k] = v;
+        }
+    }
+    if (
+        out.type === "object" &&
+        typeof out.properties === "object" &&
+        out.properties !== null &&
+        !Array.isArray(out.properties) &&
+        out.additionalProperties === undefined
+    ) {
+        out.additionalProperties = false;
+    }
+    return out;
+}
 export function partitionTools(
     scope: BridgeScopeGrant,
     all: readonly DriverToolDescriptor[],
@@ -377,7 +415,10 @@ export function partitionTools(
         options?.enableProgrammaticToolCalling ?? scope.enableProgrammaticToolCalling ?? false;
     const direct: DriverToolDescriptor[] = [];
     const deferred: DriverToolDescriptor[] = [];
-    for (const t of all) {
+    for (const rawTool of all) {
+        const t = rawTool.name.startsWith("ds_")
+            ? { ...rawTool, inputSchema: ensureClosedObjectSchemas(rawTool.inputSchema) }
+            : rawTool;
         const isDirect =
             (coreDs && HARNESS_CORE_DS_DIRECT_TOOLS.has(t.name)) ||
             (ptc && scope.executionMode !== "devshell-disabled" && t.name === "ds_code_eval") ||

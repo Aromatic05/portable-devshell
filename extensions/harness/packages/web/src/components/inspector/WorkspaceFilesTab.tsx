@@ -182,7 +182,7 @@ export function WorkspaceFilesTab({
     const [lineRange, setLineRange] = useState<LineRange | undefined>();
     const [scrollNonce, setScrollNonce] = useState(0);
     const [content, setContent] = useState<
-        { path: string; content: string; truncated?: boolean } | undefined
+        { path: string; requestedPath: string; content: string; truncated?: boolean } | undefined
     >();
     const [loadingFile, setLoadingFile] = useState(false);
     const [err, setErr] = useState<string | undefined>();
@@ -267,13 +267,14 @@ export function WorkspaceFilesTab({
             if (validLine) setScrollNonce((n) => n + 1);
             resetFind();
             setMdPreview(false);
+            setContent(undefined);
             setLoadingFile(true);
             setErr(undefined);
             void client
                 .readWorkspaceFile(threadId, path)
                 .then((r) => {
                     if (req.current === id) {
-                        setContent(r);
+                        setContent({ ...r, requestedPath: path });
                         // Replace raw requested path (e.g. file:// or short basename) with resolved canonical relative path
                         if (r.path && r.path !== path) {
                             setSel(r.path);
@@ -348,12 +349,20 @@ export function WorkspaceFilesTab({
         }
     }, [requestedFilePath, requestedFileLine, threadId, openFile, onConsume]);
 
-    const rawLines = useMemo(() => (content ? content.content.split("\n") : []), [content]);
+    const activeContent =
+        !loadingFile && content && (content.path === sel || content.requestedPath === sel)
+            ? content
+            : undefined;
+
+    const rawLines = useMemo(
+        () => (activeContent ? activeContent.content.split("\n") : []),
+        [activeContent],
+    );
     const fileLines = useMemo(() => {
-        if (!content) return [];
-        const lang = inferLanguageFromPath(content.path);
-        return highlightLines(content.content, lang);
-    }, [content]);
+        if (!activeContent) return [];
+        const lang = inferLanguageFromPath(activeContent.path);
+        return highlightLines(activeContent.content, lang);
+    }, [activeContent]);
 
     const matchLines = useMemo(() => {
         const q = findQuery.trim().toLowerCase();
@@ -371,11 +380,11 @@ export function WorkspaceFilesTab({
 
     // Scroll container-locally (never scrollIntoView on ancestors, avoiding clipped top lines!)
     useEffect(() => {
-        if (loadingFile || !content || mdPreview) return;
+        if (loadingFile || !activeContent || mdPreview) return;
         const target = activeMatchLine ?? lineRange?.start;
         if (!target) return;
         scrollBoxToLine(codeBoxRef.current, target);
-    }, [loadingFile, content, mdPreview, activeMatchLine, lineRange?.start, scrollNonce]);
+    }, [loadingFile, activeContent, mdPreview, activeMatchLine, lineRange?.start, scrollNonce]);
 
     const toggleWrap = () => {
         setWrapLines((prev) => {
@@ -410,7 +419,7 @@ export function WorkspaceFilesTab({
         );
     }
 
-    const displayPath = content?.path ?? sel ?? "";
+    const displayPath = activeContent?.path ?? sel ?? "";
     const isMarkdown = MARKDOWN_EXT_RE.test(displayPath);
     const lineRefSuffix = lineRange
         ? lineRange.start === lineRange.end
@@ -494,17 +503,19 @@ export function WorkspaceFilesTab({
                                     <span className="fv-path-line">{lineRefSuffix}</span>
                                 )}
                             </div>
-                            {content && (
+                            {activeContent && (
                                 <span className="fv-line-count mono tabular-nums">
                                     {t("{count} lines", { count: rawLines.length })}
                                 </span>
                             )}
-                            {content?.truncated && <Tag variant="amber">{t("truncated")}</Tag>}
+                            {activeContent?.truncated && (
+                                <Tag variant="amber">{t("truncated")}</Tag>
+                            )}
                         </div>
                         <div className="fv-head-actions">
                             {(
                                 [
-                                    Boolean(content && !mdPreview) && [
+                                    Boolean(activeContent && !mdPreview) && [
                                         "find",
                                         `fv-icon-btn${findOpen ? " fv-icon-btn--active" : ""}`,
                                         () => {
@@ -516,7 +527,7 @@ export function WorkspaceFilesTab({
                                         t("Find in file"),
                                         "fv-find-btn",
                                     ],
-                                    Boolean(content && isMarkdown) && [
+                                    Boolean(activeContent && isMarkdown) && [
                                         "md",
                                         `fv-text-btn${mdPreview ? " fv-text-btn--active" : ""}`,
                                         () => setMdPreview((v) => !v),
@@ -525,7 +536,7 @@ export function WorkspaceFilesTab({
                                         undefined,
                                         "fv-md-toggle",
                                     ],
-                                    Boolean(content && !mdPreview) && [
+                                    Boolean(activeContent && !mdPreview) && [
                                         "wrap",
                                         `fv-text-btn${wrapLines ? " fv-text-btn--active" : ""}`,
                                         toggleWrap,
@@ -538,11 +549,18 @@ export function WorkspaceFilesTab({
                                     Boolean(onInsertMention && displayPath) && [
                                         "cite",
                                         "fv-text-btn mono",
-                                        () => onInsertMention!(`${displayPath}${lineRefSuffix}`),
+                                        () => {
+                                            if (!activeContent) return;
+                                            onInsertMention!(
+                                                `${activeContent.path}${lineRefSuffix}`,
+                                            );
+                                        },
                                         "@",
                                         undefined,
                                         t("Cite in composer"),
                                         "fv-cite-btn",
+                                        undefined,
+                                        !activeContent,
                                     ],
                                     [
                                         "copy-path",
@@ -561,10 +579,12 @@ export function WorkspaceFilesTab({
                                         copiedPath ? t("Copied") : t("Copy file path"),
                                         "fv-copy-path-btn",
                                     ],
-                                    Boolean(content) && [
+                                    Boolean(activeContent) && [
                                         "copy-content",
                                         "fv-icon-btn",
-                                        () => copyContentFb(content!.content),
+                                        () => {
+                                            if (activeContent) copyContentFb(activeContent.content);
+                                        },
                                         copiedContent ? (
                                             <Ic.CheckIcon key="cc" size={12} />
                                         ) : (
@@ -602,6 +622,7 @@ export function WorkspaceFilesTab({
                                           string?,
                                           string?,
                                           boolean?,
+                                          boolean?,
                                       ]
                                 )[]
                             ).map(
@@ -613,6 +634,7 @@ export function WorkspaceFilesTab({
                                             className={a[1]}
                                             aria-label={a[4]}
                                             aria-pressed={a[7]}
+                                            disabled={a[8]}
                                             title={a[5]}
                                             data-testid={a[6]}
                                             onClick={a[2]}
@@ -625,7 +647,7 @@ export function WorkspaceFilesTab({
                     </div>
 
                     <FindBar
-                        open={Boolean(findOpen && content && !mdPreview)}
+                        open={Boolean(findOpen && activeContent && !mdPreview)}
                         compact
                         disableWindowEscape
                         className="fv-find-bar"
@@ -688,11 +710,11 @@ export function WorkspaceFilesTab({
                                 </div>
                             );
                         })()
-                    ) : content ? (
+                    ) : activeContent ? (
                         mdPreview && isMarkdown ? (
                             <div className="fv-markdown" data-testid="fv-markdown-preview">
                                 <MarkdownView
-                                    text={content.content}
+                                    text={activeContent.content}
                                     onOpenFile={(p, l) => openFile(p, l)}
                                 />
                             </div>

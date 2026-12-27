@@ -156,11 +156,6 @@ export function ChatView(p: ChatViewProps) {
     const gs = p.globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
     const sv = (pr: Promise<unknown>) =>
         p.onSafe ? p.onSafe(pr).then(() => undefined) : pr.then(() => undefined);
-    const rs =
-        <A extends unknown[]>(fn?: (...a: A) => Promise<unknown>) =>
-        (...a: A) => {
-            if (fn) void sv(fn(...a));
-        };
     const upd = (
         threadId: string,
         patch: Omit<Extract<C.HarnessCommand, { type: "thread.update" }>, "type" | "threadId">,
@@ -238,11 +233,20 @@ export function ChatView(p: ChatViewProps) {
     const loadOlder =
         p.onLoadOlderItems ??
         (client ? (id: string, b: number) => sv(client.loadOlderItems(id, b)) : undefined);
-    const editAndResend = p.onEditAndResend ?? (client ? rs(client.editAndResend) : undefined);
+    const editAndResend =
+        p.onEditAndResend ??
+        (client
+            ? (input: Parameters<HarnessClient["editAndResend"]>[0]) =>
+                  void sv(client.editAndResend(input))
+            : undefined);
     const toggleAutoResume =
         p.onToggleAutoResume ??
         (client ? (id: string, v: boolean) => upd(id, { usageLimitAutoResume: v }) : undefined);
-    const abortThread = p.onAbortThread ?? rs(client?.abortThread);
+    const abortThread =
+        p.onAbortThread ??
+        ((threadId: string) => {
+            if (client) void sv(client.abortThread(threadId));
+        });
     const steerQueued = (threadId: string, turnId: string, message: string) => {
         if (!client) return;
         const executionMode =
@@ -597,18 +601,28 @@ export function ChatView(p: ChatViewProps) {
         onApplyToken: p.onApplyToken,
         onClearToken: p.onClearToken,
     };
+    const uploadAttachment = useMemo(
+        () =>
+            client
+                ? (input: Parameters<HarnessClient["uploadAttachment"]>[0]) =>
+                      client.uploadAttachment(input)
+                : undefined,
+        [client],
+    );
     const sharedComposer = {
         drivers,
         favoriteModels: p.favoriteModels,
         globalSettings: gs,
         skills: p.skills,
         externalDraft: mergedExternalDraft,
-        onToggleFavoriteModel: rs(client?.toggleFavoriteModel),
+        onToggleFavoriteModel: (driverInstanceId: string, model: string) => {
+            if (client) void sv(client.toggleFavoriteModel(driverInstanceId, model));
+        },
         onRefreshModels: client ? (id: string) => sv(client.refreshDriverModels(id)) : () => {},
         onOpenUsage: openProviders,
         onOpenProvidersSettings: openProviders,
         onSlashAction,
-        onUploadAttachment: client?.uploadAttachment,
+        onUploadAttachment: uploadAttachment,
     };
 
     const headerEl = (
@@ -999,8 +1013,12 @@ export function ChatView(p: ChatViewProps) {
                                 upd(activeThread.id, { executionMode: m })
                             }
                             onSelectThread={p.onSelectThread}
-                            onLoadThreadPorts={client?.getThreadPorts}
-                            onLoadThreadActivity={client?.getThreadActivity}
+                            onLoadThreadPorts={
+                                client ? (id) => client.getThreadPorts(id) : undefined
+                            }
+                            onLoadThreadActivity={
+                                client ? (id) => client.getThreadActivity(id) : undefined
+                            }
                         />
                     </Suspense>
                 )}
@@ -1231,7 +1249,7 @@ export function ChatView(p: ChatViewProps) {
                         <QuestionBanner
                             pendingQuestions={threadQuestions}
                             onAnswerQuestion={answerQuestion}
-                            onUploadAttachment={client?.uploadAttachment}
+                            onUploadAttachment={uploadAttachment}
                         />
                     )}
                     {editTarget && (
@@ -1370,8 +1388,9 @@ export function ChatView(p: ChatViewProps) {
                         pendingScriptCommand={p.pendingScriptCommand}
                         onConsumePendingScript={p.onConsumePendingScript}
                         onRunCommand={
-                            client?.runTerminalCommand ??
-                            (async () => ({ stdout: "", stderr: "", exitCode: 1 }))
+                            client
+                                ? (id, cmd) => client.runTerminalCommand(id, cmd)
+                                : async () => ({ stdout: "", stderr: "", exitCode: 1 })
                         }
                         onClose={p.onToggleTerminal}
                         terminalWsUrl={p.terminalWsUrl}
