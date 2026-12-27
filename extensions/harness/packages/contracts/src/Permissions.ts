@@ -185,23 +185,165 @@ export function extractCommandOrTargetText(input: JsonValue | undefined): string
     return "";
 }
 
+export interface ShellCommandAnalysis {
+    readonly segments: readonly string[];
+    readonly hasDangerousSubstitution: boolean;
+}
+
+export function analyzeShellCommand(command: string): ShellCommandAnalysis {
+    const segments: string[] = [];
+    let hasDangerousSubstitution = false;
+    let inSingle = false;
+    let inDouble = false;
+    let escaped = false;
+    let cur = "";
+
+    const flush = (requireNonEmpty: boolean): void => {
+        const trimmed = cur.trim();
+        cur = "";
+        if (trimmed) segments.push(trimmed);
+        else if (requireNonEmpty) hasDangerousSubstitution = true;
+    };
+
+    for (let i = 0; i < command.length; i += 1) {
+        const ch = command[i]!;
+        const next = command[i + 1];
+
+        if (escaped) {
+            cur += ch;
+            escaped = false;
+            continue;
+        }
+        if (inSingle) {
+            if (ch === "'") inSingle = false;
+            cur += ch;
+            continue;
+        }
+        if (ch === "\\") {
+            escaped = true;
+            cur += ch;
+            continue;
+        }
+        if (inDouble) {
+            if (ch === '"') {
+                inDouble = false;
+                cur += ch;
+                continue;
+            }
+            if (ch === "`" || (ch === "$" && next === "(")) {
+                hasDangerousSubstitution = true;
+            }
+            cur += ch;
+            continue;
+        }
+
+        if (ch === "'") {
+            inSingle = true;
+            cur += ch;
+            continue;
+        }
+        if (ch === '"') {
+            inDouble = true;
+            cur += ch;
+            continue;
+        }
+        if (ch === "`" || (ch === "$" && next === "(")) {
+            hasDangerousSubstitution = true;
+            cur += ch;
+            continue;
+        }
+        if (ch === "(" || ch === ")") {
+            hasDangerousSubstitution = true;
+            cur += ch;
+            continue;
+        }
+        if ((ch === "<" || ch === ">") && next === "(") {
+            hasDangerousSubstitution = true;
+            cur += ch;
+            continue;
+        }
+        if ((ch === "&" && next === "&") || (ch === "|" && next === "|")) {
+            flush(true);
+            i += 1;
+            continue;
+        }
+        if (ch === "|") {
+            flush(true);
+            if (next === "&") i += 1;
+            continue;
+        }
+        if (ch === ";" || ch === "\n" || ch === "\r") {
+            flush(false);
+            continue;
+        }
+        if (ch === "&") {
+            const prev = i > 0 ? command[i - 1] : "";
+            if (prev === ">" || prev === "<" || next === ">") {
+                cur += ch;
+                continue;
+            }
+            flush(true);
+            continue;
+        }
+        cur += ch;
+    }
+
+    if (inSingle || inDouble || escaped) hasDangerousSubstitution = true;
+    const tail = cur.trim();
+    if (tail) segments.push(tail);
+    else if (segments.length > 0 && /(?:&&|\|\||\||\|&|(?<![<>])&)\s*$/u.test(command.trimEnd())) {
+        hasDangerousSubstitution = true;
+    }
+
+    return { segments, hasDangerousSubstitution };
+}
+
+function isShellCommandCall(toolName: string, input?: JsonValue): boolean {
+    if (SHELL_TOOLS.has(toolName.toLowerCase())) return true;
+    return (
+        input !== null &&
+        typeof input === "object" &&
+        !Array.isArray(input) &&
+        (typeof input.command === "string" || typeof input.cmd === "string")
+    );
+}
+
 export function evaluatePermissionRules(
     rules: readonly PermissionRule[],
     toolName: string,
     input?: JsonValue,
 ): "allow" | "deny" | undefined {
-    let targetText: string | undefined;
-    let matchedAllow = false;
-    for (const rule of rules) {
-        if (!matchesGlobPattern(rule.toolName, toolName)) continue;
-        if (rule.pattern) {
-            targetText ??= extractCommandOrTargetText(input);
-            if (!matchesGlobPattern(rule.pattern, targetText)) continue;
+    const matchingRules = rules.filter((rule) => matchesGlobPattern(rule.toolName, toolName));
+    if (matchingRules.length === 0) return undefined;
+
+    const targetText = extractCommandOrTargetText(input);
+    const isShell = isShellCommandCall(toolName, input) && targetText.length > 0;
+    const shell = isShell ? analyzeShellCommand(targetText) : undefined;
+
+    for (const rule of matchingRules) {
+        if (rule.action !== "deny") continue;
+        if (!rule.pattern) return "deny";
+        if (matchesGlobPattern(rule.pattern, targetText)) return "deny";
+        if (shell && shell.segments.some((seg) => matchesGlobPattern(rule.pattern!, seg))) {
+            return "deny";
         }
-        if (rule.action === "deny") return "deny";
-        matchedAllow = true;
     }
-    return matchedAllow ? "allow" : undefined;
+
+    const allowRules = matchingRules.filter((rule) => rule.action === "allow");
+    if (allowRules.length === 0) return undefined;
+    if (allowRules.some((rule) => !rule.pattern)) return "allow";
+
+    if (shell) {
+        if (shell.hasDangerousSubstitution || shell.segments.length === 0) return undefined;
+        const allSegmentsAllowed = shell.segments.every((seg) =>
+            allowRules.some((rule) => matchesGlobPattern(rule.pattern!, seg)),
+        );
+        return allSegmentsAllowed ? "allow" : undefined;
+    }
+
+    return allowRules.some((rule) => matchesGlobPattern(rule.pattern!, targetText))
+        ? "allow"
+        : undefined;
 }
 
 const SHELL_TOOLS = new Set(["ds_bash_run", "bash_run", "bash", "shell", "exec", "run_command"]);

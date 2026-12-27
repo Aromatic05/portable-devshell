@@ -522,11 +522,11 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
             );
             const spP = await h.mkT(projA, "native-default", "devshell-strict", {
                 sid: "sec12345",
-                approvalProfile: "plan",
+                approvalProfile: "workspace-auto",
             });
             const sSc = mkScope(orch, spP, projA, {
                 executionMode: "devshell-strict",
-                approvalProfile: "plan",
+                approvalProfile: "workspace-auto",
                 allowedInstances: ["local"],
             }).scope;
             const callS = (sc: BridgeScopeGrant, n: string, a: JsonObject) =>
@@ -546,7 +546,7 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
                     aCh.capabilityBoundary?.maxDepth,
                     aCh.capabilityBoundary?.allowedInstances,
                 ],
-                ["devshell-strict", "plan", 1, ["local"]],
+                ["devshell-strict", "workspace-auto", 1, ["local"]],
             );
             eq(
                 (await callS(sSc, "agent_spawn", { name: "bad", task: "x", driver: "invalid" }))
@@ -1858,5 +1858,112 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
                 promptB.includes("post_prep_newer_history_item") &&
                 promptB.includes("deliver_after_post_prep"),
         );
+    });
+
+    it("12. Bridge Hardening: non-ds_* policy gating (plan/supervised vs read-only) & >24KB disk offloading with 0o600 perms", async (t) => {
+        const h = await createDaemonHarness(t, { drivers: [createMockDriver("native")] });
+        const { orch, store } = h;
+        const pid = await h.mkProj("BridgeHardeningProj");
+        const planTh = await h.mkThread(pid, { approvalProfile: "plan" });
+        const supTh = await h.mkThread(pid, { approvalProfile: "supervised" });
+        const sig = new AbortController().signal;
+
+        const planSc = mkScope(orch, planTh, pid, { approvalProfile: "plan" }).scope;
+        const supSc = mkScope(orch, supTh, pid, { approvalProfile: "supervised" }).scope;
+        const call = (sc: BridgeScopeGrant, n: string, a: JsonObject) =>
+            orch.bridge.callToolForScope(sc, n, a, sig);
+
+        // 1. Plan mode blocks all mutating bridge-native actions while keeping read-only actions allowed
+        ok(!orch.bridge.listToolsForScope(planSc).some((d) => d.name === "agent_spawn"));
+        for (const [tool, args] of [
+            ["agent_spawn", { name: "child", task: "do work" }],
+            ["memory", { action: "upsert", scope: "project", key: "k", title: "t", content: "c" }],
+            ["memory", { action: "delete", key: "k", scope: "project" }],
+            ["board", { action: "post", title: "hi", content: "body" }],
+            [
+                "trigger_manage",
+                { action: "upsert", label: "t", matchers: [{ kind: "timer", afterMs: 1000 }] },
+            ],
+            ["trigger_manage", { action: "delete", triggerId: "tr-1" }],
+            ["channel", { action: "send", text: "hello" }],
+            ["channel", { action: "reply", text: "hello" }],
+        ] as const) {
+            const res = await call(planSc, tool, args as JsonObject);
+            eq(res.isError, true, `plan mode should block ${tool}`);
+            match(res.output, /Plan mode is read-only/u);
+        }
+
+        // Read-only actions stay allowed in plan AND approval-free in supervised mode
+        for (const sc of [planSc, supSc]) {
+            for (const [tool, args] of [
+                ["agent_inspect", { view: "threads" }],
+                ["memory", { action: "search", query: "" }],
+                ["board", { action: "read" }],
+                ["trigger_manage", { action: "list" }],
+                ["channel", { action: "list" }],
+            ] as const) {
+                const res = await call(sc, tool, args as JsonObject);
+                eq(res.isError, undefined, `read-only ${tool} should succeed`);
+            }
+        }
+        eq(store.listPendingApprovals(supTh.threadId).length, 0);
+
+        // 2. Supervised mode gates mutating bridge-native tools via approval (deny & approve)
+        const deniedMemP = call(supSc, "memory", {
+            action: "upsert",
+            scope: "project",
+            key: "sup-k",
+            title: "Sup",
+            content: "secret",
+        });
+        const appr1 = await h.approveNext(supTh.threadId, "deny");
+        eq(appr1.toolName, "memory");
+        const deniedMem = await deniedMemP;
+        eq(deniedMem.isError, true);
+        match(deniedMem.output, /denied by approval policy/u);
+        eq(store.searchMemories({ projectId: pid, query: "secret" }).length, 0);
+
+        const okBoardP = call(supSc, "board", {
+            action: "post",
+            title: "Approved Post",
+            content: "Body",
+        });
+        const appr2 = await h.approveNext(supTh.threadId, "approve");
+        eq(appr2.toolName, "board");
+        const okBoard = await okBoardP;
+        eq(okBoard.isError, undefined);
+        eq(store.listBoardPosts(supTh.sid).length, 1);
+
+        const deniedSpawnP = call(supSc, "agent_spawn", { name: "sub", task: "check" });
+        const appr3 = await h.approveNext(supTh.threadId, "deny");
+        eq(appr3.toolName, "agent_spawn");
+        eq((await deniedSpawnP).isError, true);
+
+        // 3. Oversized (>24KB) bridge JSON output offloads to 0o600 scratch file with head+tail preview
+        const bigBody = `START_PAYLOAD_${"A".repeat(32_000)}_END_PAYLOAD`;
+        const wsTh = await h.mkThread(pid, { approvalProfile: "workspace-auto" });
+        const wsSc = mkScope(orch, wsTh, pid, { approvalProfile: "workspace-auto" }).scope;
+        await call(wsSc, "memory", {
+            action: "upsert",
+            scope: "project",
+            key: "huge-mem",
+            title: "Huge Memory",
+            content: bigBody,
+        });
+        const searchRes = await call(wsSc, "memory", { action: "search", query: "Huge" });
+        eq(searchRes.isError, undefined);
+        ok(Buffer.byteLength(searchRes.output, "utf8") <= 24 * 1024);
+        match(searchRes.output, /START_PAYLOAD_/u);
+        match(searchRes.output, /_END_PAYLOAD/u);
+        const pathMatch = /full output saved to ([^\]]+?\.json)\]/u.exec(searchRes.output);
+        ok(pathMatch?.[1], `Expected offloaded file path hint in output: ${searchRes.output}`);
+        const offloadedPath = pathMatch[1];
+        t.after(() => rm(offloadedPath, { force: true }).catch(() => {}));
+        const st = await stat(offloadedPath);
+        eq(st.mode & 0o777, 0o600);
+        const fullJson = JSON.parse(await readFile(offloadedPath, "utf8")) as {
+            memories: Array<{ content: string }>;
+        };
+        eq(fullJson.memories[0]?.content, bigBody);
     });
 });

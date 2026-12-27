@@ -1,6 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isAbsolute } from "node:path";
+import { tmpdir } from "node:os";
+import { isAbsolute, join } from "node:path";
 
 import {
     DEVSHELL_CORE_DIRECT_TOOLS,
@@ -61,7 +63,14 @@ const READ_ONLY_TOOLS = new Set([
     "ds_instance_list",
 ]);
 const WORKSPACE_EDIT_TOOLS = new Set(["ds_file_edit"]);
+const MUTATING_NATIVE_BRIDGE_ACTIONS: Readonly<Record<string, ReadonlySet<string>>> = {
+    channel: new Set(["send", "reply"]),
+    trigger_manage: new Set(["upsert", "delete"]),
+    memory: new Set(["upsert", "delete"]),
+    board: new Set(["post"]),
+};
 const VALID_EXPOSURES = new Set(["eager", "deferred", "deferred-proxy"]);
+const BRIDGE_OFFLOAD_DIR_PREFIX = "devshell-harness-bridge-";
 export interface BridgeScopeGrant {
     readonly threadId: string;
     readonly sid: string;
@@ -197,18 +206,70 @@ const okJson = (v: unknown): DriverToolExecutionResult => ({
     raw: v as C.JsonValue,
 });
 const errRes = (msg: string): DriverToolExecutionResult => ({ output: msg, isError: true });
-function cappedJson(
+
+function sliceUtf8Start(buf: Buffer, maxBytes: number): string {
+    let end = Math.min(buf.length, Math.max(0, maxBytes));
+    while (end > 0 && end < buf.length && (buf[end]! & 0xc0) === 0x80) end -= 1;
+    return buf.subarray(0, end).toString("utf8");
+}
+
+function sliceUtf8End(buf: Buffer, maxBytes: number): string {
+    let start = Math.max(0, buf.length - Math.max(0, maxBytes));
+    while (start > 0 && start < buf.length && (buf[start]! & 0xc0) === 0x80) start += 1;
+    return buf.subarray(start).toString("utf8");
+}
+
+export interface BridgeOutputCapOptions {
+    readonly maxBytes?: number;
+    readonly sessionId?: string;
+    readonly toolName?: string;
+    readonly baseDir?: string;
+}
+
+export function capBridgeJsonOutput(
     v: unknown,
-    maxBytes = MAX_BRIDGE_TOOL_OUTPUT_BYTES,
+    opts: BridgeOutputCapOptions = {},
 ): DriverToolExecutionResult {
+    const maxBytes = opts.maxBytes ?? MAX_BRIDGE_TOOL_OUTPUT_BYTES;
     const text = JSON.stringify(v, null, 2);
     const total = Buffer.byteLength(text, "utf8");
     if (total <= maxBytes) return { output: text, raw: v as C.JsonValue };
-    const suffix = `\n... [truncated: output was ${total} bytes, capped at ${maxBytes} bytes; narrow query or lower limit]`;
+
+    let offloadedPath: string | undefined;
+    try {
+        const safeSid = (opts.sessionId || "default").replace(/[^A-Za-z0-9._-]/gu, "_");
+        const safeTool = (opts.toolName || "bridge").replace(/[^A-Za-z0-9._-]/gu, "_");
+        const dir = join(opts.baseDir ?? tmpdir(), `${BRIDGE_OFFLOAD_DIR_PREFIX}${safeSid}`);
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        const filePath = join(dir, `${safeTool}-${randomBytes(6).toString("hex")}.json`);
+        writeFileSync(filePath, text, { encoding: "utf8", mode: 0o600 });
+        chmodSync(filePath, 0o600);
+        offloadedPath = filePath;
+    } catch {
+        offloadedPath = undefined;
+    }
+
+    const marker = offloadedPath
+        ? `\n\n... [truncated: ${total} bytes exceeded ${maxBytes}-byte limit; full output saved to ${offloadedPath}] ...\n\n`
+        : `\n\n... [truncated: ${total} bytes exceeded ${maxBytes}-byte limit; narrow query or lower limit] ...\n\n`;
     const buf = Buffer.from(text, "utf8");
-    let end = Math.max(256, maxBytes - Buffer.byteLength(suffix, "utf8"));
-    while (end > 0 && (buf[end]! & 0xc0) === 0x80) end -= 1;
-    return { output: `${buf.subarray(0, end).toString("utf8")}${suffix}`, raw: v as C.JsonValue };
+    const avail = Math.max(512, maxBytes - Buffer.byteLength(marker, "utf8"));
+    const headBytes = Math.floor(avail * 0.65);
+    const tailBytes = Math.max(128, avail - headBytes);
+    const preview = `${sliceUtf8Start(buf, headBytes)}${marker}${sliceUtf8End(buf, tailBytes)}`;
+    return { output: preview, raw: v as C.JsonValue };
+}
+
+function cappedJson(v: unknown, opts?: number | BridgeOutputCapOptions): DriverToolExecutionResult {
+    return capBridgeJsonOutput(v, typeof opts === "number" ? { maxBytes: opts } : opts);
+}
+
+function isMutatingNativeBridgeCall(toolName: string, input: Record<string, unknown>): boolean {
+    if (toolName === "agent_spawn") return true;
+    const mutActions = MUTATING_NATIVE_BRIDGE_ACTIONS[toolName];
+    if (!mutActions) return false;
+    const action = asString(input.action)?.trim();
+    return action !== undefined && mutActions.has(action);
 }
 const headerStr = (req: IncomingMessage, name: string): string | undefined => {
     const v = firstHeader(req.headers, name);
@@ -746,6 +807,7 @@ export class ScopedMcpBridge {
         }
         tools.push(AGENT_INSPECT_TOOL, AGENT_INTERACT_TOOL, MEMORY_TOOL, UI_RENDER_TOOL);
         const canSpawn =
+            !isPlan &&
             scope.canSpawn &&
             policy.boundary.canSpawn &&
             scope.currentDepth < scope.maxDepth &&
@@ -857,7 +919,26 @@ export class ScopedMcpBridge {
             channel: () => this.#handleChannel(scope, input),
         };
         const fn = handlers[toolName];
-        return fn ? await fn() : errRes(`Unknown or unavailable bridge tool: ${toolName}`);
+        if (!fn) return errRes(`Unknown or unavailable bridge tool: ${toolName}`);
+        const nativeGateErr = await this.#enforceNativeBridgePolicy(
+            scope,
+            toolName,
+            input,
+            rawInput,
+        );
+        if (nativeGateErr !== undefined) return errRes(nativeGateErr);
+        const result = await fn();
+        if (
+            !result.isError &&
+            result.raw !== undefined &&
+            Buffer.byteLength(result.output, "utf8") > MAX_BRIDGE_TOOL_OUTPUT_BYTES
+        ) {
+            return capBridgeJsonOutput(result.raw, {
+                sessionId: scope.sid,
+                toolName,
+            });
+        }
+        return result;
     }
     async handleHttpRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
         const method = req.method ?? "GET";
@@ -1363,6 +1444,48 @@ export class ScopedMcpBridge {
             ? `Execution of "${toolName}" was denied by approval policy.`
             : undefined;
     }
+    async #enforceNativeBridgePolicy(
+        scope: BridgeScopeGrant,
+        toolName: string,
+        input: Record<string, unknown>,
+        rawInput: C.JsonValue,
+    ): Promise<string | undefined> {
+        const policy = this.#resolveEffectivePolicy(scope);
+        const ruleDec = evaluatePermissionRules(policy.rules, toolName, rawInput);
+        if (ruleDec === "deny") return `Tool "${toolName}" is denied by permission policy.`;
+        if (!isMutatingNativeBridgeCall(toolName, input)) return undefined;
+        const action = asString(input.action)?.trim();
+        const label = action ? `${toolName}(${action})` : toolName;
+        if (policy.approvalProfile === "plan") {
+            return `Plan mode is read-only; tool "${label}" is not permitted.`;
+        }
+        if (policy.approvalProfile !== "supervised" || ruleDec === "allow") {
+            return undefined;
+        }
+        if (!this.#host.requestBridgeApproval) {
+            return `Tool "${label}" requires approval, but approval handler is unavailable.`;
+        }
+        const detail =
+            asString(input.name) ??
+            asString(input.key) ??
+            asString(input.label) ??
+            asString(input.title) ??
+            asString(input.channelId) ??
+            asString(input.bindingId) ??
+            asString(input.text);
+        const summary = detail
+            ? `${label}: ${detail.length > 120 ? `${detail.slice(0, 120)}...` : detail}`
+            : `Execute bridge tool ${label}`;
+        const decision = await this.#host.requestBridgeApproval(scope, {
+            toolName,
+            summary,
+            input: rawInput,
+            suggestedRule: suggestPermissionRule(toolName, rawInput),
+        });
+        return decision === "deny"
+            ? `Execution of "${label}" was denied by approval policy.`
+            : undefined;
+    }
 
     // ---- Memory & UI ----
 
@@ -1400,7 +1523,10 @@ export class ScopedMcpBridge {
                 merged.set(r.id, r);
             }
         }
-        return cappedJson({ memories: [...merged.values()].slice(0, limit) });
+        return cappedJson(
+            { memories: [...merged.values()].slice(0, limit) },
+            { sessionId: scope.sid, toolName: "memory" },
+        );
     }
     #handleMemoryGet(
         scope: BridgeScopeGrant,
@@ -1576,33 +1702,38 @@ export class ScopedMcpBridge {
                 "settling",
             ]);
             const nowMs = Date.now();
-            return cappedJson({
-                threads: threads.map((t) => {
-                    const expMs = t.promptCacheExpiresAt ? Date.parse(t.promptCacheExpiresAt) : NaN;
-                    const cacheStatus: "warm" | "expired" | "unknown" = !Number.isFinite(expMs)
-                        ? "unknown"
-                        : expMs > nowMs
-                          ? "warm"
-                          : "expired";
-                    return compactObj({
-                        id: t.id,
-                        sid: t.sid,
-                        path: t.path,
-                        title: t.title,
-                        driverKind: t.driverKind,
-                        driverInstanceId: t.driverInstanceId,
-                        model: t.model,
-                        parentPath: t.parentPath,
-                        runState: t.runState,
-                        lifecycle: t.lifecycle,
-                        isSelf: t.id === scope.threadId,
-                        isActive: activeStates.has(t.runState),
-                        promptCacheExpiresAt: t.promptCacheExpiresAt,
-                        cacheStatus,
-                        updatedAt: t.updatedAt,
-                    });
-                }),
-            });
+            return cappedJson(
+                {
+                    threads: threads.map((t) => {
+                        const expMs = t.promptCacheExpiresAt
+                            ? Date.parse(t.promptCacheExpiresAt)
+                            : NaN;
+                        const cacheStatus: "warm" | "expired" | "unknown" = !Number.isFinite(expMs)
+                            ? "unknown"
+                            : expMs > nowMs
+                              ? "warm"
+                              : "expired";
+                        return compactObj({
+                            id: t.id,
+                            sid: t.sid,
+                            path: t.path,
+                            title: t.title,
+                            driverKind: t.driverKind,
+                            driverInstanceId: t.driverInstanceId,
+                            model: t.model,
+                            parentPath: t.parentPath,
+                            runState: t.runState,
+                            lifecycle: t.lifecycle,
+                            isSelf: t.id === scope.threadId,
+                            isActive: activeStates.has(t.runState),
+                            promptCacheExpiresAt: t.promptCacheExpiresAt,
+                            cacheStatus,
+                            updatedAt: t.updatedAt,
+                        });
+                    }),
+                },
+                { sessionId: scope.sid, toolName: "agent_inspect" },
+            );
         }
         if (view === "drivers") {
             const drvCheck = checkOptEnum<C.DriverKind>(
@@ -1671,7 +1802,7 @@ export class ScopedMcpBridge {
                         detail: e.detail,
                     }),
                 );
-            return cappedJson({ drivers });
+            return cappedJson({ drivers }, { sessionId: scope.sid, toolName: "agent_inspect" });
         }
         if (view === "transcript") return this.#handleInspectTranscript(scope, input);
         return errRes('agent_inspect requires view: "threads", "drivers", or "transcript".');
@@ -1682,10 +1813,13 @@ export class ScopedMcpBridge {
     ): Promise<DriverToolExecutionResult> {
         const action = asString(input.action)?.trim();
         if (action === "read") {
-            return cappedJson({
-                sid: scope.sid,
-                posts: this.#host.store.listBoardPosts(scope.sid, asNumber(input.limit) ?? 30),
-            });
+            return cappedJson(
+                {
+                    sid: scope.sid,
+                    posts: this.#host.store.listBoardPosts(scope.sid, asNumber(input.limit) ?? 30),
+                },
+                { sessionId: scope.sid, toolName: "board" },
+            );
         }
         if (action === "post") {
             const title = asString(input.title)?.trim();
@@ -1840,7 +1974,10 @@ export class ScopedMcpBridge {
                 });
             }
         }
-        return cappedJson({ self: scope.selfPath, cursor: res.seq, events: res.events, agents });
+        return cappedJson(
+            { self: scope.selfPath, cursor: res.seq, events: res.events, agents },
+            { sessionId: scope.sid, toolName: "agent_poll" },
+        );
     }
     async #handleAgentInteract(
         scope: BridgeScopeGrant,
@@ -1975,14 +2112,17 @@ export class ScopedMcpBridge {
                 })),
             };
         });
-        return cappedJson({
-            agent: target.path,
-            threadId: target.id,
-            lifecycle: target.lifecycle,
-            runState: target.runState,
-            totalItems: all.length,
-            items,
-        });
+        return cappedJson(
+            {
+                agent: target.path,
+                threadId: target.id,
+                lifecycle: target.lifecycle,
+                runState: target.runState,
+                totalItems: all.length,
+                items,
+            },
+            { sessionId: scope.sid, toolName: "agent_inspect" },
+        );
     }
 
     // ---- Events, Triggers & Channels ----
@@ -2020,6 +2160,7 @@ export class ScopedMcpBridge {
                     signal,
                     onProgress,
                 ),
+                { sessionId: scope.sid, toolName: "event_wait" },
             );
         } catch (e) {
             return errRes(formatErrorMessage(e));
@@ -2031,12 +2172,15 @@ export class ScopedMcpBridge {
     ): Promise<DriverToolExecutionResult> {
         const action = asString(input.action)?.trim();
         if (action === "list") {
-            return cappedJson({
-                threadId: scope.threadId,
-                triggers: this.#host.listTriggers
-                    ? this.#host.listTriggers(scope)
-                    : this.#host.store.listTriggers({ threadId: scope.threadId }),
-            });
+            return cappedJson(
+                {
+                    threadId: scope.threadId,
+                    triggers: this.#host.listTriggers
+                        ? this.#host.listTriggers(scope)
+                        : this.#host.store.listTriggers({ threadId: scope.threadId }),
+                },
+                { sessionId: scope.sid, toolName: "trigger_manage" },
+            );
         }
         if (action === "upsert") return await this.#handleTriggerUpsert(scope, input);
         if (action === "delete") {
@@ -2122,22 +2266,25 @@ export class ScopedMcpBridge {
     ): DriverToolExecutionResult | Promise<DriverToolExecutionResult> {
         const action = asString(input.action)?.trim();
         if (action === "list") {
-            return cappedJson({
-                threadId: scope.threadId,
-                channels: this.#host.listBoundChannels
-                    ? this.#host.listBoundChannels(scope)
-                    : this.#host.store
-                          .listChannelBindings({ threadId: scope.threadId })
-                          .map((binding) => {
-                              const bot = this.#host.store.getBotConfig(binding.channelId);
-                              return {
-                                  binding,
-                                  channelName: bot?.name ?? binding.channelId,
-                                  channelKind: bot?.kind ?? "custom",
-                                  connected: bot?.enabled ?? false,
-                              };
-                          }),
-            });
+            return cappedJson(
+                {
+                    threadId: scope.threadId,
+                    channels: this.#host.listBoundChannels
+                        ? this.#host.listBoundChannels(scope)
+                        : this.#host.store
+                              .listChannelBindings({ threadId: scope.threadId })
+                              .map((binding) => {
+                                  const bot = this.#host.store.getBotConfig(binding.channelId);
+                                  return {
+                                      binding,
+                                      channelName: bot?.name ?? binding.channelId,
+                                      channelKind: bot?.kind ?? "custom",
+                                      connected: bot?.enabled ?? false,
+                                  };
+                              }),
+                },
+                { sessionId: scope.sid, toolName: "channel" },
+            );
         }
         if (action === "reply") return this.#sendChannelChecked(scope, input, true);
         if (action === "send") return this.#sendChannelChecked(scope, input, false);
