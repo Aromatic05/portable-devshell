@@ -96,26 +96,31 @@ function buildConfigModels(
 function mergeModels(
     existing?: readonly C.ModelDescriptor[],
     incoming?: readonly C.ModelDescriptor[],
+    preserveExistingContextWindow = false,
 ): readonly C.ModelDescriptor[] | undefined {
     if (!incoming?.length) return existing?.length ? existing : undefined;
     if (!existing?.length) return [...incoming];
     const map = new Map(existing.map((m) => [m.id, { ...m }]));
     for (const m of incoming) {
         const prev = map.get(m.id);
-        map.set(
-            m.id,
-            prev
-                ? {
-                      ...prev,
-                      ...m,
-                      ...compactObj({
-                          contextWindow: m.contextWindow ?? prev.contextWindow,
-                          reasoningLevels: m.reasoningLevels ?? prev.reasoningLevels,
-                          defaultEffort: m.defaultEffort ?? prev.defaultEffort,
-                      }),
-                  }
-                : { ...m },
-        );
+        if (!prev) {
+            map.set(m.id, { ...m });
+            continue;
+        }
+        const contextWindow = preserveExistingContextWindow
+            ? (prev.contextWindow ?? m.contextWindow)
+            : (m.contextWindow ?? prev.contextWindow);
+        const merged = {
+            ...prev,
+            ...m,
+            ...compactObj({
+                reasoningLevels: m.reasoningLevels ?? prev.reasoningLevels,
+                defaultEffort: m.defaultEffort ?? prev.defaultEffort,
+            }),
+        };
+        if (contextWindow !== undefined) merged.contextWindow = contextWindow;
+        else delete (merged as { contextWindow?: number }).contextWindow;
+        map.set(m.id, merged);
     }
     return [...map.values()];
 }
@@ -271,7 +276,7 @@ export class ProviderStatusStore {
                         capabilities: driver.capabilities,
                         checkedAt: new Date().toISOString(),
                         modelsIncomplete: false,
-                        ...compactObj({ models: mergeModels(base.models, refreshed) }),
+                        ...compactObj({ models: mergeModels(base.models, refreshed, true) }),
                     },
                     latest,
                 );
@@ -429,6 +434,7 @@ export class ProviderStatusStore {
             const models = mergeModels(
                 mergeModels(buildConfigModels(config), prev?.models),
                 probedModels,
+                true,
             );
             const auth = health.auth ?? prev?.auth;
             const entry = this.#attachUsage(

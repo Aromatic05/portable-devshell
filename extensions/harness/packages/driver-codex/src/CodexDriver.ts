@@ -161,12 +161,20 @@ const asRec = (v: unknown): Record<string, unknown> | undefined => (isRecord(v) 
 const tomlKey = (s: string) => (/^[A-Za-z0-9_-]+$/u.test(s) ? s : JSON.stringify(s));
 const isTodoList = (i: Record<string, unknown>) => i.type === "todo_list" || i.type === "todoList";
 const formatExit = formatChildExit;
-const emitUsage = (emit: DriverTurnContext["emit"], u: TokenUsage) =>
+const PROMPT_CACHE_TTL_MS = 5 * 60_000;
+const computeCodexCacheExpiry = (u: TokenUsage, refreshOnRead?: boolean): string | undefined => {
+    const cached = u.cachedTokens ?? 0;
+    if (u.inputTokens <= 0 && cached <= 0) return undefined;
+    const wroteNew = u.inputTokens > cached;
+    if (!wroteNew && !(refreshOnRead === true && cached > 0)) return undefined;
+    return new Date(Date.now() + PROMPT_CACHE_TTL_MS).toISOString();
+};
+const emitUsage = (emit: DriverTurnContext["emit"], u: TokenUsage, promptCacheExpiresAt?: string) =>
     emit({
         type: "token_usage",
         inputTokens: u.inputTokens,
         outputTokens: u.outputTokens,
-        ...compactObj({ cachedTokens: u.cachedTokens }),
+        ...compactObj({ cachedTokens: u.cachedTokens, promptCacheExpiresAt }),
     });
 const RATE_LIMIT_ERR_RE =
     /\b429\b|rate[\s_-]?limit|usage[\s_-]?limit|too many requests|quota|limit reached/iu;
@@ -1016,7 +1024,16 @@ function recordCodexTokenUsage(state: CodexNotifState, payload: unknown): void {
     const latest =
         parsed.last ??
         (delta && (delta.inputTokens > 0 || delta.outputTokens > 0) ? delta : undefined);
-    if (latest) emitUsage(state.context.emit, latest);
+    if (latest) {
+        const promptCacheExpiresAt = computeCodexCacheExpiry(
+            latest,
+            state.context.refreshPromptCacheTtlOnRead,
+        );
+        if (promptCacheExpiresAt && state.tokenUsage) {
+            state.tokenUsage = { ...state.tokenUsage, promptCacheExpiresAt };
+        }
+        emitUsage(state.context.emit, latest, promptCacheExpiresAt);
+    }
 }
 
 function handleCodexNotification(state: CodexNotifState, method: string, params: unknown): void {
@@ -1299,7 +1316,14 @@ function applyExecJsonLine(
     } else if (type === "turn.completed") {
         const u = parseCodexTokenUsagePayload(parsed);
         const usage = u?.last ?? u?.total;
-        if (usage) emitUsage(context.emit, (st.tokenUsage = usage));
+        if (usage) {
+            const promptCacheExpiresAt = computeCodexCacheExpiry(
+                usage,
+                context.refreshPromptCacheTtlOnRead,
+            );
+            st.tokenUsage = { ...usage, ...compactObj({ promptCacheExpiresAt }) };
+            emitUsage(context.emit, usage, promptCacheExpiresAt);
+        }
     } else if (type === "turn.failed" || type === "error") {
         const e = parsed.error;
         st.turnError = isRecord(e)

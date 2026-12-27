@@ -534,7 +534,9 @@ test("CodexDriver turn lifecycle: developerInstructions, steer, approvals, token
         [res.status, res.externalSessionId, res.assistantText],
         ["completed", "codex-thr-100", "All clean."],
     );
-    deq(res.tokenUsage, { inputTokens: 500, outputTokens: 130, cachedTokens: 180 });
+    const { promptCacheExpiresAt: exp1, ...tu1 } = res.tokenUsage ?? {};
+    ok(exp1 && Number.isFinite(Date.parse(exp1)));
+    deq(tu1, { inputTokens: 500, outputTokens: 130, cachedTokens: 180 });
     eq(srv.params["thread/start"]?.baseInstructions, undefined);
     const devI = String(srv.params["thread/start"]?.developerInstructions ?? "");
     ok(devI.includes("Follow AGENTS.md") && devI.includes("Prefer strict types"));
@@ -559,10 +561,19 @@ test("CodexDriver turn lifecycle: developerInstructions, steer, approvals, token
     eq(srv.getEnv()?.[X.CODEX_MCP_TOKEN_ENV_VAR], "ultra-secret-bearer-token");
     deq(srv.replies.get("srv-req-1"), { decision: "acceptForSession" });
     ok(ofType(events, "driver_metadata_discovered").some((e) => e.contextWindow === 400_000));
-    deq(ofType(events, "token_usage"), [
-        { type: "token_usage", inputTokens: 200, outputTokens: 50, cachedTokens: 80 },
-        { type: "token_usage", inputTokens: 300, outputTokens: 80, cachedTokens: 100 },
-    ]);
+    const uEvs1 = ofType(events, "token_usage");
+    ok(
+        uEvs1.every(
+            (e) => e.promptCacheExpiresAt && Number.isFinite(Date.parse(e.promptCacheExpiresAt)),
+        ),
+    );
+    deq(
+        uEvs1.map(({ promptCacheExpiresAt: _e, ...rest }) => rest),
+        [
+            { type: "token_usage", inputTokens: 200, outputTokens: 50, cachedTokens: 80 },
+            { type: "token_usage", inputTokens: 300, outputTokens: 80, cachedTokens: 100 },
+        ],
+    );
     const rls = ofType(events, "rate_limit_update");
     deq([rls.length, rls[0]?.limits.windows[0]?.usedPercent], [1, 30]);
 });
@@ -629,7 +640,9 @@ test("CodexDriver exec --json fallback and rateLimits/tokenUsage/decision helper
     const ctx = mkCtx({ inputText: "--malicious-flag-prompt", attachments: att }).context;
     const res = await mkDriver(spawner).runTurn(mkInst({ args: ["exec"] }), ctx);
     deq([res.status, res.assistantText, args[args.length - 2]], ["completed", "Exec done", "--"]);
-    deq(res.tokenUsage, { inputTokens: 10, outputTokens: 5 });
+    const { promptCacheExpiresAt: execExp, ...execUsage } = res.tokenUsage ?? {};
+    ok(execExp && Number.isFinite(Date.parse(execExp)));
+    deq(execUsage, { inputTokens: 10, outputTokens: 5 });
 
     const decs = ["approve", "approve_rule", "deny"] as const;
     deq(decs.map(X.mapApprovalDecisionToCodex), ["accept", "acceptForSession", "decline"]);
@@ -864,12 +877,41 @@ test("CodexDriver tokenUsage emits per-step last fill while returning cumulative
     const { context, events } = mkCtx();
     const res = await driver.runTurn(mkInst(), context);
     eq(res.status, "completed");
-    deq(ofType(events, "token_usage"), [
-        { type: "token_usage", inputTokens: 20_000, outputTokens: 400, cachedTokens: 5_000 },
-        { type: "token_usage", inputTokens: 24_000, outputTokens: 500, cachedTokens: 18_000 },
-    ]);
-    deq(res.tokenUsage, { inputTokens: 44_000, outputTokens: 900, cachedTokens: 23_000 });
+    const uEvs2 = ofType(events, "token_usage");
+    ok(
+        uEvs2.every(
+            (e) => e.promptCacheExpiresAt && Number.isFinite(Date.parse(e.promptCacheExpiresAt)),
+        ),
+    );
+    deq(
+        uEvs2.map(({ promptCacheExpiresAt: _e, ...rest }) => rest),
+        [
+            { type: "token_usage", inputTokens: 20_000, outputTokens: 400, cachedTokens: 5_000 },
+            { type: "token_usage", inputTokens: 24_000, outputTokens: 500, cachedTokens: 18_000 },
+        ],
+    );
+    const { promptCacheExpiresAt: exp2, ...tu2 } = res.tokenUsage ?? {};
+    ok(exp2 && Number.isFinite(Date.parse(exp2)));
+    deq(tu2, { inputTokens: 44_000, outputTokens: 900, cachedTokens: 23_000 });
     await driver.dispose();
+});
+
+test("CodexDriver honors refreshPromptCacheTtlOnRead for pure cache-read steps", async () => {
+    for (const refreshOnRead of [false, true]) {
+        const srv = mkAppServer({
+            onTurn: (p) => {
+                p.tok([50_000, 100, 50_000], [50_000, 100, 50_000], 400_000);
+            },
+        });
+        const driver = mkDriver(srv.spawner);
+        const { context, events } = mkCtx({ refreshPromptCacheTtlOnRead: refreshOnRead });
+        const res = await driver.runTurn(mkInst(), context);
+        eq(res.status, "completed");
+        const ev = ofType(events, "token_usage")[0];
+        eq(Boolean(ev?.promptCacheExpiresAt), refreshOnRead);
+        eq(Boolean(res.tokenUsage?.promptCacheExpiresAt), refreshOnRead);
+        await driver.dispose();
+    }
 });
 
 test("CodexDriver emits tool_progress deltas and plan_updated across notifications, tools, and exec todo_list", async () => {

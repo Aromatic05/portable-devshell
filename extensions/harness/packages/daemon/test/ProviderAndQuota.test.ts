@@ -336,6 +336,23 @@ describe("Provider Status, Driver Ordering, Usage Quota & Skill Scanner", () => 
             await readFile(h4.orch.providerStatus.getCacheFilePath("native-default"), "utf8"),
         ) as DriverStatusEntry;
         ok(natCache.models?.some((m) => m.id === "native-pro"));
+
+        // Preserves live-discovered contextWindow when later discovery omits contextWindow or refreshModels returns heuristic
+        await h4.orch.providerStatus.mergeDiscoveredMetadata("agy-acp", {
+            models: [{ id: "gemini-4-neon", label: "Gemini Neon" }],
+            contextWindow: 512_000,
+            activeModelId: "gemini-4-neon",
+        });
+        eq(h4.st("agy-acp")?.models?.find((m) => m.id === "gemini-4-neon")?.contextWindow, 512_000);
+        await h4.orch.providerStatus.mergeDiscoveredMetadata("agy-acp", {
+            models: [{ id: "gemini-4-neon", label: "Gemini Neon" }],
+        });
+        eq(h4.st("agy-acp")?.models?.find((m) => m.id === "gemini-4-neon")?.contextWindow, 512_000);
+        acpCold.onRefreshModels = async () => [
+            { id: "gemini-4-neon", label: "Gemini Neon", contextWindow: 1_000_000 },
+        ];
+        await h4.orch.providerStatus.refreshModels("agy-acp");
+        eq(h4.st("agy-acp")?.models?.find((m) => m.id === "gemini-4-neon")?.contextWindow, 512_000);
     });
 
     it("3. UsageQuotaManager anti-spam: 15m floor, 30m default, hash, 0o600 cache, restart/sibling cooldown, single-flight, 429 backoff, passive precedence & Orchestrator", async (t) => {

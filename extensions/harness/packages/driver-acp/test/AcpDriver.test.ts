@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { accessSync, constants as fsConstants } from "node:fs";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 
@@ -40,6 +41,7 @@ import {
     parseAgyModelsOutput,
     parseAgyUsageJsonOutput,
     parseAgyUsageOutput,
+    readAgySessionContextWindow,
 } from "../src/AcpDriver.js";
 
 type Rec = Record<string, unknown>;
@@ -402,8 +404,10 @@ test("AcpDriver runs standard ACP handshake, injects mcpServers, streams updates
             headers: { "X-Scope": "thread-acp-1" },
         },
     });
+    const { promptCacheExpiresAt: resExp, ...resUsage } = res.tokenUsage ?? {};
+    ok(resExp && Number.isFinite(Date.parse(resExp)));
     deq(
-        [res.status, res.externalSessionId, res.assistantText, res.tokenUsage],
+        [res.status, res.externalSessionId, res.assistantText, resUsage],
         ["completed", "acp-sess-101", "README reviewed.", { inputTokens: 88, outputTokens: 22 }],
     );
     deq(methods(calls), ["initialize", "session/new", "session/prompt"]);
@@ -940,19 +944,25 @@ test("AcpDriver emits driver_metadata_discovered, available_commands, current_mo
     const disc = evOf(events, "driver_metadata_discovered");
     eq(disc.length, 3);
     deq(disc[0]?.models, [
-        md("gemini-4-neon", "Gemini Neon", 1_000_000, {
+        {
+            id: "gemini-4-neon",
+            label: "Gemini Neon",
             reasoningLevels: ["medium", "xhigh"],
             defaultEffort: "medium",
             isDefault: true,
-        }),
+            supportsVision: true,
+        },
     ]);
     deq(disc[0]?.modes, ["plan", "workspace-auto", "full-auto"]);
     deq(disc[1]?.models, [
-        md("model-alpha", "Alpha", 200_000, {
+        {
+            id: "model-alpha",
+            label: "Alpha",
             reasoningLevels: ["high", "max"],
             defaultEffort: "high",
             isDefault: true,
-        }),
+            supportsVision: true,
+        },
     ]);
     deq(disc[2]?.commands, expectedCmds);
     const blocks = promptBlocks as Rec[];
@@ -1569,8 +1579,19 @@ test("AcpDriver routes ask_question (interaction_*) and elicitation/create throu
         { action: "accept", content: { answer: "prod" } },
         { action: "cancel" },
     ]);
-    deq(evOf(events, "token_usage"), [{ type: "token_usage", ...tok }]);
-    deq(res.tokenUsage, tok);
+    const tokEvs = evOf(events, "token_usage");
+    eq(tokEvs.length, 1);
+    ok(
+        tokEvs[0]?.promptCacheExpiresAt &&
+            Number.isFinite(Date.parse(tokEvs[0].promptCacheExpiresAt)),
+    );
+    deq(
+        tokEvs.map(({ promptCacheExpiresAt: _e, ...rest }) => rest),
+        [{ type: "token_usage", ...tok }],
+    );
+    const { promptCacheExpiresAt: tokExp, ...tokRes } = res.tokenUsage ?? {};
+    ok(tokExp && Number.isFinite(Date.parse(tokExp)));
+    deq(tokRes, tok);
 });
 
 test("AcpDriver streams deduplicated incremental tool_progress deltas and emits plan_updated from plan updates and update_steps", async () => {
@@ -1789,10 +1810,19 @@ test("AcpDriver handles ACP usage_update used/size contextWindow reporting and p
         warmProcessIdleTtlMs: 0,
     });
     eq(res.status, "completed");
-    deq(evOf(events, "token_usage"), [
-        { type: "token_usage", inputTokens: 42000, outputTokens: 0, contextWindow: 512000 },
-    ]);
-    deq(res.tokenUsage, { inputTokens: 42000, outputTokens: 0 });
+    const cwEvs = evOf(events, "token_usage");
+    eq(cwEvs.length, 1);
+    ok(
+        cwEvs[0]?.promptCacheExpiresAt &&
+            Number.isFinite(Date.parse(cwEvs[0].promptCacheExpiresAt)),
+    );
+    deq(
+        cwEvs.map(({ promptCacheExpiresAt: _e, ...rest }) => rest),
+        [{ type: "token_usage", inputTokens: 42000, outputTokens: 0, contextWindow: 512000 }],
+    );
+    const { promptCacheExpiresAt: cwExp, ...cwRes } = res.tokenUsage ?? {};
+    ok(cwExp && Number.isFinite(Date.parse(cwExp)));
+    deq(cwRes, { inputTokens: 42000, outputTokens: 0 });
     const discovered = evOf(events, "driver_metadata_discovered").find(
         (e) => e.models !== undefined,
     );
@@ -1969,5 +1999,80 @@ test("AcpDriver emits cachedTokens: 0 when PromptResponse reports cachedReadToke
     ok(last);
     eq(last.inputTokens, 120_000);
     eq(last.cachedTokens, 0);
+    await driver.dispose();
+});
+
+test("AcpDriver reads authoritative agy effective contextWindow from gen_metadata SQLite protobuf and emits promptCacheExpiresAt", async (t) => {
+    const encVarint = (n: number): number[] => {
+        const out: number[] = [];
+        let v = BigInt(n);
+        while (v >= 0x80n) {
+            out.push(Number((v & 0x7fn) | 0x80n));
+            v >>= 7n;
+        }
+        out.push(Number(v));
+        return out;
+    };
+    const pbVarintField = (field: number, val: number) =>
+        Buffer.from([...encVarint((field << 3) | 0), ...encVarint(val)]);
+    const pbBytesField = (field: number, payload: Buffer) =>
+        Buffer.concat([
+            Buffer.from([...encVarint((field << 3) | 2), ...encVarint(payload.length)]),
+            payload,
+        ]);
+
+    // Encode f1 (chat_model) -> f9 (start) -> f10 (context_window_metadata) -> f4 (max_context_tokens = 512000)
+    const f10 = Buffer.concat([pbVarintField(1, 42_000), pbVarintField(4, 512_000)]);
+    const f9 = Buffer.concat([pbVarintField(2, 12345), pbBytesField(10, f10)]);
+    const f1 = Buffer.concat([pbBytesField(2, Buffer.from("noise")), pbBytesField(9, f9)]);
+    const blob = pbBytesField(1, f1);
+
+    const fakeHome = await mkTmp(t, "devshell-agy-home-");
+    const convDir = join(fakeHome, ".gemini", "antigravity-cli", "conversations");
+    await mkdir(convDir, { recursive: true });
+    const sid = "agy-live-sess-1";
+    const db = new DatabaseSync(join(convDir, `${sid}.db`));
+    db.exec("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)");
+    db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(1, blob);
+    db.close();
+
+    eq(readAgySessionContextWindow(sid, ["acp"], fakeHome), 512_000);
+    eq(readAgySessionContextWindow("missing-sess", ["acp"], fakeHome), undefined);
+    eq(readAgySessionContextWindow("../escape", ["acp"], fakeHome), undefined);
+
+    const before = Date.now();
+    const spawner = mockAcp({
+        init: agyInit({ sessionCapabilities: { resume: {} } }),
+        sid,
+        onPrompt: (msg, p, st) => {
+            // agy ACP usage_update reports raw 1,048,576; live gen_metadata 512,000 must override it!
+            p.upd(st.sid, "usage_update", { used: 88_000, size: 1_048_576 });
+            p.msg(st.sid, "Effective context verified.");
+            p.reply(msg.id, {
+                stopReason: "end_turn",
+                usage: { inputTokens: 4_000, outputTokens: 500, cachedReadTokens: 84_000 },
+            });
+            return true;
+        },
+    });
+    const { res, events, driver } = await runAcp(
+        spawner,
+        { thread: mkThread({ externalSessionId: sid }) },
+        agyInst(),
+        { baseEnv: { PATH: "/usr/bin", HOME: fakeHome }, warmProcessIdleTtlMs: 0 },
+    );
+    eq(res.status, "completed");
+    const uEvs = evOf(events, "token_usage");
+    ok(uEvs.length >= 1);
+    for (const ev of uEvs) {
+        eq(ev.contextWindow, 512_000);
+        ok(ev.promptCacheExpiresAt);
+        const delta = Date.parse(ev.promptCacheExpiresAt!) - before;
+        ok(delta >= 4 * 60_000 && delta <= 6 * 60_000, `unexpected cache expiry delta ${delta}`);
+    }
+    const cwDisc = evOf(events, "driver_metadata_discovered").filter(
+        (e) => e.contextWindow !== undefined,
+    );
+    ok(cwDisc.length >= 1 && cwDisc.every((e) => e.contextWindow === 512_000));
     await driver.dispose();
 });

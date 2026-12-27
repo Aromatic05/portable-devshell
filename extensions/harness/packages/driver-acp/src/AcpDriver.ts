@@ -1,6 +1,8 @@
+import { existsSync } from "node:fs";
 import { readFile, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve, sep } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import type {
     ApprovalDecision,
@@ -90,6 +92,7 @@ export const ACP_DRIVER_CAPABILITIES: DriverCapabilities = {
 };
 
 const AGY_DEFAULT_MODES = ["default", "plan", "auto_edit", "auto"] as const;
+const PROMPT_CACHE_TTL_MS = 5 * 60_000;
 const DIFF_SINGLE_OPS = new Set(["add", "delete", "modify", "copy"]);
 const PATH_KEYS = ["path", "filePath", "file_path", "TargetFile", "AbsolutePath", "target_file"];
 const CANCEL_OUTCOME = { outcome: { outcome: "cancelled" } } as const;
@@ -202,7 +205,108 @@ class TurnState {
         readonly execMode: DriverTurnContext["thread"]["executionMode"],
         readonly mcp: DriverMcpInjection | undefined,
         readonly profile: ApprovalProfile | undefined,
+        readonly homeDir?: string,
     ) {}
+}
+
+function readPbVarint(buf: Uint8Array, pos: number): readonly [bigint, number] | undefined {
+    let val = 0n;
+    let shift = 0n;
+    while (pos < buf.length && shift < 70n) {
+        const b = buf[pos++]!;
+        val |= BigInt(b & 0x7f) << shift;
+        if ((b & 0x80) === 0) return [val, pos];
+        shift += 7n;
+    }
+    return undefined;
+}
+
+function readPbField(
+    buf: Uint8Array,
+    fieldNo: number,
+    expectWire: 0 | 2,
+): Uint8Array | number | undefined {
+    let pos = 0;
+    while (pos < buf.length) {
+        const tag = readPbVarint(buf, pos);
+        if (!tag) return undefined;
+        pos = tag[1];
+        const fn = Number(tag[0] >> 3n);
+        const wt = Number(tag[0] & 7n);
+        if (wt === 0) {
+            const v = readPbVarint(buf, pos);
+            if (!v) return undefined;
+            pos = v[1];
+            if (fn === fieldNo && expectWire === 0) return Number(v[0]);
+        } else if (wt === 1) pos += 8;
+        else if (wt === 2) {
+            const lenRes = readPbVarint(buf, pos);
+            if (!lenRes) return undefined;
+            const len = Number(lenRes[0]);
+            pos = lenRes[1];
+            if (len < 0 || pos + len > buf.length) return undefined;
+            if (fn === fieldNo && expectWire === 2) return buf.subarray(pos, pos + len);
+            pos += len;
+        } else if (wt === 5) pos += 4;
+        else return undefined;
+    }
+    return undefined;
+}
+
+function parseCliFlag(args: readonly string[] | undefined, flag: string): string | undefined {
+    for (let i = 0; i < (args?.length ?? 0); i += 1) {
+        const a = args![i]!;
+        if (a === flag && args![i + 1]) return args![i + 1];
+        if (a.startsWith(`${flag}=`)) return a.slice(flag.length + 1);
+    }
+    return undefined;
+}
+
+export function readAgySessionContextWindow(
+    sessionId: string | undefined,
+    args?: readonly string[],
+    homeDir?: string,
+): number | undefined {
+    const sid = sessionId?.trim();
+    if (!sid || sid.includes("/") || sid.includes("\\") || sid.includes("..")) return undefined;
+    const home = homeDir?.trim() || homedir();
+    const rawGem = parseCliFlag(args, "--gemini-dir");
+    const geminiDir = rawGem
+        ? rawGem.startsWith("~/")
+            ? join(home, rawGem.slice(2))
+            : rawGem
+        : join(home, ".gemini");
+    const appDataDir = parseCliFlag(args, "--app-data-dir") || "antigravity-cli";
+    const dbPath = join(geminiDir, appDataDir, "conversations", `${sid}.db`);
+    if (!existsSync(dbPath)) return undefined;
+    let db: DatabaseSync | undefined;
+    try {
+        db = new DatabaseSync(dbPath, { readOnly: true });
+        const row = db.prepare("SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT 1").get() as
+            { data?: unknown } | undefined;
+        if (!(row?.data instanceof Uint8Array)) return undefined;
+        const f1 = readPbField(row.data, 1, 2);
+        const f9 = f1 instanceof Uint8Array ? readPbField(f1, 9, 2) : undefined;
+        const f10 = f9 instanceof Uint8Array ? readPbField(f9, 10, 2) : undefined;
+        const maxTokens = f10 instanceof Uint8Array ? readPbField(f10, 4, 0) : undefined;
+        return typeof maxTokens === "number" && Number.isFinite(maxTokens) && maxTokens >= 1
+            ? Math.floor(maxTokens)
+            : undefined;
+    } catch {
+        return undefined;
+    } finally {
+        try {
+            db?.close();
+        } catch {
+            /* ignore close error */
+        }
+    }
+}
+
+function resolveAgyContextWindow(ts: TurnState): number | undefined {
+    return ts.handle.isAgySession && ts.handle.sessionId
+        ? readAgySessionContextWindow(ts.handle.sessionId, ts.inst.args, ts.homeDir)
+        : undefined;
 }
 
 function pickRec(obj: unknown, ...keys: string[]): Record<string, unknown> | undefined {
@@ -472,6 +576,7 @@ function emitDiscoveredMeta(ctx: DriverTurnContext, st: AcpSessionState): void {
     const cfgOpts = (k: string): AcpChoice[] =>
         st.configOptions.filter((o) => o.category === k || o.id === k).flatMap((o) => o.options);
     const byId = new Map<string, RawModelEntry>();
+    const explicitWindows = new Map<string, number>();
     for (const c of st.availableModels.length > 0 ? st.availableModels : cfgOpts("model")) {
         const opt = compactObj({
             label: c.name,
@@ -479,6 +584,10 @@ function emitDiscoveredMeta(ctx: DriverTurnContext, st: AcpSessionState): void {
             contextWindow: c.contextWindow,
         });
         if (c.id && !byId.has(c.id)) byId.set(c.id, { id: c.id, ...opt });
+        if (c.id && c.contextWindow !== undefined) {
+            explicitWindows.set(c.id, c.contextWindow);
+            explicitWindows.set(stripEffortSuffix(c.id).stem, c.contextWindow);
+        }
     }
     const modeIds =
         st.availableModes.length > 0 ? st.availableModes : cfgOpts("mode").map((c) => c.id);
@@ -491,7 +600,14 @@ function emitDiscoveredMeta(ctx: DriverTurnContext, st: AcpSessionState): void {
         );
         if (found) modes.add(found[0]);
     }
-    const models = foldEffortSuffixedModels([...byId.values()], { defaultSupportsVision: true });
+    const models = foldEffortSuffixedModels([...byId.values()], {
+        defaultSupportsVision: true,
+    }).map((m) => {
+        const explicit = explicitWindows.get(m.id);
+        if (explicit !== undefined) return { ...m, contextWindow: explicit };
+        const { contextWindow: _inferred, ...rest } = m;
+        return rest;
+    });
     if (models.length === 0 && modes.size === 0) return;
     const opt = compactObj({
         models: models.length > 0 ? models : undefined,
@@ -981,9 +1097,22 @@ function parseElicitation(params: unknown) {
     return { prompt, notice, ...compactObj({ header, options, multiSelect }) };
 }
 
+function computeAcpCacheExpiry(
+    inputTokens: number,
+    cachedTokens: number | undefined,
+    cachedWriteTokens: number | undefined,
+    refreshOnRead?: boolean,
+): string | undefined {
+    const cached = cachedTokens ?? 0;
+    if (inputTokens <= 0 && cached <= 0) return undefined;
+    const wroteNew = (cachedWriteTokens ?? 0) > 0 || inputTokens > cached;
+    if (!wroteNew && !(refreshOnRead === true && cached > 0)) return undefined;
+    return new Date(Date.now() + PROMPT_CACHE_TTL_MS).toISOString();
+}
+
 function emitUsage(ts: TurnState, u: ParsedUsage | undefined, isFinal = false): void {
     if (!u) return;
-    const contextWindow = u.contextWindow ?? ts.contextWindow;
+    const contextWindow = resolveAgyContextWindow(ts) ?? u.contextWindow ?? ts.contextWindow;
     if (contextWindow !== undefined) ts.contextWindow = contextWindow;
     const hasTokens =
         u.inputTokens !== undefined ||
@@ -1001,16 +1130,22 @@ function emitUsage(ts: TurnState, u: ParsedUsage | undefined, isFinal = false): 
                 u.cachedTokens !== undefined
                     ? Math.min(inputTokens, u.cachedTokens)
                     : prev?.cachedTokens;
+            const promptCacheExpiresAt = computeAcpCacheExpiry(
+                inputTokens,
+                cachedTokens,
+                u.cachedWriteTokens,
+                ts.ctx.refreshPromptCacheTtlOnRead,
+            );
             ts.tokenUsage = {
                 inputTokens,
                 outputTokens,
-                ...compactObj({ cachedTokens }),
+                ...compactObj({ cachedTokens, promptCacheExpiresAt }),
             };
             ts.ctx.emit({
                 type: "token_usage",
                 inputTokens,
                 outputTokens,
-                ...compactObj({ cachedTokens, contextWindow }),
+                ...compactObj({ cachedTokens, contextWindow, promptCacheExpiresAt }),
             });
         } else {
             const rawIn = u.inputTokens ?? prev?.inputTokens ?? 0;
@@ -1025,10 +1160,16 @@ function emitUsage(ts: TurnState, u: ParsedUsage | undefined, isFinal = false): 
                   ? Math.max(rawIn, cachedRead)
                   : rawIn;
             const outputTokens = u.outputTokens ?? prev?.outputTokens ?? 0;
+            const promptCacheExpiresAt = computeAcpCacheExpiry(
+                normalizedInput,
+                cachedRead,
+                cachedWrite,
+                ts.ctx.refreshPromptCacheTtlOnRead,
+            );
             const turnUsage: TokenUsage = {
                 inputTokens: normalizedInput,
                 outputTokens,
-                ...compactObj({ cachedTokens: cachedRead }),
+                ...compactObj({ cachedTokens: cachedRead, promptCacheExpiresAt }),
             };
             if (isFinal) ts.turnUsage = turnUsage;
 
@@ -1046,7 +1187,7 @@ function emitUsage(ts: TurnState, u: ParsedUsage | undefined, isFinal = false): 
                 ts.tokenUsage = {
                     inputTokens: ts.contextUsed,
                     outputTokens,
-                    ...compactObj({ cachedTokens: stepCached }),
+                    ...compactObj({ cachedTokens: stepCached, promptCacheExpiresAt }),
                 };
             } else {
                 ts.tokenUsage = turnUsage;
@@ -1055,7 +1196,11 @@ function emitUsage(ts: TurnState, u: ParsedUsage | undefined, isFinal = false): 
                 type: "token_usage",
                 inputTokens: ts.tokenUsage.inputTokens,
                 outputTokens: ts.tokenUsage.outputTokens,
-                ...compactObj({ cachedTokens: ts.tokenUsage.cachedTokens, contextWindow }),
+                ...compactObj({
+                    cachedTokens: ts.tokenUsage.cachedTokens,
+                    contextWindow,
+                    promptCacheExpiresAt,
+                }),
             });
         }
     }
@@ -1758,6 +1903,14 @@ export class AcpDriver implements EngineDriver {
         emitDiscoveredMeta(ctx, handle.sessionState);
         if (handle.sessionId)
             ctx.emit({ type: "external_session", externalSessionId: handle.sessionId });
+        if (!isNew) {
+            const agyWindow = resolveAgyContextWindow(ts);
+            if (agyWindow !== undefined && ts.emittedContextWindow !== agyWindow) {
+                ts.contextWindow = agyWindow;
+                ts.emittedContextWindow = agyWindow;
+                ctx.emit({ type: "driver_metadata_discovered", contextWindow: agyWindow });
+            }
+        }
         if (ts.aborted || !handle.sessionId) return undefined;
 
         const sid = handle.sessionId;
@@ -1990,7 +2143,16 @@ export class AcpDriver implements EngineDriver {
             handle.sessionId = thread.externalSessionId;
         }
 
-        const ts = new TurnState(handle, context, instance, cwd, execMode, mcp, profile);
+        const ts = new TurnState(
+            handle,
+            context,
+            instance,
+            cwd,
+            execMode,
+            mcp,
+            profile,
+            env.HOME || this.baseEnv.HOME || undefined,
+        );
         let released = false;
         let killT: ReturnType<typeof setTimeout> | undefined;
         const done = (status: DriverTurnResult["status"], error?: string): DriverTurnResult => {
@@ -2077,6 +2239,12 @@ export class AcpDriver implements EngineDriver {
             );
             const res = await this.awaitPrompt(ts, blocks);
             emitUsage(ts, parseUsage(res), true);
+            const postAgyWindow = resolveAgyContextWindow(ts);
+            if (postAgyWindow !== undefined && ts.emittedContextWindow !== postAgyWindow) {
+                ts.contextWindow = postAgyWindow;
+                ts.emittedContextWindow = postAgyWindow;
+                context.emit({ type: "driver_metadata_discovered", contextWindow: postAgyWindow });
+            }
             if (ts.aborted || (isRecord(res) && asString(res.stopReason) === "cancelled"))
                 return done("aborted");
 
