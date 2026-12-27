@@ -1335,6 +1335,16 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
         const gs = DEFAULT_GLOBAL_SETTINGS;
 
         eq(computeIdleCompactionDelayMs(eligible, turns, gs, false, nowMs), 3 * 60_000);
+        eq(
+            computeIdleCompactionDelayMs(
+                { ...eligible, promptCacheExpiresAt: new Date(nowMs + 60 * 60_000).toISOString() },
+                turns,
+                gs,
+                false,
+                nowMs,
+            ),
+            58 * 60_000,
+        );
         for (const [label, th, tr, cfg, busy] of [
             ["mode off", eligible, turns, { ...gs, idleCompactionMode: "off" as const }, false],
             ["below minTokens", { ...eligible, latestInputTokens: 50_000 }, turns, gs, false],
@@ -1419,6 +1429,14 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
                 "legacy acp 20m",
                 { ...expTh, promptCacheExpiresAt: undefined },
                 legacyTurns(20),
+                items,
+                gs,
+                undefined,
+            ],
+            [
+                "legacy acp 65m",
+                { ...expTh, promptCacheExpiresAt: undefined },
+                legacyTurns(65),
                 items,
                 gs,
                 "cache_expired",

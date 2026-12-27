@@ -13,13 +13,7 @@ export interface EntitySchema {
     readonly custom?: Readonly<Record<string, string>>;
     readonly fields: readonly ParsedField[];
 }
-export const ACTIVE_RUN_STATES: readonly C.RunState[] = [
-    "queued",
-    "starting",
-    "running",
-    "waiting_approval",
-    "settling",
-];
+export { ACTIVE_RUN_STATES } from "@portable-devshell/harness-contracts";
 export const BUILTIN_DRIVER_IDS = new Set([
     "native-default",
     "claude-cli",

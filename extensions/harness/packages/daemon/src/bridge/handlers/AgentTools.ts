@@ -4,13 +4,7 @@ import { resolveEffectivePolicy } from "../PolicyGuard.js";
 import * as T from "../ToolCatalog.js";
 const { asBoolean, asNumber, asString, asStringArray, compactObj, formatErrorMessage } = Core;
 const { checkOptEnum, errRes, okJson } = T;
-const ACTIVE_STATES = new Set<C.RunState>([
-    "queued",
-    "starting",
-    "running",
-    "waiting_approval",
-    "settling",
-]);
+const ACTIVE_STATES = new Set<C.RunState>(C.ACTIVE_RUN_STATES);
 const FALLBACK_CAPS: C.DriverCapabilities = {
     streaming: true,
     thinking: false,

@@ -7,8 +7,7 @@ const DEFAULT_HANDOFF_TOKENS = 16_000,
 const CHARS_PER_TOKEN = 4,
     IDLE_COMPACT_LEAD_MS = 2 * 60_000,
     BG_COMPACT_RATIO = 0.65,
-    FALLBACK_IDLE_TTL_MS = 15 * 60_000,
-    FALLBACK_CLAUDE_IDLE_TTL_MS = 60 * 60_000;
+    FALLBACK_IDLE_TTL_MS = 60 * 60_000;
 const isHandoffNoticeItem = (item: C.StepItem): boolean =>
     item.kind === "system_notice" &&
     (item.handoff !== undefined || item.id.startsWith("notice:handoff:"));
@@ -37,9 +36,7 @@ export function evaluateCacheExpiryHandoff(
                 break;
             }
         }
-        const fallbackTtl =
-            thread.driverKind === "claude" ? FALLBACK_CLAUDE_IDLE_TTL_MS : FALLBACK_IDLE_TTL_MS;
-        if (!Number.isFinite(lastFinishedMs) || nowMs - lastFinishedMs < fallbackTtl) {
+        if (!Number.isFinite(lastFinishedMs) || nowMs - lastFinishedMs < FALLBACK_IDLE_TTL_MS) {
             return undefined;
         }
     }

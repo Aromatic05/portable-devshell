@@ -1,15 +1,16 @@
-import type {
-    ApprovalProfile,
-    DriverKind,
-    DriverStatusEntry,
-    EventMatcher,
-    ExecutionMode,
-    InstanceStatusEntry,
-    JsonObject,
-    JsonValue,
-    RunState,
-    ThreadRecord,
-    TurnRecord,
+import {
+    ACTIVE_RUN_STATES,
+    type ApprovalProfile,
+    type DriverKind,
+    type DriverStatusEntry,
+    type EventMatcher,
+    type ExecutionMode,
+    type InstanceStatusEntry,
+    type JsonObject,
+    type JsonValue,
+    type RunState,
+    type ThreadRecord,
+    type TurnRecord,
 } from "@portable-devshell/harness-contracts";
 
 export interface ThreadTreeNode {
@@ -21,15 +22,9 @@ export interface ThreadTreeNode {
 export type SemanticToolKind =
     "shell" | "file_edit" | "file_read" | "search" | "event_wait" | "trigger" | "channel" | "other";
 
-const ACTIVE_RUN_STATES = new Set<RunState>([
-    "queued",
-    "starting",
-    "running",
-    "waiting_approval",
-    "settling",
-]);
+const ACTIVE_RUN_STATE_SET = new Set<RunState>(ACTIVE_RUN_STATES);
 
-export const isThreadActiveRunState = (state: RunState): boolean => ACTIVE_RUN_STATES.has(state);
+export const isThreadActiveRunState = (state: RunState): boolean => ACTIVE_RUN_STATE_SET.has(state);
 
 export const isTurnActivelyRunning = (turn?: TurnRecord): boolean =>
     turn !== undefined && turn.finishedAt === undefined && isThreadActiveRunState(turn.state);

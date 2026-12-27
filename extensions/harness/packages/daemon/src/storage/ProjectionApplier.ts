@@ -1,48 +1,19 @@
+import { ACTIVE_RUN_STATES, applyStepItemDelta } from "@portable-devshell/harness-contracts";
 import type * as C from "@portable-devshell/harness-contracts";
 import { compactObj } from "@portable-devshell/harness-driver-core";
 
 import type { EventScope } from "./EventLog.js";
 import * as S from "./Schema.js";
-const { ACTIVE_RUN_STATES, decodeEntity, json, num, SCHEMAS, str, toJsonCol } = S;
+const { decodeEntity, json, num, SCHEMAS, str, toJsonCol } = S;
+const ACTIVE_RUN_STATES_PH = ACTIVE_RUN_STATES.map(() => "?").join(", ");
 const THREAD_CHILD_TABLES =
     "items turns queued_turns approvals questions diff_comments permission_rules memories triggers channel_bindings".split(
         " ",
     );
-export function applyItemDelta(
+export const applyItemDelta = (
     item: C.StepItem,
     ev: Extract<C.HarnessEvent, { type: "item.delta" }>,
-): C.StepItem {
-    if (item.kind === "assistant_message" || item.kind === "thinking")
-        return {
-            ...item,
-            text:
-                ev.field === "text" && ev.delta !== undefined
-                    ? `${item.text}${ev.delta}`
-                    : item.text,
-            ...compactObj({ streaming: ev.streaming }),
-        };
-    if (item.kind === "user_message" || item.kind === "system_notice")
-        return ev.field === "text" && ev.delta !== undefined
-            ? { ...item, text: `${item.text}${ev.delta}` }
-            : item;
-    if (item.kind === "tool_call")
-        return {
-            ...item,
-            output:
-                (ev.field === "output" || ev.field === "text") && ev.delta !== undefined
-                    ? S.capToolCallOutput(ev.replace ? ev.delta : `${item.output ?? ""}${ev.delta}`)
-                    : item.output,
-            status: ev.status ?? item.status,
-            error:
-                ev.error !== undefined
-                    ? ev.error
-                    : ev.field === "error" && ev.delta !== undefined
-                      ? `${item.error ?? ""}${ev.delta}`
-                      : item.error,
-            durationMs: ev.durationMs ?? item.durationMs,
-        };
-    return item;
-}
+): C.StepItem => applyStepItemDelta(item, ev, S.capToolCallOutput);
 function syncPendingApprovalCount(db: S.SqlDb, threadId: string, ts: string): void {
     const cnt = num(
         db.get(
@@ -94,7 +65,8 @@ export function applyProjection(db: S.SqlDb, ev: C.HarnessEvent, env: C.StoredEv
             return db.upsertEntity("threads", ev.thread);
         case "thread.terminated":
             db.run(
-                "UPDATE threads SET lifecycle = 'terminated', run_state = CASE WHEN run_state IN ('queued','starting','running','waiting_approval','settling') THEN 'aborted' ELSE run_state END, updated_at = ? WHERE id = ?",
+                `UPDATE threads SET lifecycle = 'terminated', run_state = CASE WHEN run_state IN (${ACTIVE_RUN_STATES_PH}) THEN 'aborted' ELSE run_state END, updated_at = ? WHERE id = ?`,
+                ...ACTIVE_RUN_STATES,
                 ts,
                 ev.threadId,
             );
@@ -369,7 +341,6 @@ export function recoverInterruptedRuns(
     db: S.SqlDb,
     appendEvent: (event: C.HarnessEvent, scope?: EventScope) => C.StoredEventEnvelope,
 ): { recoveredTurns: number; recoveredThreads: number } {
-    const ph = ACTIVE_RUN_STATES.map(() => "?").join(", ");
     const now = new Date().toISOString();
     const getTh = (id: string) => db.getEntity<C.ThreadRecord>("threads", id);
     const emitFor = (tid: string, ev: C.HarnessEvent) => {
@@ -413,7 +384,10 @@ export function recoverInterruptedRuns(
     const lost = new Map<string, string[]>();
     const recLost = (tid: string, line: string) =>
         (lost.get(tid) ?? lost.set(tid, []).get(tid)!).push(line);
-    for (const r of db.all(`SELECT * FROM turns WHERE state IN (${ph})`, ...ACTIVE_RUN_STATES)) {
+    for (const r of db.all(
+        `SELECT * FROM turns WHERE state IN (${ACTIVE_RUN_STATES_PH})`,
+        ...ACTIVE_RUN_STATES,
+    )) {
         const t = decodeEntity<C.TurnRecord>(r, SCHEMAS.turns);
         recoveredTurns.add(t.id);
         touched.add(t.threadId);
@@ -457,7 +431,7 @@ export function recoverInterruptedRuns(
         }
     }
     const orphanRows = db.all(
-        `SELECT * FROM threads WHERE run_state IN (${ph})`,
+        `SELECT * FROM threads WHERE run_state IN (${ACTIVE_RUN_STATES_PH})`,
         ...ACTIVE_RUN_STATES,
     );
     const orphanSet = new Set<string>();

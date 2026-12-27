@@ -1,10 +1,10 @@
-import type {
-    HarnessEvent,
-    RunState,
-    StepItem,
-    StoredEventEnvelope,
-    ThreadDetailSnapshot,
-    ThreadRecord,
+import {
+    applyStepItemDelta,
+    type RunState,
+    type StepItem,
+    type StoredEventEnvelope,
+    type ThreadDetailSnapshot,
+    type ThreadRecord,
 } from "@portable-devshell/harness-contracts";
 
 import {
@@ -191,57 +191,10 @@ export function resolveEventThreadId(envelope: StoredEventEnvelope): string | un
     }
 }
 
-function appendCappedToolOutput(existing: string | undefined, delta: string): string {
-    const combined = `${existing ?? ""}${delta}`;
+function capToolOutput(combined: string): string {
     if (combined.length <= MAX_TOOL_OUTPUT_CHARS) return combined;
     const prefix = "[…earlier output truncated]\n";
     return `${prefix}${combined.slice(combined.length - Math.max(0, MAX_TOOL_OUTPUT_CHARS - prefix.length))}`;
-}
-
-function applyItemDeltaToItem(
-    item: StepItem,
-    event: Extract<HarnessEvent, { type: "item.delta" }>,
-): StepItem {
-    switch (item.kind) {
-        case "assistant_message":
-        case "thinking": {
-            const text =
-                event.field === "text" && event.delta !== undefined
-                    ? `${item.text}${event.delta}`
-                    : item.text;
-            const streaming = event.streaming ?? item.streaming;
-            return text === item.text && streaming === item.streaming
-                ? item
-                : { ...item, text, streaming };
-        }
-        case "user_message":
-        case "system_notice":
-            return event.field === "text" && event.delta !== undefined
-                ? { ...item, text: `${item.text}${event.delta}` }
-                : item;
-        case "tool_call": {
-            const output =
-                (event.field === "output" || event.field === "text") && event.delta !== undefined
-                    ? appendCappedToolOutput(event.replace ? undefined : item.output, event.delta)
-                    : item.output;
-            const status = event.status ?? item.status;
-            const error =
-                event.error !== undefined
-                    ? event.error
-                    : event.field === "error" && event.delta !== undefined
-                      ? `${item.error ?? ""}${event.delta}`
-                      : item.error;
-            const durationMs = event.durationMs ?? item.durationMs;
-            return output === item.output &&
-                status === item.status &&
-                error === item.error &&
-                durationMs === item.durationMs
-                ? item
-                : { ...item, output, status, error, durationMs };
-        }
-        default:
-            return item;
-    }
 }
 
 export function applyEventToThreadDetail(
@@ -307,7 +260,7 @@ export function applyEventToThreadDetail(
         case "item.delta": {
             const idx = detail.items.findIndex((i) => i.id === event.itemId);
             if (idx === -1) return next();
-            const updated = applyItemDeltaToItem(detail.items[idx], event);
+            const updated = applyStepItemDelta(detail.items[idx], event, capToolOutput);
             if (updated === detail.items[idx]) return next();
             const items = [...detail.items];
             items[idx] = updated;
