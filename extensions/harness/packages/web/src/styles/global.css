@@ -712,9 +712,9 @@
 }
 .chat-topbar {
     height: var(--topbar-height);
-    padding: 0 14px;
+    padding: 0 16px;
     border-bottom: 1px solid var(--border-hairline);
-    background: var(--bg-panel);
+    background: var(--bg-canvas);
 }
 .popover-menu-trigger {
     border: 1px solid var(--border-subtle);
@@ -834,6 +834,10 @@
     padding: 3px 6px;
     border-radius: var(--radius-xs);
     font-size: 12.5px;
+    color: var(--text-secondary);
+}
+.topbar-project-btn:hover {
+    color: var(--text-primary);
 }
 .kbd {
     padding: 1px 5px;
@@ -878,12 +882,13 @@
     border: 1px solid transparent;
 }
 .project-monogram {
-    width: 20px;
-    height: 20px;
+    width: 19px;
+    height: 19px;
     border-radius: 5px;
-    font-size: 10px;
-    font-weight: 700;
-    color: #fff;
+    border: 1px solid transparent;
+    font-size: 9.5px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
 }
 .shortcuts-keys {
     gap: 3px;
@@ -1018,7 +1023,7 @@
     line-height: 1.2;
 }
 .composer-dock-inner {
-    max-width: var(--chat-max-w, 820px);
+    max-width: var(--chat-max-w, 780px);
     margin: 0 auto;
 }
 .mono {
@@ -1046,6 +1051,12 @@
 }
 .topbar-sep {
     color: var(--text-muted);
+    opacity: 0.45;
+}
+.topbar-thread-title {
+    font-size: 13px;
+    font-weight: 550;
+    letter-spacing: -0.01em;
 }
 .launchpad-headline {
     font-size: 22px;
@@ -1249,22 +1260,34 @@
     border-radius: 8px;
 }
 .project-monogram--0 {
-    background: #3b82f6;
+    background: var(--mono-0-bg);
+    color: var(--mono-0-fg);
+    border-color: var(--mono-0-bd);
 }
 .project-monogram--1 {
-    background: #10b981;
+    background: var(--mono-1-bg);
+    color: var(--mono-1-fg);
+    border-color: var(--mono-1-bd);
 }
 .project-monogram--2 {
-    background: #8b5cf6;
+    background: var(--mono-2-bg);
+    color: var(--mono-2-fg);
+    border-color: var(--mono-2-bd);
 }
 .project-monogram--3 {
-    background: #f59e0b;
+    background: var(--mono-3-bg);
+    color: var(--mono-3-fg);
+    border-color: var(--mono-3-bd);
 }
 .project-monogram--4 {
-    background: #ec4899;
+    background: var(--mono-4-bg);
+    color: var(--mono-4-fg);
+    border-color: var(--mono-4-bd);
 }
 .project-monogram--5 {
-    background: #06b6d4;
+    background: var(--mono-5-bg);
+    color: var(--mono-5-fg);
+    border-color: var(--mono-5-bd);
 }
 .launchpad-project-pill--active {
     border-color: var(--accent-blue);
@@ -1307,23 +1330,23 @@
 }
 .ui-badge--blue {
     background: var(--accent-blue-soft);
-    color: var(--accent-blue);
+    color: var(--accent-blue-text);
 }
 .ui-badge--emerald {
     background: var(--accent-emerald-soft);
-    color: var(--accent-emerald);
+    color: var(--accent-emerald-text);
 }
 .ui-badge--amber {
     background: var(--accent-amber-soft);
-    color: var(--accent-amber);
+    color: var(--accent-amber-text);
 }
 .ui-badge--rose {
     background: var(--accent-rose-soft);
-    color: var(--accent-rose);
+    color: var(--accent-rose-text);
 }
 .ui-badge--violet {
     background: var(--accent-violet-soft);
-    color: var(--accent-violet);
+    color: var(--accent-violet-text);
 }
 .ui-switch--checked {
     background: var(--accent-blue);
@@ -1584,7 +1607,7 @@
         background: var(--accent-amber);
     }
     .chat-transcript {
-        padding: 14px 12px 24px;
+        padding: 14px 12px 56px;
     }
     .composer-dock {
         padding: 6px 10px calc(10px + env(safe-area-inset-bottom, 0px));

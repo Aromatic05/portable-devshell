@@ -181,10 +181,14 @@
 .terminal-entry-cmd {
     font-weight: 500;
 }
+.details-block {
+    gap: 7px;
+}
 .details-action-row {
     text-align: left;
     color: var(--text-primary);
-    padding: 5px 6px;
+    padding: 6px 8px;
+    font-size: 12px;
     border-radius: var(--radius-xs);
 }
 .diff-vcs-feedback {
@@ -195,7 +199,9 @@
     overflow-x: auto;
 }
 .details-context-breakdown {
-    padding: 8px;
+    padding: 10px;
+    gap: 6px;
+    border-radius: 8px;
 }
 .details-context-trigger {
     margin: -4px -6px;
@@ -209,16 +215,17 @@
 }
 .thread-details-card {
     position: absolute;
-    top: 10px;
-    right: 8px;
-    width: 240px;
-    max-height: calc(100% - 20px);
-    gap: 8px;
-    padding: 10px;
+    top: 12px;
+    right: 12px;
+    width: 280px;
+    max-height: calc(100% - 24px);
+    gap: 10px;
+    padding: 14px;
     z-index: 25;
-    border-radius: var(--radius-lg);
+    border-radius: 12px;
+    background: var(--bg-elevated);
     border: 1px solid var(--border-subtle);
-    box-shadow: var(--shadow-float);
+    box-shadow: var(--specular-top), var(--shadow-float);
     animation: details-fade-in 120ms ease;
 }
 .diff-file-list {
@@ -365,7 +372,7 @@
 :where(.details-quota-bar, .details-context-bar) {
     overflow: hidden;
     position: relative;
-    height: 5px;
+    height: 4px;
     border-radius: 999px;
     background: var(--bg-hover);
 }
@@ -606,8 +613,10 @@
     gap: 6px;
 }
 .details-quota-label {
-    font-size: 11.5px;
-    font-weight: 500;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
     color: var(--text-muted);
 }
 .details-quota-checked,
@@ -944,6 +953,13 @@
 .details-section-toggle {
     gap: 6px;
     padding: 0 2px;
+}
+.details-section-head {
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-muted);
 }
 .details-section-toggle {
     width: 100%;

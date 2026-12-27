@@ -837,9 +837,12 @@ describe("WorkspaceSheet Diff/Files, TerminalDrawer, BranchToolbar & ThreadDetai
         expect(rich.container.querySelector("em")).toHaveTextContent("斜体");
         expect(rich.container.querySelector("del")).toHaveTextContent("删除");
         expect(rich.container.querySelectorAll('input[type="checkbox"]')).toHaveLength(2);
+        expect(rich.container.querySelector("ul.md-task-list")).not.toBeNull();
+        expect(rich.container.querySelectorAll("li.md-task-item")).toHaveLength(2);
         expect(rich.container.querySelector('a[href^="javascript:"]')).toBeNull();
         expect(rich.container.querySelector("img")).toBeNull();
         expect(rich.container.querySelector(".md-table-wrap table.md-table")).not.toBeNull();
+        expect(rich.container.querySelectorAll("td.md-td--num")).toHaveLength(2);
         // Multiline hljs comment spans both lines with .tok-com and function with .tok-fn
         const commentSpans = rich.container.querySelectorAll(".tok-com");
         expect(commentSpans.length).toBeGreaterThanOrEqual(2);

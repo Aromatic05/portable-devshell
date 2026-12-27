@@ -181,8 +181,8 @@
     border-color: var(--border-focus);
 }
 .composer-below-row {
-    padding: 0 4px;
-    font-size: 11.5px;
+    padding: 2px 6px 0;
+    font-size: 11px;
     color: var(--text-muted);
 }
 .banner-card {
@@ -210,8 +210,8 @@
 .composer-card {
     background: var(--bg-input);
     border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-sm);
+    border-radius: 14px;
+    box-shadow: var(--specular-top), var(--shadow-sm);
     transition: 120ms ease;
 }
 .model-picker-popover {
@@ -369,8 +369,8 @@
     max-height: 220px;
     resize: none;
     outline: 0;
-    font: 13.5px/1.5 var(--font-sans);
-    padding: 11px 14px 6px;
+    font: 14px/1.55 var(--font-sans);
+    padding: 12px 15px 6px;
     border: 0;
 }
 :where(.queued-turn-textarea, .question-reply-input),
@@ -381,7 +381,7 @@
     font: 12px/1.4 var(--font-sans);
 }
 .composer-dock {
-    padding: 8px 20px 14px;
+    padding: 8px 24px 16px;
 }
 .attachment-name {
     color: var(--text-primary);
@@ -490,8 +490,9 @@
     color: var(--text-muted);
 }
 .composer-perm-summary--custom {
-    color: var(--accent-blue);
-    background: var(--accent-blue-soft);
+    color: var(--text-primary);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
 }
 .chevron-rot--flip {
     transform: rotate(180deg);
@@ -508,8 +509,15 @@
 .model-rail-status-dot--disabled {
     background: var(--text-muted);
 }
-:is(.composer-card:focus-within, .question-option-pill:hover) {
+.question-option-pill:hover {
     border-color: var(--border-strong);
+}
+.composer-card:focus-within {
+    border-color: var(--border-strong);
+    box-shadow:
+        var(--specular-top),
+        0 0 0 3px var(--focus-ring-soft),
+        var(--shadow-sm);
 }
 :is(.composer-model-pill:hover, .composer-perm-summary:hover, .composer-perm-summary--open),
 :is(.branch-toolbar-pill:hover, .approval-more-btn:hover, .model-picker-refresh-btn:hover),
@@ -608,7 +616,7 @@
 }
 .composer-inner-bar {
     gap: 8px;
-    padding: 6px 10px 9px;
+    padding: 6px 11px 10px;
 }
 .composer-icon-btn {
     display: inline-flex;
@@ -621,10 +629,10 @@
 .composer-effort-tag {
     padding: 0 5px;
     border-radius: var(--radius-xs);
-    background: var(--accent-blue-soft);
-    color: var(--accent-blue-text);
+    background: var(--bg-hover);
+    color: var(--text-secondary);
     font-size: 10.5px;
-    font-weight: 600;
+    font-weight: 500;
 }
 .composer-inner-right {
     display: inline-flex;
@@ -846,6 +854,9 @@
     z-index: 85;
 }
 @media (max-width: 640px) {
+    .composer-dock {
+        padding: 6px 10px calc(10px + env(safe-area-inset-bottom, 0px));
+    }
     .composer-steer-hint,
     .composer-below-row,
     .composer-inner-left {

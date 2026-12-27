@@ -80,6 +80,8 @@ const markdownEngine = new Marked({ gfm: true, breaks: true }, markedCjkFriendly
 });
 
 const SHELL_LANGS = new Set(["sh", "bash", "zsh", "shell", "console"]);
+const NUMERIC_CELL_RE =
+    /^[+\-−±~$€£¥]?\d[\d,._]*(?:\s*(?:%|x|×|ms|s|m|h|k|K|M|G|B|KB|MB|GB|px|rem|em|tok(?:\/s)?))?(?:\s*\/\s*\d[\d,._]*)?$/u;
 const FILE_EXTS = new Set(
     "ts tsx js jsx mjs cjs json jsonc css scss less html htm md mdx yml yaml toml sql sh bash zsh py rs go java kt swift c h cpp hpp rb php vue svelte astro xml svg txt env lock prisma graphql proto ini cfg conf".split(
         " ",
@@ -581,25 +583,32 @@ function renderBlockToken(
                         <tbody>
                             {tb.rows.map((row, ri) => (
                                 <tr key={ri}>
-                                    {row.map((cell, ci) => (
-                                        <td
-                                            key={ci}
-                                            style={
-                                                tb.align[ci]
-                                                    ? {
-                                                          textAlign: tb.align[ci] as
-                                                              "left" | "center" | "right",
-                                                      }
-                                                    : undefined
-                                            }
-                                        >
-                                            {renderInlineTokens(
-                                                cell.tokens,
-                                                `${key}-td-${ri}-${ci}`,
-                                                onOpenFile,
-                                            )}
-                                        </td>
-                                    ))}
+                                    {row.map((cell, ci) => {
+                                        const align = tb.align[ci];
+                                        const isNum =
+                                            align === "right" ||
+                                            NUMERIC_CELL_RE.test(cell.text.trim());
+                                        return (
+                                            <td
+                                                key={ci}
+                                                className={isNum ? "md-td--num" : undefined}
+                                                style={
+                                                    align
+                                                        ? {
+                                                              textAlign: align as
+                                                                  "left" | "center" | "right",
+                                                          }
+                                                        : undefined
+                                                }
+                                            >
+                                                {renderInlineTokens(
+                                                    cell.tokens,
+                                                    `${key}-td-${ri}-${ci}`,
+                                                    onOpenFile,
+                                                )}
+                                            </td>
+                                        );
+                                    })}
                                 </tr>
                             ))}
                         </tbody>
@@ -630,10 +639,11 @@ function renderBlockToken(
                 list.ordered && typeof list.start === "number" && list.start !== 1
                     ? list.start
                     : undefined;
+            const isTaskList = !list.ordered && list.items.some((item) => item.task);
             return (
-                <Tag key={key} start={start}>
+                <Tag key={key} start={start} className={isTaskList ? "md-task-list" : undefined}>
                     {list.items.map((item, li) => (
-                        <li key={li}>
+                        <li key={li} className={item.task ? "md-task-item" : undefined}>
                             {item.tokens.map((child, ci) =>
                                 renderBlockToken(
                                     child,
