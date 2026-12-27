@@ -5,7 +5,13 @@ import {
     HARNESS_PROTOCOL_VERSION,
 } from "@portable-devshell/harness-contracts";
 import type * as C from "@portable-devshell/harness-contracts";
-import { ChannelBase, Endpoint, Rpc, type WebSocketClientLike } from "@portable-devshell/shared";
+import {
+    ChannelBase,
+    Endpoint,
+    Event,
+    Rpc,
+    type WebSocketClientLike,
+} from "@portable-devshell/shared";
 import * as CR from "../src/index.js";
 
 const eq: typeof assert.equal = assert.equal;
@@ -2068,5 +2074,333 @@ describe("HarnessClient & ConnectionSupervisor", () => {
             rpc.close();
             ep.close();
         }
+    });
+
+    it("prevents silent item/snapshot loss when live shell events arrive during cached thread re-subscribe", async () => {
+        // 1. DevShell RPC transport: replay race & snapshot fallback race
+        class PairedChan extends ChannelBase {
+            #peer?: FakeBinWs;
+            attach = (p: FakeBinWs) => (this.#peer = p);
+            deliver = (d: Uint8Array) => this.emitData(d);
+            async write(d: Uint8Array) {
+                if (this.closed) throw new Error("Server channel closed");
+                const c = Uint8Array.from(d);
+                queueMicrotask(() => this.#peer?.recvBin(c));
+            }
+            close(e?: Error) {
+                this.finish(e);
+                this.#peer?.closeFromServer();
+            }
+        }
+        class FakeBinWs implements WebSocketClientLike {
+            binaryType = "arraybuffer";
+            readyState = 0;
+            #ls = new Map<string, Set<(...a: unknown[]) => void>>();
+            constructor(private ch: PairedChan) {
+                ch.attach(this);
+                queueMicrotask(() => {
+                    if (this.readyState !== 0) return;
+                    this.readyState = 1;
+                    this.#fire("open");
+                });
+            }
+            send(d: ArrayBufferView | ArrayBuffer) {
+                const b =
+                    d instanceof ArrayBuffer
+                        ? new Uint8Array(d)
+                        : new Uint8Array(d.buffer, d.byteOffset, d.byteLength);
+                const c = Uint8Array.from(b);
+                queueMicrotask(() => this.ch.deliver(c));
+            }
+            recvBin(b: Uint8Array) {
+                if (this.readyState === 1)
+                    this.#fire("message", { data: Uint8Array.from(b).buffer });
+            }
+            close(code = 1000, reason = "") {
+                if (this.readyState === 3) return;
+                this.readyState = 3;
+                this.ch.close();
+                this.#fire("close", { code, reason });
+            }
+            closeFromServer() {
+                if (this.readyState === 3) return;
+                this.readyState = 3;
+                this.#fire("close", { code: 1000, reason: "" });
+            }
+            addEventListener(t: string, l: (...a: never[]) => void) {
+                const s = this.#ls.get(t) ?? new Set();
+                s.add(l as (...a: unknown[]) => void);
+                this.#ls.set(t, s);
+            }
+            removeEventListener(t: string, l: (...a: never[]) => void) {
+                this.#ls.get(t)?.delete(l as (...a: unknown[]) => void);
+            }
+            #fire(t: string, ...a: unknown[]) {
+                for (const l of [...(this.#ls.get(t) ?? [])]) l(...a);
+            }
+        }
+
+        const thrA = mkT("thr_a", { title: "Thread A" });
+        const thrB = mkT("thr_b", { path: "/a7k2m9/b", title: "Thread B" });
+        const thrC = mkT("thr_c", { path: "/a7k2m9/c", title: "Thread C" });
+
+        const ep = new Endpoint({ host: CR.HARNESS_RPC_SERVER_HOST });
+        const port = ep.bind(CR.HARNESS_RPC_PORT);
+        const rpc = new Rpc(port);
+        let eventSender: Event | undefined;
+        let subCountA = 0;
+        let subCountC = 0;
+        let releaseReplayA!: () => void;
+        let releaseSnapC!: () => void;
+        const waitFor = async (pred: () => boolean) => {
+            for (let i = 0; i < 100 && !pred(); i += 1) await sleep(5);
+            ok(pred(), "Timed out waiting for condition");
+        };
+
+        rpc.handle("hello", (_p, ctx) => {
+            eventSender?.close();
+            const conn = ctx.incoming
+                ? port.connectIncoming(ctx.peer.host, CR.HARNESS_RPC_PORT, port.local, ctx.incoming)
+                : port.connect(ctx.peer.host, CR.HARNESS_RPC_PORT);
+            eventSender = new Event(conn);
+            return {
+                protocolVersion: HARNESS_PROTOCOL_VERSION,
+                serverVersion: "0.1.0",
+                eventLogId: "log_v1",
+                latestSeq: 100,
+            };
+        });
+        rpc.handle("subscribeShell", async () => ({
+            snapshot: mkShell({ seq: 100, threads: [thrA, thrB, thrC] }),
+        }));
+        rpc.handle("unsubscribeThread", async () => ({ ok: true }));
+        rpc.handle("subscribeThread", async (payload) => {
+            const tid = (payload as { threadId: string }).threadId;
+            if (tid === "thr_a") {
+                subCountA += 1;
+                if (subCountA === 1) {
+                    return { snapshot: mkDetail({ seq: 100, thread: thrA, items: [] }) };
+                }
+                await new Promise<void>((r) => {
+                    releaseReplayA = r;
+                });
+                const msg102 = mkItem("assistant_message", "msg_102", {
+                    threadId: "thr_a",
+                    seq: 102,
+                    text: "Hello",
+                    streaming: true,
+                });
+                return {
+                    events: [
+                        env(102, { type: "item.appended", item: msg102 }, "thr_a"),
+                        env(
+                            103,
+                            {
+                                type: "item.delta",
+                                threadId: "thr_a",
+                                turnId: "turn_1",
+                                itemId: "msg_102",
+                                field: "text",
+                                delta: " world",
+                                streaming: false,
+                            },
+                            "thr_a",
+                        ),
+                    ],
+                };
+            }
+            if (tid === "thr_c") {
+                subCountC += 1;
+                if (subCountC === 1) {
+                    return { snapshot: mkDetail({ seq: 100, thread: thrC, items: [] }) };
+                }
+                await new Promise<void>((r) => {
+                    releaseSnapC = r;
+                });
+                const snapItem = mkItem("assistant_message", "msg_c_104", {
+                    threadId: "thr_c",
+                    seq: 104,
+                    text: "Snapshot recovered",
+                });
+                return {
+                    snapshot: mkDetail({ seq: 104, thread: thrC, items: [snapItem] }),
+                };
+            }
+            return { snapshot: mkDetail({ seq: 100, thread: thrB, items: [] }) };
+        });
+
+        const client = new CR.HarnessClient({
+            baseUrl: BASE,
+            transportMode: "devshell-rpc",
+            rpcWebSocketFactory: () => {
+                const ch = new PairedChan();
+                void ep.accept(ch);
+                return new FakeBinWs(ch) as unknown as WebSocketClientLike;
+            },
+        });
+
+        try {
+            client.connect();
+            await waitFor(() => client.getSnapshot().shellHydrated);
+
+            // Hydrate thr_a and thr_c at seq=100, then switch to thr_b so both are cached with unsubscribed=true
+            client.selectThread("thr_a");
+            await waitFor(() => client.getSnapshot().threadDetails.thr_a?.seq === 100);
+            client.selectThread("thr_c");
+            await waitFor(() => client.getSnapshot().threadDetails.thr_c?.seq === 100);
+            client.selectThread("thr_b");
+            await waitFor(() => client.getSnapshot().threadDetails.thr_b?.seq === 100);
+            eq(client.getSnapshot().threadDetails.thr_a?.unsubscribed, true);
+            eq(client.getSnapshot().threadDetails.thr_c?.unsubscribed, true);
+
+            // Race 1 (replay): selectThread("thr_a") -> live shell event seq=105 arrives before subscribeThread resolves
+            client.selectThread("thr_a");
+            await waitFor(() => subCountA === 2);
+            eq(client.getSnapshot().threadDetails.thr_a?.unsubscribed, true);
+
+            await eventSender!.send("event_delta", {
+                events: [
+                    env(
+                        105,
+                        { type: "thread.updated", thread: { ...thrA, title: "Thread A Live 105" } },
+                        "thr_a",
+                    ),
+                ],
+            });
+            await waitFor(() => client.getSnapshot().shellSeq === 105);
+            eq(client.getSnapshot().threads.thr_a?.title, "Thread A Live 105");
+            // Detail seq must NOT advance to 105 while subscribeThread is still in flight
+            eq(client.getSnapshot().threadDetails.thr_a?.seq, 100);
+            eq(client.getSnapshot().threadDetails.thr_a?.unsubscribed, true);
+
+            // Now resolve subscribeThread with replayed item.appended(102) & item.delta(103)
+            releaseReplayA();
+            await waitFor(() => client.getSnapshot().threadDetails.thr_a?.seq === 103);
+            const detA = client.getSnapshot().threadDetails.thr_a!;
+            eq(detA.unsubscribed, undefined);
+            eq(detA.items.length, 1);
+            ok(detA.items[0].kind === "assistant_message" && detA.items[0].text === "Hello world");
+
+            // Subsequent live streaming event applies normally
+            await eventSender!.send("event_delta", {
+                events: [
+                    env(
+                        106,
+                        {
+                            type: "item.delta",
+                            threadId: "thr_a",
+                            turnId: "turn_1",
+                            itemId: "msg_102",
+                            field: "text",
+                            delta: "!",
+                        },
+                        "thr_a",
+                    ),
+                ],
+            });
+            await waitFor(() => client.getSnapshot().threadDetails.thr_a?.seq === 106);
+            const itA = client.getSnapshot().threadDetails.thr_a!.items[0];
+            ok(itA.kind === "assistant_message" && itA.text === "Hello world!");
+
+            // Race 2 (snapshot fallback): selectThread("thr_c") -> live shell event seq=108 arrives -> snapshot(seq: 104) resolves
+            client.selectThread("thr_c");
+            await waitFor(() => subCountC === 2);
+            await eventSender!.send("event_delta", {
+                events: [
+                    env(
+                        108,
+                        { type: "thread.updated", thread: { ...thrC, title: "Thread C Live 108" } },
+                        "thr_c",
+                    ),
+                ],
+            });
+            await waitFor(() => client.getSnapshot().shellSeq === 108);
+            eq(client.getSnapshot().threadDetails.thr_c?.seq, 100);
+
+            releaseSnapC();
+            await waitFor(() => client.getSnapshot().threadDetails.thr_c?.seq === 104);
+            const detC = client.getSnapshot().threadDetails.thr_c!;
+            eq(detC.unsubscribed, undefined);
+            eq(detC.items.length, 1);
+            ok(
+                detC.items[0].kind === "assistant_message" &&
+                    detC.items[0].text === "Snapshot recovered",
+            );
+        } finally {
+            client.disconnect();
+            eventSender?.close();
+            rpc.close();
+            port.close();
+            ep.close();
+        }
+
+        // 2. Plain WS transport: snapshot arriving when activeThreadId === undefined is marked unsubscribed,
+        // and cached thread switch resists in-flight live shell events before replay / snapshot fallback.
+        const { client: wsCli, sockets } = mkClient();
+        wsCli.connect();
+        handshake(sockets[0]);
+        sockets[0].recv({
+            type: "shell_snapshot",
+            snapshot: mkShell({ seq: 100, threads: [thrA, thrB] }),
+        });
+        // No active thread selected -> incoming thread_snapshot must be marked unsubscribed
+        sockets[0].recv({
+            type: "thread_snapshot",
+            snapshot: mkDetail({ seq: 100, thread: thrA, items: [] }),
+        });
+        eq(wsCli.getSnapshot().activeThreadId, undefined);
+        eq(wsCli.getSnapshot().threadDetails.thr_a?.unsubscribed, true);
+
+        // Select cached thr_a -> live shell event 105 arrives -> replayed 102/103 arrive -> zero loss
+        wsCli.selectThread("thr_a");
+        eq(wsCli.getSnapshot().threadDetails.thr_a?.unsubscribed, true);
+        sockets[0].recv({
+            type: "event_delta",
+            events: [
+                env(
+                    105,
+                    { type: "thread.updated", thread: { ...thrA, title: "WS Live 105" } },
+                    "thr_a",
+                ),
+            ],
+        });
+        eq(wsCli.getSnapshot().shellSeq, 105);
+        eq(wsCli.getSnapshot().threadDetails.thr_a?.seq, 100);
+        sockets[0].recv({
+            type: "event_delta",
+            events: [
+                env(
+                    102,
+                    {
+                        type: "item.appended",
+                        item: mkItem("assistant_message", "ws_102", {
+                            threadId: "thr_a",
+                            seq: 102,
+                            text: "WS",
+                            streaming: true,
+                        }),
+                    },
+                    "thr_a",
+                ),
+                env(
+                    103,
+                    {
+                        type: "item.delta",
+                        threadId: "thr_a",
+                        turnId: "turn_1",
+                        itemId: "ws_102",
+                        field: "text",
+                        delta: " replay",
+                        streaming: false,
+                    },
+                    "thr_a",
+                ),
+            ],
+        });
+        const wsDet = wsCli.getSnapshot().threadDetails.thr_a!;
+        eq(wsDet.seq, 103);
+        eq(wsDet.unsubscribed, undefined);
+        ok(wsDet.items[0]?.kind === "assistant_message" && wsDet.items[0].text === "WS replay");
+        wsCli.disconnect();
     });
 });

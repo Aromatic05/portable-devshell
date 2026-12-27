@@ -446,12 +446,14 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         const prevKey = prevVcsKeyRef.current;
         prevVcsKeyRef.current = activeVcsKey;
         if (!activeThreadId || state.connectionState !== "connected") {
+            reqRef.current.vcs += 1;
             if (!activeThreadId) setVcsStatus(undefined);
             setVcsLoading(false);
             return;
         }
         const cached = activeVcsKey ? vcsCacheRef.current.get(activeVcsKey) : undefined;
         if (cached) {
+            reqRef.current.vcs += 1;
             setVcsStatus(cached.status);
             setVcsLoading(false);
             if (Date.now() - cached.fetchedAt > VCS_CACHE_TTL_MS) {

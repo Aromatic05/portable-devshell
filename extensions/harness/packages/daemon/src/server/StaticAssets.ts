@@ -1,13 +1,25 @@
-import { statSync, type Stats } from "node:fs";
+import { realpathSync, statSync, type Stats } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
 
-import { isPathWithinRoot } from "@portable-devshell/harness-driver-core";
+import { canonicalizePathRealSync, isPathWithinRoot } from "@portable-devshell/harness-driver-core";
 import { acceptsEncoding } from "./HttpUtils.js";
 
 export const WEB_DIST_POINTER_FILENAME = "web-dist.current";
+
+export class WebDistForbiddenError extends Error {
+    readonly code = "web_dist_forbidden";
+    constructor(message: string) {
+        super(message);
+        this.name = "WebDistForbiddenError";
+    }
+}
+
+export interface StaticAssetServerOptions {
+    readonly allowedRoots?: readonly string[];
+}
 
 export function isValidWebDistDir(dirPath: string): boolean {
     const trimmed = dirPath.trim();
@@ -75,10 +87,22 @@ const matchesIfNoneMatch = (hdr: string | null, etag: string): boolean => {
 };
 export class StaticAssetServer {
     #rootDir: string;
+    readonly #allowedRoots: readonly string[];
     readonly #cache = new Map<string, StaticCacheEntry>();
     #cacheBytes = 0;
-    constructor(rootDir: string) {
-        this.#rootDir = resolve(rootDir);
+    constructor(rootDir: string, options?: StaticAssetServerOptions) {
+        const resolvedRoot = resolve(rootDir);
+        let initialRoot = resolvedRoot;
+        try {
+            initialRoot = realpathSync(resolvedRoot);
+        } catch {
+            // Keep lexical path if root does not exist yet
+        }
+        this.#rootDir = initialRoot;
+        const roots = options?.allowedRoots
+            ? [...options.allowedRoots, resolvedRoot]
+            : [resolvedRoot];
+        this.#allowedRoots = [...new Set(roots.map((r) => resolve(r)))];
     }
     getRootDir(): string {
         return this.#rootDir;
@@ -87,32 +111,66 @@ export class StaticAssetServer {
         const trimmed = nextDir.trim();
         if (!trimmed) throw new Error("webDistDir must be a non-empty path.");
         const resolved = resolve(trimmed);
-        let dirStat: Stats;
+        let realDir: string;
         try {
-            dirStat = statSync(resolved);
+            realDir = realpathSync(resolved);
         } catch {
+            const canonicalCandidate = canonicalizePathRealSync(resolved);
+            if (!canonicalCandidate || !this.#isAllowedWebDistRoot(canonicalCandidate)) {
+                throw new WebDistForbiddenError(
+                    `WebUI dist directory is outside allowed roots: ${resolved}`,
+                );
+            }
             throw new Error(`WebUI dist directory does not exist: ${resolved}`);
         }
-        if (!dirStat.isDirectory()) {
-            throw new Error(`WebUI dist path is not a directory: ${resolved}`);
+        if (!this.#isAllowedWebDistRoot(realDir)) {
+            throw new WebDistForbiddenError(
+                `WebUI dist directory is outside allowed roots: ${realDir}`,
+            );
         }
-        const indexPath = join(resolved, "index.html");
+        let dirStat: Stats;
+        try {
+            dirStat = statSync(realDir);
+        } catch {
+            throw new Error(`WebUI dist directory does not exist: ${realDir}`);
+        }
+        if (!dirStat.isDirectory()) {
+            throw new Error(`WebUI dist path is not a directory: ${realDir}`);
+        }
+        const indexPath = join(realDir, "index.html");
+        let realIndexPath: string;
+        try {
+            realIndexPath = realpathSync(indexPath);
+        } catch {
+            throw new Error(`WebUI dist directory is missing index.html: ${realDir}`);
+        }
+        if (!isPathWithinRoot(realDir, realIndexPath)) {
+            throw new WebDistForbiddenError(
+                `WebUI dist index.html escapes root directory: ${indexPath}`,
+            );
+        }
         let indexStat: Stats;
         try {
-            indexStat = statSync(indexPath);
+            indexStat = statSync(realIndexPath);
         } catch {
-            throw new Error(`WebUI dist directory is missing index.html: ${resolved}`);
+            throw new Error(`WebUI dist directory is missing index.html: ${realDir}`);
         }
         if (!indexStat.isFile()) {
             throw new Error(`WebUI dist index.html is not a file: ${indexPath}`);
         }
-        this.#rootDir = resolved;
+        this.#rootDir = realDir;
         this.clear();
         return this.#rootDir;
     }
     clear(): void {
         this.#cache.clear();
         this.#cacheBytes = 0;
+    }
+    #isAllowedWebDistRoot(realDir: string): boolean {
+        return this.#allowedRoots.some((root) => {
+            const canonicalRoot = canonicalizePathRealSync(root);
+            return canonicalRoot !== undefined && isPathWithinRoot(canonicalRoot, realDir);
+        });
     }
     async serve(
         req: Request,
@@ -121,21 +179,45 @@ export class StaticAssetServer {
         fwdPrefix?: string,
     ): Promise<Response | undefined> {
         const rel = route === "/" ? "index.html" : route.replace(/^\/+/u, "");
-        const candidate = resolve(this.#rootDir, rel);
-        if (!isPathWithinRoot(this.#rootDir, candidate)) return undefined;
-        const statFile = (p: string) =>
-            stat(p)
-                .then((s) => (s.isFile() ? s : undefined))
-                .catch(() => undefined);
-        let target: string | undefined;
-        let fileStat = await statFile(candidate);
-        if (fileStat) target = candidate;
-        else if (!extname(rel)) {
-            const fb = join(this.#rootDir, "index.html");
-            fileStat = await statFile(fb);
-            if (fileStat) target = fb;
+        let realRoot: string;
+        try {
+            realRoot = realpathSync(this.#rootDir);
+        } catch {
+            return undefined;
         }
-        if (!target || !fileStat) return undefined;
+        const candidate = resolve(realRoot, rel);
+        if (!isPathWithinRoot(realRoot, candidate)) return undefined;
+        const resolveContainedFile = async (
+            p: string,
+        ): Promise<
+            | { status: "ok"; realPath: string; fileStat: Stats }
+            | { status: "forbidden" }
+            | { status: "missing" }
+        > => {
+            let realPath: string;
+            try {
+                realPath = realpathSync(p);
+            } catch {
+                return { status: "missing" };
+            }
+            if (!isPathWithinRoot(realRoot, realPath)) return { status: "forbidden" };
+            try {
+                const fileStat = await stat(realPath);
+                return fileStat.isFile()
+                    ? { status: "ok", realPath, fileStat }
+                    : { status: "missing" };
+            } catch {
+                return { status: "missing" };
+            }
+        };
+        let resolvedFile = await resolveContainedFile(candidate);
+        if (resolvedFile.status === "forbidden") return undefined;
+        if (resolvedFile.status === "missing" && !extname(rel)) {
+            resolvedFile = await resolveContainedFile(join(realRoot, "index.html"));
+        }
+        if (resolvedFile.status !== "ok") return undefined;
+        const target = resolvedFile.realPath;
+        const fileStat = resolvedFile.fileStat;
         const ext = extname(target).toLowerCase();
         const cacheKey = ext === ".html" ? `${target}\0${fwdPrefix ?? ""}` : target;
         let entry = this.#cache.get(cacheKey);

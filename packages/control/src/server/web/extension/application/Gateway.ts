@@ -225,10 +225,14 @@ export class ExtensionWebGateway {
                     lease.release();
                 };
                 const retirementSignal = lease.retirementSignal;
+                let preProxyRejected = false;
+                const rejectPreProxy = (statusCode: number, message: string) => {
+                    if (preProxyRejected || socket.destroyed || socket.writableEnded) return;
+                    preProxyRejected = true;
+                    rejectUpgrade(socket, statusCode, message);
+                };
                 const onPreProxyRetire = () => {
-                    if (!socket.destroyed) {
-                        rejectUpgrade(socket, 503, "Extension WebSocket unavailable");
-                    }
+                    rejectPreProxy(503, "Extension WebSocket unavailable");
                     release();
                 };
                 let retireListener: (() => void) | undefined;
@@ -253,14 +257,12 @@ export class ExtensionWebGateway {
                     try {
                         const source = (registration.binding as WebApplicationBinding).source;
                         if (source.kind !== "endpoint") {
-                            rejectUpgrade(socket, 404, "Extension WebSocket not found");
+                            rejectPreProxy(404, "Extension WebSocket not found");
                             return;
                         }
                         const upstream = await source.resolve();
                         if (socket.destroyed || retirementSignal?.aborted) {
-                            if (!socket.destroyed) {
-                                rejectUpgrade(socket, 503, "Extension WebSocket unavailable");
-                            }
+                            rejectPreProxy(503, "Extension WebSocket unavailable");
                             return;
                         }
                         if (upstream === undefined) {
@@ -268,7 +270,7 @@ export class ExtensionWebGateway {
                                 applicationId: target.applicationId,
                                 extensionId: acquired.extensionId,
                             });
-                            rejectUpgrade(socket, 503, "Extension WebSocket unavailable");
+                            rejectPreProxy(503, "Extension WebSocket unavailable");
                             return;
                         }
                         detachRetirement();
@@ -289,8 +291,7 @@ export class ExtensionWebGateway {
                             extensionId: acquired.extensionId,
                             error: sanitizeGatewayLogError(error),
                         });
-                        if (!socket.destroyed)
-                            rejectUpgrade(socket, 503, "Extension WebSocket unavailable");
+                        rejectPreProxy(503, "Extension WebSocket unavailable");
                     }
                 } finally {
                     detachRetirement();
@@ -676,6 +677,7 @@ function writeUpgradeResponse(socket: Duplex, response: IncomingMessage): void {
 }
 
 function rejectUpgrade(socket: Duplex, statusCode: number, message: string): void {
+    if (socket.destroyed || socket.writableEnded) return;
     const body = `${message}\n`;
     const statusText =
         statusCode === 401

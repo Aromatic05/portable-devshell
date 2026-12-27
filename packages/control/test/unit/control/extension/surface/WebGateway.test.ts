@@ -1019,6 +1019,87 @@ test("Extension WebSocket proxy closes with 1001 and releases generation lease w
     await waitFor(() => leases === 0 && releases === 3);
 });
 
+test("Extension WebSocket upgrade rejects at most once when retirementSignal aborts during source.resolve()", async (t) => {
+    const uncaught: unknown[] = [];
+    const onUncaught = (error: unknown) => uncaught.push(error);
+    process.on("uncaughtException", onUncaught);
+    t.after(() => {
+        process.off("uncaughtException", onUncaught);
+    });
+
+    const upstream = await startUpstream(
+        t,
+        (_req, res) => res.end("ok"),
+        (ws) => ws.on("message", (m) => ws.send(`echo:${m.toString()}`)),
+    );
+
+    for (const mode of ["resolve", "reject"] as const) {
+        const retirement = new AbortController();
+        let leases = 0;
+        let resolveEntered!: () => void;
+        const resolveStarted = new Promise<void>((r) => {
+            resolveEntered = r;
+        });
+        let finishResolve!: (value: URL) => void;
+        let failResolve!: (error: Error) => void;
+        const gw = await startGateway(t, {
+            acquireRegistration() {
+                leases += 1;
+                let released = false;
+                return {
+                    extensionId: "harness",
+                    lease: {
+                        generation: "g1",
+                        retirementSignal: retirement.signal,
+                        release() {
+                            if (released) return;
+                            released = true;
+                            leases -= 1;
+                        },
+                    },
+                    registration: {
+                        binding: {
+                            source: {
+                                kind: "endpoint" as const,
+                                resolve: async () => {
+                                    resolveEntered();
+                                    return await new Promise<URL>((res, rej) => {
+                                        finishResolve = res;
+                                        failResolve = rej;
+                                    });
+                                },
+                            },
+                        },
+                        declaration: { id: "harness", title: "Harness" },
+                        id: "harness",
+                        pointId: "web.applications",
+                    },
+                };
+            },
+            listDeclarations: () => [{ extensionId: "harness", generation: "g1", id: "harness" }],
+        });
+        const cookie = await gw.createSession();
+
+        const upgradePromise = requestUpgradeFailure(
+            `${gw.baseUrl}/web/extensions/harness/ws`,
+            cookie,
+        );
+        await resolveStarted;
+        // Abort retirement while source.resolve() is still pending, then settle source.resolve().
+        retirement.abort(new Error("generation retired mid-resolve"));
+        if (mode === "resolve") finishResolve(upstream.url);
+        else failResolve(new Error("upstream start failed"));
+
+        const res = await upgradePromise;
+        assert.equal(res.statusCode, 503);
+        assert.equal(res.body, "Extension WebSocket unavailable\n");
+        await waitFor(() => leases === 0);
+        await new Promise((r) => setTimeout(r, 20));
+    }
+
+    assert.deepEqual(uncaught, []);
+});
+
 test("hasSameOrigin rejects spoofed X-Forwarded-Host when trustProxy is false, peer is non-loopback, or non-loopback publicBaseUrl is set", () => {
     const spoofHeaders = {
         host: "127.0.0.1:8080",

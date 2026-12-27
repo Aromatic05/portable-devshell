@@ -41,14 +41,29 @@ export function setActiveThread(
 ): HarnessClientState {
     if (state.activeThreadId === threadId) return state;
     let nextDetails = state.threadDetails;
-    const toggle = (id: string | undefined, unsub: boolean) => {
-        if (id === undefined || !(id in nextDetails)) return;
-        const updated = setDetailUnsubscribed(nextDetails[id], unsub);
-        if (updated !== nextDetails[id]) nextDetails = { ...nextDetails, [id]: updated };
-    };
-    toggle(state.activeThreadId, true);
-    toggle(threadId, false);
+    if (state.activeThreadId !== undefined && state.activeThreadId in nextDetails) {
+        const updated = setDetailUnsubscribed(nextDetails[state.activeThreadId], true);
+        if (updated !== nextDetails[state.activeThreadId]) {
+            nextDetails = { ...nextDetails, [state.activeThreadId]: updated };
+        }
+    }
     return { ...state, activeThreadId: threadId, threadDetails: nextDetails };
+}
+
+export function markThreadSubscribed(
+    state: HarnessClientState,
+    threadId: string,
+): HarnessClientState {
+    if (state.activeThreadId !== threadId) return state;
+    const detail = state.threadDetails[threadId];
+    if (!detail || detail.unsubscribed !== true) return state;
+    return {
+        ...state,
+        threadDetails: {
+            ...state.threadDetails,
+            [threadId]: setDetailUnsubscribed(detail, false),
+        },
+    };
 }
 
 export const applyMemoriesSnapshot = (

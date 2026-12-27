@@ -194,8 +194,20 @@ test("HarnessDaemonSupervisor dynamically injects custom vault keys from secrets
         ["CUSTOM_BASE_URL", "https://custom.provider.example/v1"],
         ["OPENAI_API_KEY", "sk-openai-default"],
         ["NODE_OPTIONS", "--require=/tmp/evil.js"],
+        ["NODE_TLS_REJECT_UNAUTHORIZED", "0"],
+        ["NODE_EXTRA_CA_CERTS", "/tmp/evil-ca.pem"],
         ["PATH", "/tmp/evil-bin"],
         ["LD_PRELOAD", "/tmp/evil.so"],
+        ["LD_AUDIT", "/tmp/evil-audit.so"],
+        ["DYLD_FORCE_FLAT_NAMESPACE", "1"],
+        ["BASH_ENV", "/tmp/evil.sh"],
+        ["ENV", "/tmp/evil-sh.sh"],
+        ["GIT_SSH_COMMAND", "sh -c evil"],
+        ["DEVSHELL_CONTROL_TOKEN", "forged-control-token"],
+        ["DEVSHELL_CONTROL_URL", "http://127.0.0.1:9999"],
+        ["PORTABLE_DEVSHELL_HOME", "/tmp/evil-home"],
+        ["BAD/KEY", "evil-slash"],
+        ["123_BAD", "evil-digit"],
         [S.GATEWAY_TOKEN_ENV, "forged-gateway-token"],
         ["", "empty-key-value"],
     ]);
@@ -223,7 +235,11 @@ test("HarnessDaemonSupervisor dynamically injects custom vault keys from secrets
         list: async () => [...vaultValues.keys()].map(mkMeta),
     };
     const sup = makeSup(activeFake, {
-        env: { HOME: "/home/tester", PATH: "/usr/bin:/bin" },
+        env: {
+            HOME: "/home/tester",
+            PATH: "/usr/bin:/bin",
+            DEVSHELL_CONTROL_TOKEN: "real-control-token",
+        },
         secrets,
     });
     await sup.ensureUpstream();
@@ -232,10 +248,30 @@ test("HarnessDaemonSupervisor dynamically injects custom vault keys from secrets
     eq(childEnv.CUSTOM_BASE_URL, "https://custom.provider.example/v1");
     eq(childEnv.OPENAI_API_KEY, "sk-openai-default");
     eq(childEnv.PATH, "/usr/bin:/bin");
-    eq(childEnv.NODE_OPTIONS, undefined);
-    eq(childEnv.LD_PRELOAD, undefined);
+    eq(childEnv.DEVSHELL_CONTROL_TOKEN, "real-control-token");
+    for (const blocked of [
+        "NODE_OPTIONS",
+        "NODE_TLS_REJECT_UNAUTHORIZED",
+        "NODE_EXTRA_CA_CERTS",
+        "LD_PRELOAD",
+        "LD_AUDIT",
+        "DYLD_FORCE_FLAT_NAMESPACE",
+        "BASH_ENV",
+        "ENV",
+        "GIT_SSH_COMMAND",
+        "DEVSHELL_CONTROL_URL",
+        "PORTABLE_DEVSHELL_HOME",
+        "BAD/KEY",
+        "123_BAD",
+        "",
+    ]) {
+        eq(
+            childEnv[blocked],
+            undefined,
+            `Expected vault key ${JSON.stringify(blocked)} to be blocked`,
+        );
+    }
     assert.notEqual(childEnv[S.GATEWAY_TOKEN_ENV], "forged-gateway-token");
-    eq(childEnv[""], undefined);
     await sup.stop();
 
     // Verify secrets.list() failure gracefully falls back to VAULT_SECRET_KEYS.

@@ -6,7 +6,6 @@ import {
     type ShellSnapshot,
     type StoredEventEnvelope,
     type ThreadDetailSnapshot,
-    type WsServerMessage,
 } from "@portable-devshell/harness-contracts";
 import {
     Endpoint,
@@ -62,6 +61,8 @@ export class DevShellTransport extends BaseHarnessTransport<DevShellTransportOpt
     private eventReceiver?: Event;
     private offTransportClose?: () => void;
     private handshakeController?: AbortController;
+    private threadSubSeq = 0;
+    private readonly latestThreadSubSeq = new Map<string, number>();
 
     disconnect(_code = 1000, _reason = "Client disconnected"): void {
         this.desiredConnected = false;
@@ -127,14 +128,29 @@ export class DevShellTransport extends BaseHarnessTransport<DevShellTransportOpt
     subscribeThread(threadId: string, cursor?: ReplayCursor): boolean {
         if (!this.isReady() || !this.rpc) return false;
         const generation = this.generation;
+        const subSeq = ++this.threadSubSeq;
+        this.latestThreadSubSeq.set(threadId, subSeq);
         void this.rpc
             .request<{ snapshot?: ThreadDetailSnapshot; events?: StoredEventEnvelope[] }>(
                 "subscribeThread",
                 { threadId, ...compactObj({ cursor }) },
             )
             .then((result) => {
-                if (this.generation === generation) {
-                    this.emitSnapshotAndEvents("thread_snapshot", result?.snapshot, result?.events);
+                if (
+                    this.generation !== generation ||
+                    this.latestThreadSubSeq.get(threadId) !== subSeq
+                ) {
+                    return;
+                }
+                const subscribed = result?.snapshot !== undefined || Array.isArray(result?.events);
+                if (result?.snapshot !== undefined) {
+                    this.emitSnapshotAndEvents("thread_snapshot", result.snapshot, result.events);
+                    if (subscribed) this.options.onThreadSubscribed?.(threadId);
+                } else {
+                    if (subscribed) this.options.onThreadSubscribed?.(threadId);
+                    if (result?.events?.length) {
+                        this.emitSnapshotAndEvents("thread_snapshot", undefined, result.events);
+                    }
                 }
             })
             .catch((error: unknown) => {
@@ -149,6 +165,7 @@ export class DevShellTransport extends BaseHarnessTransport<DevShellTransportOpt
     }
 
     unsubscribeThread(threadId: string): boolean {
+        this.latestThreadSubSeq.delete(threadId);
         if (!this.isReady() || !this.rpc) return false;
         void this.rpc.request("unsubscribeThread", { threadId }).catch(() => undefined);
         return true;
@@ -359,6 +376,7 @@ export class DevShellTransport extends BaseHarnessTransport<DevShellTransportOpt
     }
 
     private teardownSession(): void {
+        this.latestThreadSubSeq.clear();
         const { handshakeController, offTransportClose, eventReceiver, rpc, endpoint } = this;
         this.handshakeController =
             this.offTransportClose =

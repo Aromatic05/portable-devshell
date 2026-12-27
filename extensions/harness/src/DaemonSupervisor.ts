@@ -27,6 +27,9 @@ const VAULT_SECRET_KEYS = [
     "GEMINI_API_KEY",
 ] as const;
 
+const POSIX_ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/u;
+const RESERVED_VAULT_SECRET_PREFIX_RE = /^(?:LD|DYLD)_/u;
+
 const RESERVED_VAULT_SECRET_KEYS = new Set<string>([
     "PATH",
     "HOME",
@@ -35,6 +38,14 @@ const RESERVED_VAULT_SECRET_KEYS = new Set<string>([
     "SHELL",
     "NODE_OPTIONS",
     "NODE_PATH",
+    "NODE_TLS_REJECT_UNAUTHORIZED",
+    "NODE_EXTRA_CA_CERTS",
+    "BASH_ENV",
+    "ENV",
+    "GIT_SSH_COMMAND",
+    "DEVSHELL_CONTROL_URL",
+    "DEVSHELL_CONTROL_TOKEN",
+    "PORTABLE_DEVSHELL_HOME",
     "LD_PRELOAD",
     "LD_LIBRARY_PATH",
     "DYLD_INSERT_LIBRARIES",
@@ -491,10 +502,10 @@ export class HarnessDaemonSupervisor {
 }
 
 function isSafeVaultSecretKey(key: string): boolean {
-    const trimmed = key.trim();
-    if (!trimmed || trimmed !== key) return false;
-    if (trimmed.includes("=") || trimmed.includes("\0")) return false;
-    if (RESERVED_VAULT_SECRET_KEYS.has(trimmed.toUpperCase())) return false;
+    if (!POSIX_ENV_KEY_RE.test(key)) return false;
+    const upper = key.toUpperCase();
+    if (RESERVED_VAULT_SECRET_PREFIX_RE.test(upper)) return false;
+    if (RESERVED_VAULT_SECRET_KEYS.has(upper)) return false;
     return true;
 }
 

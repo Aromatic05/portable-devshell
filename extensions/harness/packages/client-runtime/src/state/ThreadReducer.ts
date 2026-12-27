@@ -81,7 +81,8 @@ export function applyThreadSnapshot(
     if (isStaleDetail) {
         const nextDetail = setDetailUnsubscribed(
             existing,
-            state.activeThreadId !== undefined && state.activeThreadId !== threadId,
+            existing.unsubscribed === true ||
+                (state.activeThreadId !== undefined && state.activeThreadId !== threadId),
         );
         let nextThreads = state.threads;
         for (const t of [snapshot.thread, ...snapshot.children]) {

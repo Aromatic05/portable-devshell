@@ -1,6 +1,7 @@
 import type { HarnessClient } from "@portable-devshell/harness-client-runtime";
 import { DEFAULT_GLOBAL_SETTINGS, type ThreadPlanStep } from "@portable-devshell/harness-contracts";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { StrictMode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { ChatView } from "../src/components/chat/ChatView.js";
 import { MarkdownView, parseWorkspaceFileRef } from "../src/components/chat/MarkdownView.js";
@@ -1373,6 +1374,53 @@ describe("WorkspaceSheet Diff/Files, TerminalDrawer, BranchToolbar & ThreadDetai
         await waitFor(() => expect(onLoadFullItem).toHaveBeenCalledWith("t-main", "tc-trunc"));
         await waitFor(() =>
             expect(T.byId("tool-output-viewport")).toHaveTextContent("FINAL_LINE_999"),
+        );
+    });
+
+    it("loads full tool output even when full length <= truncated display length and survives StrictMode double-mount", async () => {
+        const prefix = "A".repeat(16_384);
+        // Full output is 16,400 chars, while truncated display string (with suffix) is 16,427 chars (> 16,400)
+        const fullOutput = `${prefix}EXACT_TAIL_16400`;
+        const truncatedDisplay = `${prefix}\n...[output truncated — 16400 chars total]`;
+        expect(fullOutput.length).toBeLessThan(truncatedDisplay.length);
+
+        const resolvers: Array<() => void> = [];
+        const onLoadFullItem = vi.fn(
+            async () =>
+                await new Promise<ReturnType<typeof T.toolStep>>((resolve) => {
+                    resolvers.push(() =>
+                        resolve(
+                            T.toolStep(
+                                "tc-strict-16400",
+                                "ds_bash_run",
+                                { command: "cat exact.log" },
+                                { seq: 3, output: fullOutput },
+                            ),
+                        ),
+                    );
+                }),
+        );
+
+        render(
+            <StrictMode>
+                <StepItemView
+                    {...STEP_CB}
+                    onLoadFullItem={onLoadFullItem}
+                    item={T.toolStep(
+                        "tc-strict-16400",
+                        "ds_bash_run",
+                        { command: "cat exact.log" },
+                        { seq: 3, status: "failed", output: truncatedDisplay },
+                    )}
+                />
+            </StrictMode>,
+        );
+
+        // Under StrictMode double-mount, cleanup resets fetchedItemIdRef so the second mount fetches
+        await waitFor(() => expect(onLoadFullItem).toHaveBeenCalledTimes(2));
+        for (const release of resolvers) release();
+        await waitFor(() =>
+            expect(T.byId("tool-output-viewport")).toHaveTextContent("EXACT_TAIL_16400"),
         );
     });
 });

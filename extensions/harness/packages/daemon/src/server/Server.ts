@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import type { Duplex } from "node:stream";
 
 import { getRequestListener } from "@hono/node-server";
@@ -72,9 +72,13 @@ export class HarnessDaemonServer {
         this.#host = opts.host ?? "127.0.0.1";
         this.#port = opts.port ?? 0;
         this.#gatewayToken = opts.gatewayToken?.trim() || undefined;
-        this.#staticAssets = opts.webDistDir ? new StaticAssetServer(opts.webDistDir) : undefined;
         this.#basePath = opts.basePath;
         this.#dataDir = opts.dataDir ? resolve(opts.dataDir) : opts.orchestrator.dataDir;
+        this.#staticAssets = opts.webDistDir
+            ? new StaticAssetServer(opts.webDistDir, {
+                  allowedRoots: [join(this.#dataDir, "web-dist-hot"), resolve(opts.webDistDir)],
+              })
+            : undefined;
         this.#hub = new ClientHub(this.#orch);
     }
 

@@ -14,12 +14,14 @@ import {
     applyMemoriesSnapshot,
     applyShellSnapshot,
     markNeedsResync,
+    markThreadSubscribed,
     setActiveThread,
 } from "../state/ShellReducer.js";
 import {
     applyThreadSnapshot,
     prependOlderThreadItems,
     removeThreadDetail,
+    resolveEventThreadId,
 } from "../state/ThreadReducer.js";
 import {
     createInitialHarnessClientState,
@@ -99,6 +101,7 @@ type TailArg<V> = undefined extends V
 
 export class HarnessClient extends HarnessRestClient {
     private readonly options: HarnessClientOptions;
+    private readonly transportMode: HarnessTransportMode;
     private readonly threadCacheTtlMs: number;
     private readonly maxCachedThreads: number;
     private readonly supervisor: HarnessTransportLike;
@@ -113,6 +116,7 @@ export class HarnessClient extends HarnessRestClient {
     constructor(options: HarnessClientOptions) {
         super(options);
         this.options = options;
+        this.transportMode = options.transportMode ?? "ws";
         this.threadCacheTtlMs = options.threadCacheTtlMs ?? DEFAULT_THREAD_CACHE_TTL_MS;
         this.maxCachedThreads = options.maxCachedThreads ?? DEFAULT_MAX_CACHED_THREADS;
 
@@ -133,10 +137,13 @@ export class HarnessClient extends HarnessRestClient {
                 }
             },
             onMessage: (message: WsServerMessage) => this.handleServerMessage(message),
+            onThreadSubscribed: (threadId: string) => {
+                this.updateState(markThreadSubscribed(this.state, threadId));
+            },
         };
 
         this.supervisor =
-            (options.transportMode ?? "ws") === "devshell-rpc"
+            this.transportMode === "devshell-rpc"
                 ? new DevShellTransport({
                       ...shared,
                       url: () => this.resolveEndpointUrl(this.options.rpcUrl, deriveRpcUrl),
@@ -545,6 +552,18 @@ export class HarnessClient extends HarnessRestClient {
             let next = applyThreadSnapshot(this.state, message.snapshot);
             const isActive = tid === next.activeThreadId;
             if (tid in next.threadDetails) {
+                if (!isActive) {
+                    const detail = next.threadDetails[tid];
+                    if (detail) {
+                        const marked = setDetailUnsubscribed(detail, true);
+                        if (marked !== detail) {
+                            next = {
+                                ...next,
+                                threadDetails: { ...next.threadDetails, [tid]: marked },
+                            };
+                        }
+                    }
+                }
                 this.touchThreadCache(tid, isActive);
                 if (!isActive) {
                     if (this.threadCacheTtlMs <= 0) {
@@ -559,7 +578,26 @@ export class HarnessClient extends HarnessRestClient {
             this.updateState(next);
             if (this.state.needsResync && !this.resyncRequested) this.resync();
         } else if (message.type === "event_delta" && message.events.length > 0) {
-            const next = applyEventEnvelopes(this.state, message.events);
+            let baseState = this.state;
+            if (this.transportMode !== "devshell-rpc") {
+                const activeId = baseState.activeThreadId;
+                const activeDetail =
+                    activeId !== undefined ? baseState.threadDetails[activeId] : undefined;
+                if (activeId !== undefined && activeDetail?.unsubscribed === true) {
+                    const isThreadReplay = message.events.some((e) => {
+                        if (resolveEventThreadId(e) !== activeId) return false;
+                        return (
+                            e.event.type === "item.appended" ||
+                            e.event.type === "item.delta" ||
+                            (baseState.shellHydrated && e.seq <= baseState.shellSeq)
+                        );
+                    });
+                    if (isThreadReplay) {
+                        baseState = markThreadSubscribed(baseState, activeId);
+                    }
+                }
+            }
+            const next = applyEventEnvelopes(baseState, message.events);
             for (const envelope of message.events) {
                 if (envelope.event.type === "thread.deleted") {
                     this.dropThreadCache(envelope.event.threadId);

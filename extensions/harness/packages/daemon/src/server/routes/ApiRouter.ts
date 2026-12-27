@@ -7,7 +7,7 @@ import { z } from "zod";
 import type { HarnessOrchestrator } from "../../orchestrator/Orchestrator.js";
 import type { TerminalSessionManager } from "../../services/TerminalSessionManager.js";
 import * as H from "../HttpUtils.js";
-import type { StaticAssetServer } from "../StaticAssets.js";
+import { WebDistForbiddenError, type StaticAssetServer } from "../StaticAssets.js";
 import * as Att from "./AttachmentRoutes.js";
 import { createThreadRoutes } from "./ThreadRoutes.js";
 
@@ -244,6 +244,9 @@ export function createApiApp(ctx: ApiRouterContext): Hono {
             const webDistDir = await ctx.reloadWebDist(parsed.data.webDistDir);
             return H.jsonRes(c, { ok: true, webDistDir });
         } catch (err) {
+            if (err instanceof WebDistForbiddenError) {
+                return H.httpErr(c, 403, err.code, err.message);
+            }
             return H.httpErr(c, 400, "invalid_web_dist", H.errInfo(err).message);
         }
     });

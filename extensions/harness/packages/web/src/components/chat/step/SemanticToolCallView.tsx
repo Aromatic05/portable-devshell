@@ -67,23 +67,31 @@ export function SemanticToolCallView(p: {
         if (!loader) return undefined;
         fetchedItemIdRef.current = item.id;
         let cancelled = false;
+        let settled = false;
         void loader(item.threadId, item.id)
             .then((fullItem) => {
+                settled = true;
                 if (
                     !cancelled &&
                     fullItem &&
                     fullItem.kind === "tool_call" &&
                     typeof fullItem.output === "string" &&
-                    fullItem.output.length > (item.output?.length ?? 0)
+                    fullItem.output !== item.output
                 ) {
                     setLoadedOutput(fullItem.output);
                 }
             })
             .catch(() => {
-                /* graceful no-op if endpoint is unavailable */
+                settled = true;
+                if (!cancelled && fetchedItemIdRef.current === item.id) {
+                    fetchedItemIdRef.current = undefined;
+                }
             });
         return () => {
             cancelled = true;
+            if (!settled && fetchedItemIdRef.current === item.id) {
+                fetchedItemIdRef.current = undefined;
+            }
         };
     }, [needsFullOutput, item.id, item.threadId, item.output]);
 

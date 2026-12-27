@@ -81,6 +81,7 @@ export interface BaseTransportOptions {
     onStateChange?: (state: ConnectionState, error?: string) => void;
     onHelloOk?: (message: Extract<WsServerMessage, { type: "hello_ok" }>) => void;
     onMessage?: (message: WsServerMessage) => void;
+    onThreadSubscribed?: (threadId: string) => void;
 }
 export interface ConnectionSupervisorOptions extends BaseTransportOptions {
     webSocketFactory?: WebSocketFactory;
@@ -595,7 +596,9 @@ export class ConnectionSupervisor extends BaseHarnessTransport<ConnectionSupervi
         ) {
             try {
                 socket.close(code, reason);
-            } catch {}
+            } catch {
+                // Ignore socket close errors during teardown.
+            }
         }
     }
 }

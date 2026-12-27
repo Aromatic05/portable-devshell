@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { realpathSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -83,31 +84,64 @@ test("Phase 1: StaticAssetServer.setRootDir and authenticated POST /api/admin/re
     const root = await mkTempDir("harness-hot-ui-");
     t.after(() => rm(root, { force: true, recursive: true }));
     const dataDir = join(root, "data");
+    const hotRoot = join(dataDir, "web-dist-hot");
     const distV1 = join(root, "dist-v1");
-    const distV2 = join(root, "dist-v2");
-    const distV3 = join(root, "dist-v3");
-    const invalidDir = join(root, "dist-no-index");
+    const distV2 = join(hotRoot, "v2");
+    const distV3 = join(hotRoot, "v3");
+    const invalidDir = join(hotRoot, "dist-no-index");
+    const outsideDir = join(root, "outside-dir");
+    const outsideSecretFile = join(root, "outside-secret.txt");
     await Promise.all([
         mkdir(dataDir, { recursive: true }),
         mkWebDist(distV1, "v1"),
         mkWebDist(distV2, "v2"),
         mkWebDist(distV3, "v3"),
         mkdir(invalidDir, { recursive: true }),
+        mkWebDist(outsideDir, "outside-evil"),
+        writeFile(outsideSecretFile, "TOP_SECRET_HOST_CONTENT", "utf8"),
     ]);
+    // Symlinks inside distV1 & hotRoot attempting to escape containment
+    await symlink(outsideSecretFile, join(distV1, "assets", "escape.txt"));
+    await symlink(outsideSecretFile, join(distV1, "escape-no-ext"));
+    const symlinkedOutsideDist = join(hotRoot, "escape-dist");
+    await symlink(outsideDir, symlinkedOutsideDist);
 
-    // 1. Direct StaticAssetServer.setRootDir validation and cache clear
-    const staticServer = new StaticAssetServer(distV1);
-    eq(staticServer.getRootDir(), distV1);
+    const realDistV1 = realpathSync(distV1);
+    const realDistV2 = realpathSync(distV2);
+    const realDistV3 = realpathSync(distV3);
+
+    // 1. Direct StaticAssetServer.setRootDir validation, allowedRoots containment, symlink escape refusal, and cache clear
+    const staticServer = new StaticAssetServer(distV1, { allowedRoots: [hotRoot] });
+    eq(staticServer.getRootDir(), realDistV1);
     const r1 = await staticServer.serve(new Request("http://127.0.0.1/"), "/", false);
     assert.match(await r1!.text(), /v1/u);
+    // Symlinks targeting outside files must be refused (neither served nor SPA-fallback)
+    eq(
+        await staticServer.serve(
+            new Request("http://127.0.0.1/assets/escape.txt"),
+            "/assets/escape.txt",
+            false,
+        ),
+        undefined,
+    );
+    eq(
+        await staticServer.serve(
+            new Request("http://127.0.0.1/escape-no-ext"),
+            "/escape-no-ext",
+            false,
+        ),
+        undefined,
+    );
+    throws(() => staticServer.setRootDir(outsideDir), /outside allowed roots/iu);
+    throws(() => staticServer.setRootDir(symlinkedOutsideDist), /outside allowed roots/iu);
     throws(() => staticServer.setRootDir(invalidDir), /missing index\.html/iu);
-    eq(staticServer.getRootDir(), distV1);
-    eq(staticServer.setRootDir(distV2), distV2);
-    eq(staticServer.getRootDir(), distV2);
+    eq(staticServer.getRootDir(), realDistV1);
+    eq(staticServer.setRootDir(distV2), realDistV2);
+    eq(staticServer.getRootDir(), realDistV2);
     const r2 = await staticServer.serve(new Request("http://127.0.0.1/"), "/", false);
     assert.match(await r2!.text(), /v2/u);
 
-    // 2. Live HTTP server hot-swap via POST /api/admin/reload-web-dist (auth enforced, explicit dir & pointer file)
+    // 2. Live HTTP server hot-swap via POST /api/admin/reload-web-dist (auth & containment enforced, explicit dir & pointer file)
     const store = new EventStore({ dbPath: join(dataDir, "harness.db") });
     const orch = new HarnessOrchestrator({ store, dataDir, autoBackgroundRefresh: false });
     await orch.start();
@@ -128,6 +162,14 @@ test("Phase 1: StaticAssetServer.setRootDir and authenticated POST /api/admin/re
 
     assert.match(await (await fetch(`${srv.url}/`)).text(), /v1/u);
 
+    // Symlink escape inside live webDistDir returns 404 and never leaks outside file content
+    const escapeAssetRes = await fetch(`${srv.url}/assets/escape.txt`);
+    eq(escapeAssetRes.status, 404);
+    assert.doesNotMatch(await escapeAssetRes.text(), /TOP_SECRET_HOST_CONTENT/u);
+    const escapeNoExtRes = await fetch(`${srv.url}/escape-no-ext`);
+    eq(escapeNoExtRes.status, 404);
+    assert.doesNotMatch(await escapeNoExtRes.text(), /TOP_SECRET_HOST_CONTENT/u);
+
     // Unauthenticated reload rejected with 401
     const unauth = await fetch(`${srv.url}/api/admin/reload-web-dist`, {
         method: "POST",
@@ -136,7 +178,28 @@ test("Phase 1: StaticAssetServer.setRootDir and authenticated POST /api/admin/re
     });
     eq(unauth.status, 401);
 
-    // Invalid directory returns 400 and preserves previous distV1
+    // Outside directory (even with valid index.html) and symlink escaping web-dist-hot are rejected with 403
+    const outsideRes = await fetch(`${srv.url}/api/admin/reload-web-dist`, {
+        method: "POST",
+        headers: {
+            "content-type": "application/json",
+            "x-devshell-gateway-token": token,
+        },
+        body: JSON.stringify({ webDistDir: outsideDir }),
+    });
+    eq(outsideRes.status, 403);
+    const symlinkRes = await fetch(`${srv.url}/api/admin/reload-web-dist`, {
+        method: "POST",
+        headers: {
+            "content-type": "application/json",
+            "x-devshell-gateway-token": token,
+        },
+        body: JSON.stringify({ webDistDir: symlinkedOutsideDist }),
+    });
+    eq(symlinkRes.status, 403);
+    assert.match(await (await fetch(`${srv.url}/`)).text(), /v1/u);
+
+    // Invalid directory inside allowed root returns 400 and preserves previous distV1
     const badRes = await fetch(`${srv.url}/api/admin/reload-web-dist`, {
         method: "POST",
         headers: {
@@ -148,7 +211,7 @@ test("Phase 1: StaticAssetServer.setRootDir and authenticated POST /api/admin/re
     eq(badRes.status, 400);
     assert.match(await (await fetch(`${srv.url}/`)).text(), /v1/u);
 
-    // Explicit webDistDir hot-swaps immediately
+    // Explicit webDistDir inside dataDir/web-dist-hot hot-swaps immediately
     const swapV2 = await fetch(`${srv.url}/api/admin/reload-web-dist`, {
         method: "POST",
         headers: {
@@ -158,7 +221,7 @@ test("Phase 1: StaticAssetServer.setRootDir and authenticated POST /api/admin/re
         body: JSON.stringify({ webDistDir: distV2 }),
     });
     eq(swapV2.status, 200);
-    assert.deepEqual(await swapV2.json(), { ok: true, webDistDir: distV2 });
+    assert.deepEqual(await swapV2.json(), { ok: true, webDistDir: realDistV2 });
     assert.match(await (await fetch(`${srv.url}/`)).text(), /v2/u);
 
     // Omitting webDistDir reads <dataDir>/web-dist.current pointer file
@@ -172,13 +235,14 @@ test("Phase 1: StaticAssetServer.setRootDir and authenticated POST /api/admin/re
         body: "{}",
     });
     eq(swapV3.status, 200);
-    assert.deepEqual(await swapV3.json(), { ok: true, webDistDir: distV3 });
+    assert.deepEqual(await swapV3.json(), { ok: true, webDistDir: realDistV3 });
     assert.match(await (await fetch(`${srv.url}/`)).text(), /v3/u);
 
     // 3. Startup in Cli.ts prefers valid <dataDir>/web-dist.current
     const cliDataDir = join(root, "cli-data");
-    await mkdir(cliDataDir, { recursive: true });
-    await writeFile(join(cliDataDir, WEB_DIST_POINTER_FILENAME), `${distV3}\n`, "utf8");
+    const cliDistV3 = join(cliDataDir, "web-dist-hot", "v3");
+    await mkWebDist(cliDistV3, "v3");
+    await writeFile(join(cliDataDir, WEB_DIST_POINTER_FILENAME), `${cliDistV3}\n`, "utf8");
     const cliDaemon = await startHarnessDaemon(
         parseDaemonCliArgs(
             [
