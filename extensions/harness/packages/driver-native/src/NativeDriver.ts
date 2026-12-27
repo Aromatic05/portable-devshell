@@ -196,6 +196,7 @@ type TurnState = {
     usage: {
         has: boolean;
         inTok: number;
+        totalInTok: number;
         cached?: number;
         cacheCreate?: number;
         cacheExp?: string;
@@ -235,6 +236,7 @@ const snapUsage = (u: TurnState["usage"]): C.TokenUsage | undefined =>
         ? {
               inputTokens: u.inTok,
               outputTokens: u.outTok,
+              totalTokens: u.totalInTok + u.outTok,
               ...Core.compactObj({
                   cachedTokens: u.cached,
                   cacheCreationTokens: u.cacheCreate,
@@ -562,12 +564,16 @@ async function streamStep(
                     out.calls.push(call);
                 } else if (c.type === "usage") {
                     const promptCacheExpiresAt =
-                        t.isAnthropic && (c.cacheCreationTokens ?? 0) > 0
+                        t.isAnthropic &&
+                        ((c.cacheCreationTokens ?? 0) > 0 ||
+                            (t.ctx.refreshPromptCacheTtlOnRead === true &&
+                                (c.cachedTokens ?? 0) > 0))
                             ? new Date(Date.now() + 300_000).toISOString()
                             : undefined;
                     Object.assign(t.usage, {
                         has: true,
                         inTok: c.inputTokens,
+                        totalInTok: t.usage.totalInTok + c.inputTokens,
                         cached: c.cachedTokens,
                         cacheCreate: c.cacheCreationTokens,
                         outTok: t.usage.outTok + c.outputTokens,
@@ -1125,7 +1131,7 @@ export class NativeDriver implements Core.EngineDriver {
             tools: [],
             toolMap: new Map(),
             meta: new Map(),
-            usage: { has: false, inTok: 0, outTok: 0 },
+            usage: { has: false, inTok: 0, totalInTok: 0, outTok: 0 },
             doom: { callSig: "", calls: 0, errSig: "", errs: 0 },
         };
 

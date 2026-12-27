@@ -845,7 +845,7 @@ function applyShellEvent(
             let tokenPatch: Partial<ThreadRecord> = {};
             if (usage !== undefined) {
                 // All drivers already include cached tokens inside `inputTokens`.
-                const delta = usage.inputTokens + usage.outputTokens;
+                const delta = usage.totalTokens ?? usage.inputTokens + usage.outputTokens;
                 tokenPatch = {
                     ...(delta > 0 ? { totalTokens: (existing.totalTokens ?? 0) + delta } : {}),
                     latestInputTokens: usage.inputTokens,

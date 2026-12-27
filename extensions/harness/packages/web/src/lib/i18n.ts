@@ -1037,6 +1037,9 @@ const ZH: Record<string, string> = {
     "Background Compaction": "后台预压缩",
     "Pre-compute compaction summaries in the background for instant handoff.":
         "在后台预先生成压缩摘要以实现即时衔接。",
+    "Refresh Prompt Cache TTL on Read Hits": "缓存命中读取时刷新提示词缓存 TTL",
+    "Reset the tracked prompt cache expiry countdown on cache read hits (enable for providers whose cache TTL refreshes on reads).":
+        "在提示词缓存命中读取时重置缓存过期倒计时（适用于支持读取刷新缓存 TTL 的模型服务商）。",
     "Handoff Token Cap": "交接摘要 Token 上限",
     "Maximum token budget reserved for cross-turn or fork handoff summaries.":
         "跨轮次或分叉交接摘要可使用的最大 Token 预算。",

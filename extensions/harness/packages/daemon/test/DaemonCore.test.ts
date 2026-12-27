@@ -390,8 +390,9 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
                 gs0.toolDiscoveryMode,
                 gs0.strictKeepWebSearch,
                 h1.store.getGlobalSettings().enableProgrammaticToolCalling,
+                gs0.promptCacheRefreshOnRead,
             ],
-            ["progressive", true, false],
+            ["progressive", true, false, false],
         );
         const patch = {
             defaultApprovalProfile: "full-auto",
@@ -400,6 +401,7 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
             strictKeepWebSearch: false,
             defaultWorktree: true,
             enableProgrammaticToolCalling: true,
+            promptCacheRefreshOnRead: true,
             sendShortcut: "mod-enter",
         } as const;
         const upd = await h1.run<{ settings: GlobalSettings }>({ type: "settings.update", patch });
@@ -424,10 +426,22 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
         eq(orch.getEffectivePermissionPolicy(nt).approvalProfile, "full-auto");
         const { threadId: cid } = await h2.mkT(pid, "claude-cli", undefined, { worktree: false });
         deq([h2.th(cid)?.approvalProfile, h2.th(cid)?.target.worktree], ["full-auto", undefined]);
+        claude.onRunTurn = async () => ({
+            status: "completed",
+            assistantText: "ok",
+            tokenUsage: { inputTokens: 180, outputTokens: 40, cachedTokens: 100, totalTokens: 340 },
+        });
+        await h2.sendWait(cid, "check refresh flag and totalTokens");
+        eq(claude.contexts[0]?.refreshPromptCacheTtlOnRead, true);
+        eq(h2.th(cid)?.totalTokens, 340);
         const reset = await h2.run<{ settings: GlobalSettings }>({ type: "settings.reset" });
         deq(
-            [reset.settings.defaultApprovalProfile, reset.settings.defaultWorktree],
-            [DEFAULT_GLOBAL_SETTINGS.defaultApprovalProfile, false],
+            [
+                reset.settings.defaultApprovalProfile,
+                reset.settings.defaultWorktree,
+                reset.settings.promptCacheRefreshOnRead,
+            ],
+            [DEFAULT_GLOBAL_SETTINGS.defaultApprovalProfile, false, false],
         );
         const postR = h2.th((await h2.mkT(pid, "claude-cli")).threadId);
         deq([postR?.approvalProfile, postR?.executionMode], ["workspace-auto", "local-hybrid"]);

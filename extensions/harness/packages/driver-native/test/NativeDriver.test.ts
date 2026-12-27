@@ -592,7 +592,12 @@ test("NativeDriver Replay: multi-step tool loop, mid-run steer, tool_progress st
     });
     eq(r1.result.status, "completed");
     eq(r1.result.assistantText, "The package version is 1.4.2.");
-    deq(r1.result.tokenUsage, { inputTokens: 180, outputTokens: 40, cachedTokens: 100 });
+    deq(r1.result.tokenUsage, {
+        inputTokens: 180,
+        outputTokens: 40,
+        cachedTokens: 100,
+        totalTokens: 340,
+    });
     eq(r1.toolInvocations.length, 1);
     eq(r1.toolInvocations[0].name, "ds_file_read");
     deq(r1.toolInvocations[0].input, { path: "package.json" });
@@ -2169,10 +2174,11 @@ test("NativeDriver: Anthropic promptCacheExpiresAt, generateText, and ui_render 
             },
         }),
     });
-    for (const [proto, createTok, expectExp] of [
-        ["anthropic-messages", 250, true],
-        ["anthropic-messages", 0, false],
-        ["openai-responses", 250, false],
+    for (const [proto, createTok, refreshOnRead, expectExp] of [
+        ["anthropic-messages", 250, false, true],
+        ["anthropic-messages", 0, false, false],
+        ["anthropic-messages", 0, true, true],
+        ["openai-responses", 250, true, false],
     ] as const) {
         const before = Date.now();
         const drv = new NativeDriver(
@@ -2190,7 +2196,11 @@ test("NativeDriver: Anthropic promptCacheExpiresAt, generateText, and ui_render 
         );
         const { res, events } = await runTurn(
             drv,
-            { thread: mkThread("t-cache"), inputText: "hi" },
+            {
+                thread: mkThread("t-cache"),
+                inputText: "hi",
+                refreshPromptCacheTtlOnRead: refreshOnRead,
+            },
             { apiProtocol: proto },
         );
         const uEv = evOf(events, "token_usage")[0];

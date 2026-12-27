@@ -353,13 +353,16 @@ export function computeTokenUsageSummary(turns: readonly TurnRecord[]): TokenUsa
     let inputTokens = 0;
     let outputTokens = 0;
     let cachedTokens = 0;
+    let totalTokens = 0;
     for (const t of turns) {
         if (!t.tokenUsage) continue;
         inputTokens += t.tokenUsage.inputTokens;
         outputTokens += t.tokenUsage.outputTokens;
         cachedTokens += t.tokenUsage.cachedTokens ?? 0;
+        totalTokens +=
+            t.tokenUsage.totalTokens ?? t.tokenUsage.inputTokens + t.tokenUsage.outputTokens;
     }
-    return { inputTokens, outputTokens, cachedTokens, totalTokens: inputTokens + outputTokens };
+    return { inputTokens, outputTokens, cachedTokens, totalTokens };
 }
 
 const isInternalWorkItem = (i: StepItem) =>

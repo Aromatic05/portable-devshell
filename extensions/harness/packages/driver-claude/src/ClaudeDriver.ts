@@ -1008,7 +1008,8 @@ class ClaudeTurnRunner {
         const emitUsage = (u: TokenUsage, emitStep = true) => {
             const ttl = this.cfg.hasApiKey ? 300_000 : 3_600_000;
             const exp =
-                (u.cacheCreationTokens ?? 0) > 0
+                (u.cacheCreationTokens ?? 0) > 0 ||
+                (context.refreshPromptCacheTtlOnRead === true && (u.cachedTokens ?? 0) > 0)
                     ? new Date(Date.now() + ttl).toISOString()
                     : undefined;
             this.tokenUsage = { ...u, ...compactObj({ promptCacheExpiresAt: exp }) };

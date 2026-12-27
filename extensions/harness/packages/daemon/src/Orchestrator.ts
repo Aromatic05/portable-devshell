@@ -4686,6 +4686,7 @@ export class HarnessOrchestrator {
                 toolDiscoveryMode: gs.toolDiscoveryMode,
                 strictKeepWebSearch: gs.strictKeepWebSearch,
                 enableProgrammaticToolCalling: gs.enableProgrammaticToolCalling === true,
+                refreshPromptCacheTtlOnRead: gs.promptCacheRefreshOnRead,
                 history,
                 memorySnippets: [
                     ...this.store.searchMemories({

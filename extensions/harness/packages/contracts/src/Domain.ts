@@ -352,6 +352,7 @@ export interface TokenUsage {
     outputTokens: number;
     cachedTokens?: number;
     readonly cacheCreationTokens?: number;
+    readonly totalTokens?: number;
     readonly promptCacheExpiresAt?: string;
 }
 
@@ -725,6 +726,7 @@ export interface GlobalSettings {
     readonly idleCompactionMode: IdleCompactionMode;
     readonly idleCompactionMinTokens: number;
     readonly backgroundCompactionEnabled: boolean;
+    readonly promptCacheRefreshOnRead: boolean;
     readonly handoffTokenCap: number;
     readonly keepAwakeWhileRunning: boolean;
     readonly autoTitleEnabled: boolean;
@@ -761,6 +763,7 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
     idleCompactionMode: "before_cache_expiry",
     idleCompactionMinTokens: 100_000,
     backgroundCompactionEnabled: true,
+    promptCacheRefreshOnRead: false,
     handoffTokenCap: 16_000,
     keepAwakeWhileRunning: true,
     autoTitleEnabled: true,

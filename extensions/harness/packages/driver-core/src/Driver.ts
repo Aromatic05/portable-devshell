@@ -149,6 +149,7 @@ export interface DriverTurnContext {
     toolDiscoveryMode?: ToolDiscoveryMode;
     strictKeepWebSearch?: boolean;
     enableProgrammaticToolCalling?: boolean;
+    refreshPromptCacheTtlOnRead?: boolean;
     attachedEnvironments?: readonly ProjectAttachedEnvironment[];
     availableRemoteInstances?: readonly string[];
     attachments?: readonly AttachmentRecord[];

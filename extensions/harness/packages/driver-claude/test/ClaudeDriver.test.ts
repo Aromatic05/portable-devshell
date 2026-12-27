@@ -928,6 +928,37 @@ test("ClaudeCodeDriver reuses warm persistent process across turns and cleans up
     await driver.dispose();
     eq(procRef?.killed, true);
     await assert.rejects(access(mcpPath));
+
+    // refreshPromptCacheTtlOnRead controls whether cache read hits without cache_creation refresh promptCacheExpiresAt
+    for (const [refreshOnRead, expectExp] of [
+        [false, false],
+        [true, true],
+    ] as const) {
+        const readOnlyDrv = mkDriver(
+            () =>
+                new FakeProc({
+                    onLine: (m, p) => {
+                        if (m.type !== "user") return;
+                        p.raw(
+                            '{"type":"system","subtype":"init","session_id":"read-hit-sess","model":"claude-sonnet-4-6"}',
+                        );
+                        p.raw(
+                            '{"type":"result","subtype":"success","session_id":"read-hit-sess","result":"Hit","usage":{"input_tokens":100,"cache_read_input_tokens":400,"cache_creation_input_tokens":0,"output_tokens":10}}',
+                        );
+                    },
+                    onKill: (_s, p) => p.finish(0),
+                }),
+        );
+        const rCtx = mkCtx({
+            turnId: `t-rh-${String(refreshOnRead)}`,
+            inputText: "cache read only",
+            refreshPromptCacheTtlOnRead: refreshOnRead,
+        });
+        const rRes = await readOnlyDrv.runTurn(mkInst(), rCtx.context);
+        eq(rRes.status, "completed");
+        eq(Boolean(rRes.tokenUsage?.promptCacheExpiresAt), expectExp);
+        await readOnlyDrv.dispose();
+    }
 });
 
 test("ClaudeCodeDriver emits plan_updated from TodoWrite/TaskCreate/TaskUpdate and deduplicated tool_progress", async () => {

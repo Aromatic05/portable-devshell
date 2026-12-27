@@ -341,6 +341,13 @@ const GENERAL_SECTIONS: ReadonlyArray<{
                 "global-background-compaction",
                 "prepared compaction",
             ),
+            sw(
+                "promptCacheRefreshOnRead",
+                "Refresh Prompt Cache TTL on Read Hits",
+                "Reset the tracked prompt cache expiry countdown on cache read hits (enable for providers whose cache TTL refreshes on reads).",
+                "global-prompt-cache-refresh-on-read",
+                "cache ttl read hit expiry",
+            ),
             seg(
                 "handoffTokenCap",
                 "Handoff Token Cap",

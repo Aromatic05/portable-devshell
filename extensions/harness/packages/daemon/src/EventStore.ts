@@ -1831,7 +1831,8 @@ export class EventStore {
                 // All drivers (including Claude StreamJson & Anthropic ModelChannel) already
                 // include cached tokens inside `inputTokens`, so do not add `cachedTokens` twice.
                 const delta = t.tokenUsage
-                    ? t.tokenUsage.inputTokens + t.tokenUsage.outputTokens
+                    ? (t.tokenUsage.totalTokens ??
+                      t.tokenUsage.inputTokens + t.tokenUsage.outputTokens)
                     : 0;
                 this.#run(
                     `UPDATE threads SET run_state = ?, last_turn_id = ?, last_activity = ?,
