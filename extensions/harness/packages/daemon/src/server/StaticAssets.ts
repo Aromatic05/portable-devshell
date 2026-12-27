@@ -1,3 +1,4 @@
+import { statSync, type Stats } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -5,6 +6,30 @@ import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
 
 import { isPathWithinRoot } from "@portable-devshell/harness-driver-core";
 import { acceptsEncoding } from "./HttpUtils.js";
+
+export const WEB_DIST_POINTER_FILENAME = "web-dist.current";
+
+export function isValidWebDistDir(dirPath: string): boolean {
+    const trimmed = dirPath.trim();
+    if (!trimmed) return false;
+    const resolved = resolve(trimmed);
+    try {
+        return statSync(resolved).isDirectory() && statSync(join(resolved, "index.html")).isFile();
+    } catch {
+        return false;
+    }
+}
+
+export async function readWebDistPointer(dataDir: string): Promise<string | undefined> {
+    const pointerPath = join(resolve(dataDir), WEB_DIST_POINTER_FILENAME);
+    try {
+        const raw = (await readFile(pointerPath, "utf8")).trim();
+        return raw ? resolve(raw) : undefined;
+    } catch (err) {
+        if ((err as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return undefined;
+        throw err;
+    }
+}
 
 const STATIC_COMPRESS_MIN_BYTES = 1024;
 const STATIC_CACHE_MAX_ENTRIES = 128;
@@ -49,11 +74,41 @@ const matchesIfNoneMatch = (hdr: string | null, etag: string): boolean => {
     return hdr.split(",").some((p) => p.trim() === "*" || norm(p) === target);
 };
 export class StaticAssetServer {
-    readonly #rootDir: string;
+    #rootDir: string;
     readonly #cache = new Map<string, StaticCacheEntry>();
     #cacheBytes = 0;
     constructor(rootDir: string) {
         this.#rootDir = resolve(rootDir);
+    }
+    getRootDir(): string {
+        return this.#rootDir;
+    }
+    setRootDir(nextDir: string): string {
+        const trimmed = nextDir.trim();
+        if (!trimmed) throw new Error("webDistDir must be a non-empty path.");
+        const resolved = resolve(trimmed);
+        let dirStat: Stats;
+        try {
+            dirStat = statSync(resolved);
+        } catch {
+            throw new Error(`WebUI dist directory does not exist: ${resolved}`);
+        }
+        if (!dirStat.isDirectory()) {
+            throw new Error(`WebUI dist path is not a directory: ${resolved}`);
+        }
+        const indexPath = join(resolved, "index.html");
+        let indexStat: Stats;
+        try {
+            indexStat = statSync(indexPath);
+        } catch {
+            throw new Error(`WebUI dist directory is missing index.html: ${resolved}`);
+        }
+        if (!indexStat.isFile()) {
+            throw new Error(`WebUI dist index.html is not a file: ${indexPath}`);
+        }
+        this.#rootDir = resolved;
+        this.clear();
+        return this.#rootDir;
     }
     clear(): void {
         this.#cache.clear();

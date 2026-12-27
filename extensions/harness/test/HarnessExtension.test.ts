@@ -187,6 +187,74 @@ test("HarnessDaemonSupervisor lazy-starts once, passes token & vault via env onl
     deq([rec.signals, sup.status().state], [["SIGTERM"], "stopped"]);
 });
 
+test("HarnessDaemonSupervisor dynamically injects custom vault keys from secrets.list() and skips reserved keys", async () => {
+    activeFake = makeFakeProc();
+    const vaultValues = new Map<string, string>([
+        ["CUSTOM_PROVIDER_API_KEY", "sk-custom-provider-999"],
+        ["CUSTOM_BASE_URL", "https://custom.provider.example/v1"],
+        ["OPENAI_API_KEY", "sk-openai-default"],
+        ["NODE_OPTIONS", "--require=/tmp/evil.js"],
+        ["PATH", "/tmp/evil-bin"],
+        ["LD_PRELOAD", "/tmp/evil.so"],
+        [S.GATEWAY_TOKEN_ENV, "forged-gateway-token"],
+        ["", "empty-key-value"],
+    ]);
+    const mkMeta = (key: string) => ({
+        bytes: (vaultValues.get(key) ?? "").length,
+        createdAtMs: 1,
+        key,
+        persistence: "persistent" as const,
+        scope: "extension:harness",
+        updatedAtMs: 1,
+        visibility: "model-hidden" as const,
+    });
+    const secrets: S.HarnessSecretsCapability = {
+        get: async (k: string) => {
+            const val = vaultValues.get(k);
+            if (val === undefined) return undefined;
+            return {
+                base64: Buffer.from(val).toString("base64"),
+                key: k,
+                metadata: mkMeta(k),
+                utf8: val,
+            };
+        },
+        has: async (k: string) => vaultValues.has(k),
+        list: async () => [...vaultValues.keys()].map(mkMeta),
+    };
+    const sup = makeSup(activeFake, {
+        env: { HOME: "/home/tester", PATH: "/usr/bin:/bin" },
+        secrets,
+    });
+    await sup.ensureUpstream();
+    const childEnv = activeFake.records[0]!.input.environment ?? {};
+    eq(childEnv.CUSTOM_PROVIDER_API_KEY, "sk-custom-provider-999");
+    eq(childEnv.CUSTOM_BASE_URL, "https://custom.provider.example/v1");
+    eq(childEnv.OPENAI_API_KEY, "sk-openai-default");
+    eq(childEnv.PATH, "/usr/bin:/bin");
+    eq(childEnv.NODE_OPTIONS, undefined);
+    eq(childEnv.LD_PRELOAD, undefined);
+    assert.notEqual(childEnv[S.GATEWAY_TOKEN_ENV], "forged-gateway-token");
+    eq(childEnv[""], undefined);
+    await sup.stop();
+
+    // Verify secrets.list() failure gracefully falls back to VAULT_SECRET_KEYS.
+    const fallbackSup = makeSup(activeFake, {
+        env: { HOME: "/home/tester", PATH: "/usr/bin:/bin" },
+        secrets: {
+            ...secrets,
+            list: async () => {
+                throw new Error("list unsupported");
+            },
+        },
+    });
+    await fallbackSup.ensureUpstream();
+    const fallbackEnv = activeFake.records[1]!.input.environment ?? {};
+    eq(fallbackEnv.OPENAI_API_KEY, "sk-openai-default");
+    eq(fallbackEnv.CUSTOM_PROVIDER_API_KEY, undefined);
+    await fallbackSup.stop();
+});
+
 test("HarnessDaemonSupervisor handles restart, early exit stderr, SIGKILL fallback, crash respawn", async () => {
     const use = async (opts?: FakeOpts, ov?: Partial<S.HarnessDaemonSupervisorOptions>) => {
         await activeFake?.cleanup();

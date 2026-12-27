@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -26,6 +27,7 @@ import { VcsService } from "../vcs/VcsService.js";
 
 import { BridgeCallbacks } from "./BridgeCallbacks.js";
 import { dispatchHarnessCommand } from "./CommandRouter.js";
+import { validateHarnessCommand } from "./CommandValidation.js";
 import { evaluateCacheExpiryHandoff } from "./ContextLifecycle.js";
 import { EffectWorker } from "./EffectWorker.js";
 import { buildScopeGrant, getEffectivePermissionPolicy } from "./PermissionPolicy.js";
@@ -81,6 +83,7 @@ export class HarnessOrchestrator {
     readonly #threads: ThreadLifecycleService;
     readonly #turns: TurnExecutor;
     readonly #callbacks: BridgeCallbacks;
+    #draining = false;
     constructor(opts: HarnessOrchestratorOptions) {
         this.store = opts.store;
         this.effects = opts.effects ?? new EffectWorker();
@@ -185,12 +188,61 @@ export class HarnessOrchestrator {
         return this.#rt.dataDir;
     }
     isControlConnected = (): boolean => this.#rt.controlClient?.isConnected() ?? false;
+    isDraining = (): boolean => this.#draining;
+    getActiveTurnCount = (): number => {
+        const activeThreads = new Set<string>(this.#rt.activeTurnControllers.keys());
+        for (const [threadId, pending] of this.#rt.pendingDriverTurns.entries()) {
+            if (pending > 0) activeThreads.add(threadId);
+        }
+        return activeThreads.size;
+    };
+    async beginDrain(): Promise<{ readonly draining: true; readonly activeTurnCount: number }> {
+        this.#draining = true;
+        this.#rt.queuedTurnsByThread.clear();
+        const activeThreadIds = new Set<string>(this.#rt.activeTurnControllers.keys());
+        for (const [threadId, pending] of this.#rt.pendingDriverTurns.entries()) {
+            if (pending > 0) activeThreadIds.add(threadId);
+        }
+        const activeDriverKinds = new Set<C.DriverKind>();
+        let allActiveDriversResolved = true;
+        for (const threadId of activeThreadIds) {
+            const thread = this.store.getThread(threadId);
+            if (!thread) {
+                allActiveDriversResolved = false;
+                continue;
+            }
+            try {
+                activeDriverKinds.add(
+                    this.#threads.resolveDriverConfig(thread.driverInstanceId).driver,
+                );
+            } catch {
+                allActiveDriversResolved = false;
+            }
+        }
+        if (allActiveDriversResolved) {
+            const idleDrivers = this.registry
+                .list()
+                .filter((driver) => !activeDriverKinds.has(driver.kind));
+            await Promise.allSettled(idleDrivers.map(async (driver) => driver.dispose?.()));
+        }
+        return { draining: true, activeTurnCount: this.getActiveTurnCount() };
+    }
     setBridgeEndpointUrl = (url: string): void => {
         this.#rt.bridgeEndpointUrl = url;
     };
     async start(): Promise<void> {
         const rt = this.#rt;
         rt.closed = false;
+        this.#draining = false;
+        const persistedQueuedTurns: Array<{
+            readonly threadId: string;
+            readonly turns: C.TurnRecord[];
+        }> = [];
+        for (const t of this.store.listThreads()) {
+            if (t.lifecycle !== "alive") continue;
+            const queued = this.store.listQueuedTurns(t.id);
+            if (queued.length > 0) persistedQueuedTurns.push({ threadId: t.id, turns: queued });
+        }
         this.store.recoverInterruptedRuns();
         await this.providerStatus.hydrate();
         if (rt.autoBackgroundRefresh) {
@@ -209,8 +261,50 @@ export class HarnessOrchestrator {
         });
         for (const t of this.store.listThreads())
             if (t.lifecycle === "alive" && t.snoozedUntil) this.#threads.scheduleSnoozeWake(t);
+        if (persistedQueuedTurns.length > 0) {
+            rt.setTimer("resume-queued-turns", 10, () => {
+                if (rt.closed || this.#draining) return;
+                void this.#resumePersistedQueuedTurns(persistedQueuedTurns);
+            });
+        }
         if (rt.autoBackgroundRefresh && process.env.NODE_ENV !== "test")
             this.#schedulePeriodicVcsPoll();
+    }
+    async #resumePersistedQueuedTurns(
+        batches: readonly { readonly threadId: string; readonly turns: readonly C.TurnRecord[] }[],
+    ): Promise<void> {
+        const rt = this.#rt;
+        for (const { threadId, turns } of batches) {
+            if (rt.closed || this.#draining) return;
+            const latest = this.store.getThread(threadId);
+            if (
+                !latest ||
+                latest.lifecycle !== "alive" ||
+                rt.isThreadActive(latest) ||
+                latest.runState === "interrupted"
+            ) {
+                continue;
+            }
+            for (let idx = 0; idx < turns.length; idx += 1) {
+                if (rt.closed || this.#draining) return;
+                const qt = turns[idx]!;
+                const mode: C.InteractMode =
+                    idx > 0 && qt.mode === "interrupt" ? "followUp" : qt.mode;
+                await this.#turns
+                    .handleThreadSend(
+                        compactObj({
+                            type: "thread.send" as const,
+                            threadId,
+                            message: qt.inputText,
+                            mode,
+                            reasoningEffort: qt.reasoningEffort,
+                            approvalProfile: qt.approvalProfile,
+                        }),
+                        false,
+                    )
+                    .catch(() => undefined);
+            }
+        }
     }
     #schedulePeriodicVcsPoll(): void {
         this.#rt.setTimer("vcs-pr-poll", 5 * 60_000, () => {
@@ -381,8 +475,52 @@ export class HarnessOrchestrator {
     isCheckpointRestoreIsolated = (t: C.ThreadRecord) => this.#ws.isCheckpointRestoreIsolated(t);
     getThreadActivity = (id: string, ports?: readonly C.ListeningPortEntry[], term?: boolean) =>
         this.#ws.getThreadActivity(id, ports, term);
-    handleCommand = (rawCommand: C.HarnessCommand): Promise<C.JsonValue> =>
-        dispatchHarnessCommand(
+    #enqueueTurnWhileDraining(
+        cmd: Extract<C.HarnessCommand, { type: "thread.send" }>,
+    ): C.JsonValue {
+        const rt = this.#rt;
+        if (cmd.idempotencyKey) {
+            const cached = this.store.getIdempotentResult(cmd.idempotencyKey);
+            if (cached !== undefined) return cached;
+        }
+        const thread = rt.requireThread(cmd.threadId);
+        if (thread.lifecycle !== "alive") {
+            Q.fail(
+                "thread.terminated",
+                `Thread "${thread.path}" is ${thread.lifecycle} and cannot accept messages.`,
+            );
+        }
+        const mode: C.InteractMode = cmd.mode ?? "followUp";
+        const turnId = randomUUID();
+        const queuedTurn = compactObj({
+            id: turnId,
+            threadId: thread.id,
+            state: "queued",
+            inputText: cmd.message,
+            mode,
+            startedAt: new Date().toISOString(),
+            reasoningEffort: cmd.reasoningEffort ?? thread.reasoningEffort,
+            approvalProfile: cmd.approvalProfile ?? thread.approvalProfile,
+        }) as C.TurnRecord;
+        rt.emit({ type: "turn.queued", turn: queuedTurn }, Q.threadScope(thread));
+        const result: C.JsonValue = {
+            threadId: thread.id,
+            turnId,
+            acceptedMode: mode,
+            status: "queued",
+        };
+        if (cmd.idempotencyKey) this.store.setIdempotentResult(cmd.idempotencyKey, result);
+        return result;
+    }
+    handleCommand = async (rawCommand: C.HarnessCommand): Promise<C.JsonValue> => {
+        if (this.#draining && rawCommand && rawCommand.type === "thread.send") {
+            const cmd = validateHarnessCommand(rawCommand) as Extract<
+                C.HarnessCommand,
+                { type: "thread.send" }
+            >;
+            return this.#enqueueTurnWhileDraining(cmd);
+        }
+        return await dispatchHarnessCommand(
             {
                 rt: this.#rt,
                 ws: this.#ws,
@@ -393,4 +531,5 @@ export class HarnessOrchestrator {
             },
             rawCommand,
         );
+    };
 }

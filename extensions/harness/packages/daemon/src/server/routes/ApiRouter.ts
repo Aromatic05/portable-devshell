@@ -21,6 +21,7 @@ export interface ApiRouterContext {
     readonly serverVersion: string;
     readonly startedAt: number;
     isAuthorized(req: Request, url: URL): boolean;
+    reloadWebDist?(webDistDir?: string): Promise<string>;
 }
 
 const CORS_SAFELISTED_CT_RE =
@@ -30,6 +31,13 @@ const commandBodySchema = z
         type: z.string({ error: "Command body must be a JSON object with a string 'type'." }),
     })
     .passthrough();
+const reloadWebDistBodySchema = z.object({
+    webDistDir: z
+        .string({ error: 'Field "webDistDir" must be a non-empty string.' })
+        .trim()
+        .min(1, 'Field "webDistDir" must be a non-empty string.')
+        .optional(),
+});
 
 export function createApiApp(ctx: ApiRouterContext): Hono {
     const { orch } = ctx;
@@ -49,6 +57,8 @@ export function createApiApp(ctx: ApiRouterContext): Hono {
             seq: latestSeq,
             latestSeq,
             controlConnected: orch.isControlConnected(),
+            draining: orch.isDraining(),
+            activeTurnCount: orch.getActiveTurnCount(),
             pid: process.pid,
             uptimeMs: Date.now() - ctx.startedAt,
         });
@@ -213,6 +223,33 @@ export function createApiApp(ctx: ApiRouterContext): Hono {
                 }) as { driverInstanceId: string; projectId?: string },
             ),
         );
+    });
+    app.post("/api/admin/reload-web-dist", async (c) => {
+        const parsed = await H.parseBody(
+            c,
+            reloadWebDistBodySchema,
+            "invalid_request",
+            "Request body must be a JSON object.",
+        );
+        if (!parsed.ok) return parsed.response;
+        if (!ctx.reloadWebDist) {
+            return H.httpErr(
+                c,
+                400,
+                "web_dist_unavailable",
+                "Static WebUI asset server is not enabled on this daemon.",
+            );
+        }
+        try {
+            const webDistDir = await ctx.reloadWebDist(parsed.data.webDistDir);
+            return H.jsonRes(c, { ok: true, webDistDir });
+        } catch (err) {
+            return H.httpErr(c, 400, "invalid_web_dist", H.errInfo(err).message);
+        }
+    });
+    app.post("/api/admin/drain", async (c) => {
+        const status = await orch.beginDrain();
+        return H.jsonRes(c, { ok: true, ...status });
     });
     app.post("/api/commands", async (c) => {
         const parsed = await H.parseBody(

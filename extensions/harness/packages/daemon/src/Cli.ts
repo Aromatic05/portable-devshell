@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
+import { mkdir, open, readFile, stat, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,7 +10,7 @@ import { promisify } from "node:util";
 
 import { ControlIpcConnector } from "@portable-devshell/harness-bridge-devshell";
 import type { DriverStatusEntry } from "@portable-devshell/harness-contracts";
-import { compactObj, formatErrorMessage } from "@portable-devshell/harness-driver-core";
+import { compactObj, formatErrorMessage, isRecord } from "@portable-devshell/harness-driver-core";
 
 import { HarnessOrchestrator } from "./orchestrator/Orchestrator.js";
 import {
@@ -20,6 +21,7 @@ import {
     type HarnessRuntimeState,
 } from "./RuntimeState.js";
 import { HarnessDaemonServer, type StartedHarnessDaemonServer } from "./server/Server.js";
+import { isValidWebDistDir, readWebDistPointer } from "./server/StaticAssets.js";
 import { EventStore } from "./storage/EventStore.js";
 const execFileAsync = promisify(execFile);
 export const DEFAULT_HARNESS_PORT = 17920;
@@ -113,56 +115,172 @@ export function parseDaemonCliArgs(
         }),
     };
 }
-export async function startHarnessDaemon(options: DaemonCliOptions): Promise<RunningHarnessDaemon> {
-    const store = new EventStore({ dbPath: join(options.dataDir, "harness.db") });
-    const controlConnector = new ControlIpcConnector(
-        compactObj({ controlUrl: options.controlUrl, controlToken: options.controlToken }),
-    );
-    await controlConnector.probe().catch(() => false);
-    const orchestrator = new HarnessOrchestrator({
-        store,
-        controlClient: controlConnector,
-        dataDir: options.dataDir,
-    });
-    await orchestrator.start();
-    const gatewayToken = options.gatewayToken ?? randomBytes(18).toString("base64url");
-    const maxAttempts = options.portExplicit ? 1 : 20;
-    let server: StartedHarnessDaemonServer | undefined;
-    let lastError: unknown;
-    for (let offset = 0; offset < maxAttempts; offset += 1) {
+export interface DaemonLockHandle {
+    readonly lockPath: string;
+    release(): Promise<void>;
+    releaseSync(): void;
+}
+export const getDaemonLockPath = (dataDir: string): string => join(resolve(dataDir), "daemon.lock");
+interface DaemonLockRecord {
+    readonly pid: number;
+    readonly startedAt: string;
+}
+function parseDaemonLockRecord(raw: string): DaemonLockRecord | undefined {
+    try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (
+            isRecord(parsed) &&
+            typeof parsed.pid === "number" &&
+            Number.isInteger(parsed.pid) &&
+            parsed.pid > 0 &&
+            typeof parsed.startedAt === "string"
+        ) {
+            return { pid: parsed.pid, startedAt: parsed.startedAt };
+        }
+    } catch {
+        // corrupt or partially written lockfile
+    }
+    return undefined;
+}
+export async function acquireDaemonLock(dataDir: string): Promise<DaemonLockHandle> {
+    const resolvedDir = resolve(dataDir);
+    const lockPath = getDaemonLockPath(resolvedDir);
+    await mkdir(resolvedDir, { recursive: true });
+    const record: DaemonLockRecord = { pid: process.pid, startedAt: new Date().toISOString() };
+    const payload = `${JSON.stringify(record)}\n`;
+    const maxAttempts = 4;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
         try {
-            server = await new HarnessDaemonServer({
-                orchestrator,
-                host: options.host,
-                port: options.port === 0 ? 0 : options.port + offset,
-                dataDir: options.dataDir,
-                ...compactObj({
-                    gatewayToken: gatewayToken || undefined,
-                    webDistDir: options.webDistDir,
-                }),
-            }).start();
-            break;
+            const fh = await open(lockPath, "wx", 0o600);
+            try {
+                await fh.writeFile(payload, "utf8");
+            } finally {
+                await fh.close();
+            }
+            let released = false;
+            const releaseSync = () => {
+                if (released) return;
+                released = true;
+                try {
+                    const current = parseDaemonLockRecord(readFileSync(lockPath, "utf8"));
+                    if (current && current.pid !== record.pid) return;
+                    unlinkSync(lockPath);
+                } catch {
+                    // already removed or inaccessible
+                }
+            };
+            const release = async () => {
+                if (released) return;
+                released = true;
+                try {
+                    const current = parseDaemonLockRecord(await readFile(lockPath, "utf8"));
+                    if (current && current.pid !== record.pid) return;
+                } catch {
+                    // missing or corrupt
+                }
+                await unlink(lockPath).catch(() => undefined);
+            };
+            return { lockPath, release, releaseSync };
         } catch (err) {
-            lastError = err;
-            if (
-                (err as NodeJS.ErrnoException | undefined)?.code !== "EADDRINUSE" ||
-                offset + 1 >= maxAttempts
-            )
-                throw err;
+            if ((err as NodeJS.ErrnoException | undefined)?.code !== "EEXIST") throw err;
+            let raw: string | undefined;
+            try {
+                raw = await readFile(lockPath, "utf8");
+            } catch (readErr) {
+                if ((readErr as NodeJS.ErrnoException | undefined)?.code === "ENOENT") continue;
+                throw readErr;
+            }
+            let existing = parseDaemonLockRecord(raw);
+            if (!existing) {
+                // Brief pause in case a concurrent process is between open("wx") and writeFile().
+                const fileStat = await stat(lockPath).catch(() => undefined);
+                if (fileStat && Date.now() - fileStat.mtimeMs < 1_000) {
+                    await new Promise((r) => setTimeout(r, 50));
+                    const retried = await readFile(lockPath, "utf8").catch(() => undefined);
+                    if (retried === undefined) continue;
+                    existing = parseDaemonLockRecord(retried);
+                }
+            }
+            if (existing && isProcessAlive(existing.pid)) {
+                throw new Error(
+                    `Another Harness daemon is already running for ${resolvedDir} (pid ${existing.pid}, started ${existing.startedAt}).`,
+                );
+            }
+            await unlink(lockPath).catch(() => undefined);
         }
     }
-    if (!server) throw lastError ?? new Error("Failed to bind Harness daemon HTTP server.");
-    await writeRuntimeState(options.dataDir, {
-        pid: process.pid,
-        host: server.host,
-        port: server.port,
-        url: server.url,
-        wsUrl: server.wsUrl,
-        rpcUrl: server.rpcUrl,
-        dataDir: options.dataDir,
-        startedAt: new Date().toISOString(),
-        ...compactObj({ token: server.gatewayToken }),
-    });
+    throw new Error(`Failed to acquire Harness daemon lock at ${lockPath}.`);
+}
+export async function startHarnessDaemon(options: DaemonCliOptions): Promise<RunningHarnessDaemon> {
+    const lock = await acquireDaemonLock(options.dataDir);
+    let store: EventStore | undefined;
+    let controlConnector: ControlIpcConnector | undefined;
+    let orchestrator: HarnessOrchestrator | undefined;
+    let server: StartedHarnessDaemonServer | undefined;
+    try {
+        const pointerWebDist = await readWebDistPointer(options.dataDir).catch(() => undefined);
+        const effectiveWebDistDir =
+            pointerWebDist && isValidWebDistDir(pointerWebDist)
+                ? pointerWebDist
+                : options.webDistDir;
+        store = new EventStore({ dbPath: join(options.dataDir, "harness.db") });
+        controlConnector = new ControlIpcConnector(
+            compactObj({ controlUrl: options.controlUrl, controlToken: options.controlToken }),
+        );
+        await controlConnector.probe().catch(() => false);
+        orchestrator = new HarnessOrchestrator({
+            store,
+            controlClient: controlConnector,
+            dataDir: options.dataDir,
+        });
+        await orchestrator.start();
+        const gatewayToken = options.gatewayToken ?? randomBytes(18).toString("base64url");
+        const maxAttempts = options.portExplicit ? 1 : 20;
+        let lastError: unknown;
+        for (let offset = 0; offset < maxAttempts; offset += 1) {
+            try {
+                server = await new HarnessDaemonServer({
+                    orchestrator,
+                    host: options.host,
+                    port: options.port === 0 ? 0 : options.port + offset,
+                    dataDir: options.dataDir,
+                    ...compactObj({
+                        gatewayToken: gatewayToken || undefined,
+                        webDistDir: effectiveWebDistDir,
+                    }),
+                }).start();
+                break;
+            } catch (err) {
+                lastError = err;
+                if (
+                    (err as NodeJS.ErrnoException | undefined)?.code !== "EADDRINUSE" ||
+                    offset + 1 >= maxAttempts
+                )
+                    throw err;
+            }
+        }
+        if (!server) throw lastError ?? new Error("Failed to bind Harness daemon HTTP server.");
+        await writeRuntimeState(options.dataDir, {
+            pid: process.pid,
+            host: server.host,
+            port: server.port,
+            url: server.url,
+            wsUrl: server.wsUrl,
+            rpcUrl: server.rpcUrl,
+            dataDir: options.dataDir,
+            startedAt: new Date().toISOString(),
+            ...compactObj({ token: server.gatewayToken }),
+        });
+    } catch (err) {
+        await server?.close().catch(() => undefined);
+        await orchestrator?.close().catch(() => undefined);
+        await controlConnector?.close().catch(() => undefined);
+        store?.close();
+        await lock.release().catch(() => undefined);
+        throw err;
+    }
+    const onProcessExit = () => lock.releaseSync();
+    process.once("exit", onProcessExit);
     let closed = false;
     return {
         store,
@@ -172,11 +290,13 @@ export async function startHarnessDaemon(options: DaemonCliOptions): Promise<Run
         close: async () => {
             if (closed) return;
             closed = true;
+            process.off("exit", onProcessExit);
             await removeRuntimeState(options.dataDir, process.pid).catch(() => undefined);
             await server.close();
             await orchestrator.close();
             await controlConnector.close().catch(() => undefined);
             store.close();
+            await lock.release().catch(() => undefined);
         },
     };
 }
@@ -384,13 +504,32 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
         if (options.openBrowser) openExternalUrl(webUrl);
     }
     let shuttingDown = false;
+    const onSighup = () => {
+        if (shuttingDown) return;
+        void daemon.server
+            .reloadWebDist()
+            .then((reloadedDir) => {
+                if (!options.jsonReady) {
+                    process.stderr.write(
+                        `[devshell-harness] received SIGHUP, reloaded WebUI assets (${reloadedDir ?? "disabled"}).\n`,
+                    );
+                }
+            })
+            .catch((err) => {
+                process.stderr.write(
+                    `[devshell-harness] SIGHUP WebUI reload failed: ${formatErrorMessage(err)}\n`,
+                );
+            });
+    };
     const shutdown = (reason: string) => {
         if (shuttingDown) return;
         shuttingDown = true;
+        if (process.platform !== "win32") process.off("SIGHUP", onSighup);
         if (!options.jsonReady)
             process.stderr.write(`[devshell-harness] received ${reason}, shutting down...\n`);
         void daemon.close().finally(() => process.exit(0));
     };
+    if (process.platform !== "win32") process.on("SIGHUP", onSighup);
     process.once("SIGINT", () => shutdown("SIGINT"));
     process.once("SIGTERM", () => shutdown("SIGTERM"));
     if (options.watchStdin) {

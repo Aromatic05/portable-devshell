@@ -12,7 +12,7 @@ import { TerminalSessionManager } from "../services/TerminalSessionManager.js";
 
 import * as H from "./HttpUtils.js";
 import { createApiApp } from "./routes/ApiRouter.js";
-import { StaticAssetServer } from "./StaticAssets.js";
+import { readWebDistPointer, StaticAssetServer } from "./StaticAssets.js";
 import { ClientHub } from "./ws/ClientHub.js";
 import {
     HARNESS_DEVSHELL_RPC_SUBPROTOCOL,
@@ -45,6 +45,7 @@ export interface StartedHarnessDaemonServer {
     readonly terminalUrl: string;
     readonly mcpBridgeUrl: string;
     readonly gatewayToken?: string;
+    reloadWebDist(webDistDir?: string): Promise<string | undefined>;
     close(): Promise<void>;
 }
 
@@ -88,6 +89,16 @@ export class HarnessDaemonServer {
             serverVersion: DAEMON_SERVER_VERSION,
             startedAt: this.#startedAt,
             isAuthorized: (req, url) => this.#isAuthorized(req, url),
+            ...(this.#staticAssets
+                ? {
+                      reloadWebDist: async (dir?: string) => {
+                          const updated = await this.reloadWebDist(dir);
+                          if (!updated)
+                              throw new Error("Static WebUI asset server is not enabled.");
+                          return updated;
+                      },
+                  }
+                : {}),
         });
         const httpServer = createServer(
             getRequestListener(app.fetch, { overrideGlobalObjects: false }),
@@ -186,8 +197,19 @@ export class HarnessDaemonServer {
             terminalUrl: `ws://${h}:${port}/terminal`,
             mcpBridgeUrl,
             ...compactObj({ gatewayToken: this.#gatewayToken }),
+            reloadWebDist: async (webDistDir?: string) => await this.reloadWebDist(webDistDir),
             close: async () => await this.close(),
         };
+    }
+
+    async reloadWebDist(webDistDir?: string): Promise<string | undefined> {
+        if (!this.#staticAssets) return undefined;
+        const explicit = webDistDir?.trim();
+        if (explicit) return this.#staticAssets.setRootDir(explicit);
+        const pointer = await readWebDistPointer(this.#dataDir);
+        if (pointer !== undefined) return this.#staticAssets.setRootDir(pointer);
+        this.#staticAssets.clear();
+        return this.#staticAssets.getRootDir();
     }
 
     async close(): Promise<void> {

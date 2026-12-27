@@ -27,6 +27,24 @@ const VAULT_SECRET_KEYS = [
     "GEMINI_API_KEY",
 ] as const;
 
+const RESERVED_VAULT_SECRET_KEYS = new Set<string>([
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "DYLD_INSERT_LIBRARIES",
+    "DYLD_LIBRARY_PATH",
+    "TSX_TSCONFIG_PATH",
+    DAEMON_ENTRY_ENV,
+    WEB_DIST_ENV,
+    GATEWAY_TOKEN_ENV,
+]);
+
 const INHERITED_ENV_KEYS = [
     "PORTABLE_DEVSHELL_HOME",
     "XDG_RUNTIME_DIR",
@@ -215,8 +233,31 @@ export class HarnessDaemonSupervisor {
 
     async #readVaultSecrets(): Promise<Record<string, string>> {
         if (!this.#options.secrets) return {};
+        const candidateKeys = new Set<string>(VAULT_SECRET_KEYS);
+        try {
+            if (typeof this.#options.secrets.list === "function") {
+                const listed = await this.#options.secrets.list();
+                if (Array.isArray(listed)) {
+                    for (const entry of listed) {
+                        const rawKey =
+                            typeof entry === "string"
+                                ? entry
+                                : typeof entry === "object" && entry !== null && "key" in entry
+                                  ? (entry as { key?: unknown }).key
+                                  : undefined;
+                        if (typeof rawKey === "string") {
+                            const trimmed = rawKey.trim();
+                            if (trimmed) candidateKeys.add(trimmed);
+                        }
+                    }
+                }
+            }
+        } catch {
+            // Older or mock hosts may not support secrets.list()
+        }
         const resolved: Record<string, string> = {};
-        for (const key of VAULT_SECRET_KEYS) {
+        for (const key of candidateKeys) {
+            if (!isSafeVaultSecretKey(key)) continue;
             try {
                 const record = await this.#options.secrets.get(key);
                 let value: string | undefined;
@@ -447,6 +488,14 @@ export class HarnessDaemonSupervisor {
             this.#state = "stopped";
         }
     }
+}
+
+function isSafeVaultSecretKey(key: string): boolean {
+    const trimmed = key.trim();
+    if (!trimmed || trimmed !== key) return false;
+    if (trimmed.includes("=") || trimmed.includes("\0")) return false;
+    if (RESERVED_VAULT_SECRET_KEYS.has(trimmed.toUpperCase())) return false;
+    return true;
 }
 
 function parseReadinessPort(line: string): number | undefined {
