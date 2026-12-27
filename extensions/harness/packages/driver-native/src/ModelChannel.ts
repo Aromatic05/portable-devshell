@@ -72,6 +72,7 @@ export interface ModelStreamRequest {
     approvalProfile?: C.ApprovalProfile;
     threadId?: string;
     maxTokens?: number;
+    promptCacheTtl?: "5m" | "1h";
     signal: AbortSignal;
 }
 export interface ModelChannel {
@@ -407,7 +408,15 @@ function extractReasoningSummary(item: Record<string, unknown>): string {
     return "";
 }
 
-function buildResponsesPayload(req: ModelStreamRequest): C.JsonObject {
+interface BuildResponsesPayloadOptions {
+    readonly stripEncryptedContent?: boolean;
+    readonly promptCacheRetention?: "in_memory" | "24h" | false;
+}
+
+function buildResponsesPayload(
+    req: ModelStreamRequest,
+    opts: BuildResponsesPayloadOptions = {},
+): C.JsonObject {
     const sys: string[] = [];
     const input: C.JsonValue[] = [];
     for (const m of req.messages) {
@@ -424,7 +433,14 @@ function buildResponsesPayload(req: ModelStreamRequest): C.JsonObject {
             input.push({ type: "message", role: "user", content });
         } else if (m.role === "assistant") {
             for (const b of m.thinkingBlocks ?? [])
-                if (b.type === "thinking" && b.providerData?.type === "reasoning")
+                if (
+                    b.type === "thinking" &&
+                    b.providerData?.type === "reasoning" &&
+                    !(
+                        opts.stripEncryptedContent &&
+                        typeof b.providerData.encrypted_content === "string"
+                    )
+                )
                     input.push(b.providerData);
             if (m.content) input.push({ type: "message", role: "assistant", content: m.content });
             for (const c of m.toolCalls ?? [])
@@ -452,6 +468,12 @@ function buildResponsesPayload(req: ModelStreamRequest): C.JsonObject {
               parameters: t.inputSchema,
           }))
         : undefined;
+    const retention =
+        opts.promptCacheRetention === false
+            ? undefined
+            : req.threadId
+              ? (opts.promptCacheRetention ?? "24h")
+              : undefined;
     return {
         model: req.model,
         store: false,
@@ -459,6 +481,7 @@ function buildResponsesPayload(req: ModelStreamRequest): C.JsonObject {
         include: ["reasoning.encrypted_content"],
         ...compactObj({
             prompt_cache_key: req.threadId || undefined,
+            prompt_cache_retention: retention,
             reasoning: effort ? { effort } : undefined,
             max_output_tokens: posNum(req.maxTokens),
             instructions: sys.length ? sys.join("\n\n") : undefined,
@@ -739,11 +762,13 @@ async function* parseOpenAiChatSse(
 export interface OpenAiResponsesChannelOptions extends HttpChannelConfig {
     mode?: "responses" | "chat";
     fallbackToChatOnNotFound?: boolean;
+    promptCacheRetention?: "in_memory" | "24h" | false;
 }
 
 export class OpenAiResponsesChannel implements ModelChannel {
     private readonly baseUrl: string;
     private readonly cfg: OpenAiResponsesChannelOptions;
+    private disableCacheRetention = false;
     constructor(options: OpenAiResponsesChannelOptions = {}) {
         this.baseUrl = options.baseUrl ?? "https://api.openai.com/v1";
         this.cfg = options;
@@ -762,17 +787,63 @@ export class OpenAiResponsesChannel implements ModelChannel {
                 parse: parseOpenAiChatSse,
             });
         if (this.cfg.mode === "chat") return yield* runChat();
+
         let fallback = false;
-        yield* runHttpSse(this.cfg, {
-            url: buildEndpoint(this.baseUrl, "responses"),
-            headers,
-            body: buildResponsesPayload(req),
-            label: "OpenAI Responses API",
-            signal: req.signal,
-            parse: parseOpenAiResponsesSse,
-            onNotFound:
-                this.cfg.fallbackToChatOnNotFound !== false ? () => (fallback = true) : undefined,
-        });
+        let stripEncryptedContent = false;
+        let disableRetention =
+            this.disableCacheRetention || this.cfg.promptCacheRetention === false;
+
+        for (let recovery = 0; recovery < 3; recovery += 1) {
+            const body = buildResponsesPayload(req, {
+                stripEncryptedContent,
+                promptCacheRetention: disableRetention ? false : this.cfg.promptCacheRetention,
+            });
+            let yieldedAny = false;
+            try {
+                for await (const chunk of runHttpSse(this.cfg, {
+                    url: buildEndpoint(this.baseUrl, "responses"),
+                    headers,
+                    body,
+                    label: "OpenAI Responses API",
+                    signal: req.signal,
+                    parse: parseOpenAiResponsesSse,
+                    onNotFound:
+                        this.cfg.fallbackToChatOnNotFound !== false
+                            ? () => (fallback = true)
+                            : undefined,
+                })) {
+                    yieldedAny = true;
+                    yield chunk;
+                }
+                break;
+            } catch (err: unknown) {
+                if (!yieldedAny && err instanceof E.ModelProviderError && err.status === 400) {
+                    const hasEncrypted =
+                        Array.isArray(body.input) &&
+                        body.input.some(
+                            (it) => isRecord(it) && typeof it.encrypted_content === "string",
+                        );
+                    if (
+                        !stripEncryptedContent &&
+                        hasEncrypted &&
+                        /invalid_encrypted_content/iu.test(err.message)
+                    ) {
+                        stripEncryptedContent = true;
+                        continue;
+                    }
+                    if (
+                        !disableRetention &&
+                        "prompt_cache_retention" in body &&
+                        /prompt_cache_retention/iu.test(err.message)
+                    ) {
+                        disableRetention = true;
+                        this.disableCacheRetention = true;
+                        continue;
+                    }
+                }
+                throw err;
+            }
+        }
         if (fallback) yield* runChat();
     }
 }
@@ -785,10 +856,20 @@ const ANTHROPIC_BUDGET: Readonly<Record<Exclude<C.ReasoningEffort, "none">, numb
     max: 32768,
 };
 
+function isAnthropicAdaptiveThinkingModel(model: string): boolean {
+    const normalized = model.trim().toLowerCase().split("/").pop() ?? "";
+    return /claude-(?:(?:opus|sonnet|haiku)-)?4[.-](?:[6-9]|\d{2,})\b/u.test(normalized);
+}
+
+const mapAnthropicAdaptiveEffort = (
+    effort: Exclude<C.ReasoningEffort, "none">,
+): "low" | "medium" | "high" | "max" => (effort === "xhigh" ? "max" : effort);
+
 export interface AnthropicMessagesChannelOptions extends HttpChannelConfig {
     anthropicVersion?: string;
     maxTokens?: number;
     thinkingBudgetTokens?: number;
+    promptCacheTtl?: "5m" | "1h";
 }
 type AnthropicBlock =
     | {
@@ -805,6 +886,7 @@ function buildAnthropicPayload(
     req: ModelStreamRequest,
     defaultMax: number,
     defaultBudget?: number,
+    defaultCacheTtl?: "5m" | "1h",
 ): C.JsonObject {
     const sys: C.JsonObject[] = [];
     const messages: Array<{ role: "user" | "assistant"; content: C.JsonObject[] }> = [];
@@ -864,30 +946,53 @@ function buildAnthropicPayload(
             ]);
     }
 
-    if (sys.length) sys[sys.length - 1].cache_control = EPHEMERAL;
+    const ttl = req.promptCacheTtl ?? defaultCacheTtl;
+    const cc: C.JsonObject = ttl === "1h" ? { type: "ephemeral", ttl: "1h" } : EPHEMERAL;
+
+    if (sys.length) {
+        sys[0].cache_control = cc;
+        if (sys.length > 1) sys[sys.length - 1].cache_control = cc;
+    }
     for (let i = messages.length - 1; i >= 0; i -= 1) {
         if (messages[i].role !== "user" || !messages[i].content.length) continue;
         const last = messages[i].content[messages[i].content.length - 1];
         if (["text", "image", "tool_result"].includes(asString(last.type) ?? ""))
-            last.cache_control = EPHEMERAL;
+            last.cache_control = cc;
         break;
     }
 
-    let budget =
-        req.reasoningEffort === "none"
-            ? undefined
-            : req.reasoningEffort
-              ? ANTHROPIC_BUDGET[req.reasoningEffort]
-              : posNum(defaultBudget);
     const baseMax = posNum(req.maxTokens) ?? defaultMax;
-    const maxTokens = budget ? Math.min(64_000, Math.max(baseMax, budget + 4096)) : baseMax;
-    if (budget) budget = Math.min(budget, Math.max(1024, maxTokens - 1024));
+    const useAdaptive = isAnthropicAdaptiveThinkingModel(req.model);
+    let thinking: C.JsonObject | undefined;
+    let outputConfig: C.JsonObject | undefined;
+    let maxTokens = baseMax;
+
+    if (req.reasoningEffort !== "none") {
+        if (useAdaptive) {
+            if (req.reasoningEffort) {
+                thinking = { type: "adaptive" };
+                outputConfig = { effort: mapAnthropicAdaptiveEffort(req.reasoningEffort) };
+            } else if (posNum(defaultBudget)) {
+                thinking = { type: "adaptive" };
+            }
+        } else {
+            let budget = req.reasoningEffort
+                ? ANTHROPIC_BUDGET[req.reasoningEffort]
+                : posNum(defaultBudget);
+            if (budget) {
+                maxTokens = Math.min(64_000, Math.max(baseMax, budget + 4096));
+                budget = Math.min(budget, Math.max(1024, maxTokens - 1024));
+                thinking = { type: "enabled", budget_tokens: budget };
+            }
+        }
+    }
+
     const tools: C.JsonObject[] | undefined = req.tools.length
         ? req.tools.map((t, i) => ({
               name: t.name,
               description: t.description,
               input_schema: t.inputSchema,
-              ...(i === req.tools.length - 1 ? { cache_control: EPHEMERAL } : {}),
+              ...(i === req.tools.length - 1 ? { cache_control: cc } : {}),
           }))
         : undefined;
 
@@ -896,7 +1001,8 @@ function buildAnthropicPayload(
         max_tokens: maxTokens,
         stream: true,
         ...compactObj({
-            thinking: budget ? { type: "enabled", budget_tokens: budget } : undefined,
+            thinking,
+            output_config: outputConfig,
             system: sys.length ? sys : undefined,
             tools,
         }),
@@ -1024,6 +1130,7 @@ export class AnthropicMessagesChannel implements ModelChannel {
                 req,
                 this.cfg.maxTokens ?? DEFAULT_ANTHROPIC_MAX_TOKENS,
                 this.cfg.thinkingBudgetTokens,
+                this.cfg.promptCacheTtl,
             ),
             label: "Anthropic Messages API",
             signal: req.signal,

@@ -1,6 +1,8 @@
 import type * as C from "@portable-devshell/harness-contracts";
 import {
+    asString,
     compactObj,
+    isRecord,
     loadAttachmentImageBase64Sync,
     type DriverToolDescriptor,
 } from "@portable-devshell/harness-driver-core";
@@ -31,6 +33,73 @@ export interface AssistantStepReplayMetadata {
     readonly thinkingBlocks?: readonly CompiledReasoningBlock[];
     readonly reasoningContent?: string;
     readonly toolCallItemId?: string;
+}
+
+export function serializeReplayMetadata(
+    meta: AssistantStepReplayMetadata | undefined,
+): Record<string, C.JsonValue> | undefined {
+    if (!meta) return undefined;
+    const thinkingBlocks: C.JsonValue[] | undefined = meta.thinkingBlocks?.length
+        ? meta.thinkingBlocks.map((b): C.JsonObject =>
+              b.type === "redacted_thinking"
+                  ? { type: "redacted_thinking", data: b.data }
+                  : {
+                        type: "thinking",
+                        thinking: b.thinking,
+                        ...compactObj({ signature: b.signature, providerData: b.providerData }),
+                    },
+          )
+        : undefined;
+    const out = compactObj({
+        groupKey: meta.groupKey,
+        thinkingBlocks,
+        reasoningContent: meta.reasoningContent,
+        toolCallItemId: meta.toolCallItemId,
+    }) as Record<string, C.JsonValue>;
+    return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function deserializeReplayMetadata(
+    raw: Record<string, C.JsonValue> | undefined,
+): AssistantStepReplayMetadata | undefined {
+    if (!raw || !isRecord(raw)) return undefined;
+    const groupKey = asString(raw.groupKey)?.trim() || undefined;
+    const reasoningContent =
+        typeof raw.reasoningContent === "string" && raw.reasoningContent.length > 0
+            ? raw.reasoningContent
+            : undefined;
+    const toolCallItemId = asString(raw.toolCallItemId)?.trim() || undefined;
+    const thinkingBlocks: CompiledReasoningBlock[] = [];
+    if (Array.isArray(raw.thinkingBlocks)) {
+        for (const entry of raw.thinkingBlocks) {
+            if (!isRecord(entry)) continue;
+            const kind = asString(entry.type);
+            if (kind === "redacted_thinking" && typeof entry.data === "string") {
+                thinkingBlocks.push({ type: "redacted_thinking", data: entry.data });
+            } else if (kind === "thinking") {
+                const thinking = typeof entry.thinking === "string" ? entry.thinking : "";
+                const signature =
+                    typeof entry.signature === "string" && entry.signature.length > 0
+                        ? entry.signature
+                        : undefined;
+                const providerData = isRecord(entry.providerData)
+                    ? (entry.providerData as C.JsonObject)
+                    : undefined;
+                thinkingBlocks.push({
+                    type: "thinking",
+                    thinking,
+                    ...compactObj({ signature, providerData }),
+                });
+            }
+        }
+    }
+    const result: AssistantStepReplayMetadata = compactObj({
+        groupKey,
+        thinkingBlocks: thinkingBlocks.length > 0 ? thinkingBlocks : undefined,
+        reasoningContent,
+        toolCallItemId,
+    });
+    return Object.keys(result).length > 0 ? result : undefined;
 }
 export interface DynamicBudgetOptions {
     contextWindow?: number;
@@ -198,6 +267,11 @@ function groupHistory(
 ): Array<{ readonly startIndex: number; messages: CompiledMessage[] }> {
     const groups: Array<{ readonly startIndex: number; messages: CompiledMessage[] }> = [];
     const sameGrp = (a?: string, b?: string) => !a || !b || a === b;
+    const getMeta = (item: C.StepItem): AssistantStepReplayMetadata | undefined =>
+        metaMap?.get(item.id) ??
+        ((item.kind === "thinking" || item.kind === "tool_call") && item.replayMeta
+            ? deserializeReplayMetadata(item.replayMeta)
+            : undefined);
 
     for (let i = 0; i < history.length;) {
         const it = history[i];
@@ -231,7 +305,7 @@ function groupHistory(
         const startIndex = i;
         const blocks: CompiledReasoningBlock[] = [];
         let reasoning: string | undefined;
-        let gKey = metaMap?.get(it.id)?.groupKey;
+        let gKey = getMeta(it)?.groupKey;
         const addMeta = (m?: AssistantStepReplayMetadata, join = true) => {
             if (m?.thinkingBlocks) blocks.push(...m.thinkingBlocks);
             if (m?.reasoningContent)
@@ -243,13 +317,13 @@ function groupHistory(
 
         if (it.kind === "thinking") {
             while (i < history.length && history[i].kind === "thinking") {
-                const m = metaMap?.get(history[i].id);
+                const m = getMeta(history[i]);
                 if (!sameGrp(gKey, m?.groupKey)) break;
                 addMeta(m, true);
                 i += 1;
             }
             const f = history[i];
-            const fm = f ? metaMap?.get(f.id) : undefined;
+            const fm = f ? getMeta(f) : undefined;
             if (
                 !f ||
                 (f.kind !== "assistant_message" && f.kind !== "tool_call") ||
@@ -266,13 +340,13 @@ function groupHistory(
         const msg = history[i];
         if (msg?.kind === "assistant_message") {
             text = msg.text;
-            addMeta(metaMap?.get(msg.id), true);
+            addMeta(getMeta(msg), true);
             i += 1;
         }
         const tools: C.ToolCallStepItem[] = [];
         while (i < history.length) {
             const c = history[i];
-            const cm = c.kind === "tool_call" ? metaMap?.get(c.id) : undefined;
+            const cm = c.kind === "tool_call" ? getMeta(c) : undefined;
             if (c.kind !== "tool_call" || c.turnId !== it.turnId || !sameGrp(gKey, cm?.groupKey))
                 break;
             gKey ??= cm?.groupKey;
@@ -283,7 +357,7 @@ function groupHistory(
 
         const toolCalls = tools.map((tc) => ({
             id: tc.callId,
-            ...compactObj({ itemId: metaMap?.get(tc.id)?.toolCallItemId }),
+            ...compactObj({ itemId: getMeta(tc)?.toolCallItemId }),
             name: tc.toolName.startsWith("tool_call -> ") ? "tool_call" : tc.toolName,
             arguments: tc.input,
         }));

@@ -3,6 +3,8 @@ import * as Core from "@portable-devshell/harness-driver-core";
 
 import {
     compileContext,
+    deserializeReplayMetadata,
+    serializeReplayMetadata,
     serializeTranscript,
     summarizeForCompaction,
     type AssistantStepReplayMetadata,
@@ -18,6 +20,7 @@ import {
     type ModelStreamChunk,
 } from "./ModelChannel.js";
 import * as E from "./ModelErrors.js";
+import { validateAndCoerceToolArgs } from "./SchemaValidator.js";
 import { buildNativeSystemPrompt } from "./SystemPrompt.js";
 
 export const NATIVE_DRIVER_CAPABILITIES: C.DriverCapabilities = {
@@ -202,7 +205,14 @@ type TurnState = {
         cacheExp?: string;
         outTok: number;
     };
-    doom: { callSig: string; calls: number; errSig: string; errs: number };
+    doom: {
+        callSig: string;
+        calls: number;
+        errSig: string;
+        errs: number;
+        recentSigs: string[];
+        guardTriggers: number;
+    };
 };
 
 const proxiedName = (name: string, input?: C.JsonValue) =>
@@ -377,19 +387,50 @@ function stableJson(v: C.JsonValue): string {
         .join(",")}}`;
 }
 
+const PATCH_FILE_OP_RE = /^\*\*\*\s+(?:(?:Update|Add|Delete|Rewrite)\s+File|Move\s+to):\s*(.+)$/gmu;
+
+function extractPatchPaths(raw: unknown, out: Set<string>): void {
+    if (typeof raw === "string") {
+        for (const m of raw.matchAll(PATCH_FILE_OP_RE)) {
+            if (m[1]?.trim()) out.add(m[1].trim());
+        }
+        return;
+    }
+    if (Array.isArray(raw)) {
+        for (const entry of raw) extractPatchPaths(entry, out);
+        return;
+    }
+    if (Core.isRecord(raw)) {
+        for (const key of ["path", "filePath", "file_path", "moveTo", "move_to"] as const) {
+            const p = Core.asOptionalString(raw[key]);
+            if (p) out.add(p);
+        }
+    }
+}
+
 function formatFileOpsAppendix(history: readonly C.StepItem[]): string {
     const read = new Set<string>();
     const mod = new Set<string>();
     for (const it of history) {
         if (it.kind === "tool_call" && it.status === "completed" && Core.isRecord(it.input)) {
-            const path = Core.asOptionalString(it.input.path);
-            if (it.toolName === "ds_file_read" && path) read.add(path);
-            else if (it.toolName === "ds_file_edit") {
+            const path = Core.pickString(it.input, "path", "filePath", "file_path");
+            if (it.toolName === "ds_file_read") {
+                if (path) read.add(path);
+                if (Array.isArray(it.input.files)) {
+                    for (const f of it.input.files) {
+                        const fp =
+                            typeof f === "string"
+                                ? f.trim()
+                                : Core.isRecord(f)
+                                  ? Core.pickString(f, "path", "filePath", "file_path")
+                                  : undefined;
+                        if (fp) read.add(fp);
+                    }
+                }
+            } else if (it.toolName === "ds_file_edit") {
                 if (path) mod.add(path);
-                for (const m of (Core.asString(it.input.patch) ?? "").matchAll(
-                    /^\*\*\* (?:Update|Add|Delete) File:\s*(.+)$/gmu,
-                ))
-                    if (m[1]?.trim()) mod.add(m[1].trim());
+                extractPatchPaths(it.input.patch, mod);
+                extractPatchPaths(it.input.changes, mod);
             }
         } else if (it.kind === "diff_summary") it.files.forEach((f) => f.path && mod.add(f.path));
     }
@@ -441,28 +482,97 @@ async function runAskUser(
     }
 }
 
-function updateDoomLoop(s: TurnState["doom"], o: ToolOutcome): string | undefined {
+const MAX_DOOM_GUARD_TRIGGERS = 3;
+
+function updateDoomLoop(
+    s: TurnState["doom"],
+    o: ToolOutcome,
+): { readonly message: string; readonly fatal: boolean } | undefined {
     const eff = proxiedName(o.call.name, o.call.arguments) ?? o.call.name;
-    if (DOOM_EXEMPT.has(eff)) [s.callSig, s.calls] = ["", 0];
-    else {
+    let triggerMsg: string | undefined;
+
+    if (DOOM_EXEMPT.has(eff)) {
+        [s.callSig, s.calls] = ["", 0];
+        s.recentSigs.length = 0;
+    } else {
         const sig = `${o.call.name}:${stableJson(o.call.arguments)}`;
         [s.calls, s.callSig] = [sig === s.callSig ? s.calls + 1 : 1, sig];
+        s.recentSigs.push(sig);
+        if (s.recentSigs.length > 4) s.recentSigs.shift();
     }
     if (o.errorText && o.status === "failed") {
         const sig = `${o.call.name}:${o.errorText.slice(0, 200)}`;
         [s.errs, s.errSig] = [sig === s.errSig ? s.errs + 1 : 1, sig];
     } else [s.errSig, s.errs] = ["", 0];
+
     if (s.calls >= 3) {
         const n = s.calls;
         s.calls = 0;
-        return `You repeated the exact same tool call "${o.call.name}" ${n} times in a row. Stop repeating it; analyze why it is not progressing, try a different approach, or explain the blocker to the user.`;
-    }
-    if (s.errs >= 3) {
+        s.recentSigs.length = 0;
+        triggerMsg = `You repeated the exact same tool call "${o.call.name}" ${n} times in a row. Stop repeating it; analyze why it is not progressing, try a different approach, or explain the blocker to the user.`;
+    } else if (
+        s.recentSigs.length === 4 &&
+        s.recentSigs[0] === s.recentSigs[2] &&
+        s.recentSigs[1] === s.recentSigs[3] &&
+        s.recentSigs[0] !== s.recentSigs[1]
+    ) {
+        const toolA = s.recentSigs[0]!.slice(0, s.recentSigs[0]!.indexOf(":"));
+        const toolB = s.recentSigs[1]!.slice(0, s.recentSigs[1]!.indexOf(":"));
+        s.calls = 0;
+        s.recentSigs.length = 0;
+        triggerMsg = `You are oscillating between the same two tool calls in a loop (${toolA} <-> ${toolB}). Stop repeating this cycle; analyze why it is not progressing, try a different approach, or explain the blocker to the user.`;
+    } else if (s.errs >= 3) {
         const n = s.errs;
         s.errs = 0;
-        return `Tool "${o.call.name}" failed with the same error ${n} consecutive times. Stop retrying the identical action; inspect the root cause, adjust your inputs/strategy, or report the blocker.`;
+        triggerMsg = `Tool "${o.call.name}" failed with the same error ${n} consecutive times. Stop retrying the identical action; inspect the root cause, adjust your inputs/strategy, or report the blocker.`;
     }
-    return undefined;
+
+    if (!triggerMsg) return undefined;
+    s.guardTriggers += 1;
+    if (s.guardTriggers >= MAX_DOOM_GUARD_TRIGGERS) {
+        return {
+            message: `Stopped turn after ${s.guardTriggers} repeated tool-loop guard triggers: ${triggerMsg}`,
+            fatal: true,
+        };
+    }
+    return {
+        message:
+            s.guardTriggers === MAX_DOOM_GUARD_TRIGGERS - 1
+                ? `FINAL WARNING: ${triggerMsg}`
+                : triggerMsg,
+        fatal: false,
+    };
+}
+
+function truncateLargestToolResults(history: C.StepItem[], startIdx: number): number {
+    const candidates: Array<{ idx: number; len: number; field: "output" | "error" }> = [];
+    for (let i = startIdx; i < history.length; i += 1) {
+        const item = history[i];
+        if (item.kind !== "tool_call") continue;
+        const outLen = item.output?.length ?? 0;
+        const errLen = item.error?.length ?? 0;
+        if (outLen > 512) candidates.push({ idx: i, len: outLen, field: "output" });
+        else if (errLen > 512) candidates.push({ idx: i, len: errLen, field: "error" });
+    }
+    if (candidates.length === 0) return 0;
+    candidates.sort((a, b) => b.len - a.len);
+    let truncatedCount = 0;
+    for (let c = 0; c < candidates.length; c += 1) {
+        const { idx, len, field } = candidates[c]!;
+        if (c > 0 && len <= 4_000) break;
+        const item = history[idx];
+        if (item.kind !== "tool_call") continue;
+        const raw = item[field] ?? "";
+        const target = Math.max(512, Math.min(2_048, Math.floor(raw.length * 0.25)));
+        if (raw.length <= target + 80) continue;
+        const head = Math.floor(target * 0.65);
+        const tail = target - head;
+        const omitted = raw.length - head - tail;
+        const next = `${raw.slice(0, head)}\n\n... [truncated ${omitted} chars due to context overflow] ...\n\n${raw.slice(raw.length - tail)}`;
+        history[idx] = { ...item, [field]: next };
+        truncatedCount += 1;
+    }
+    return truncatedCount;
 }
 
 function needsApproval(
@@ -527,13 +637,20 @@ async function streamStep(
 ) {
     const { emit, turnId, thread } = t.ctx;
     const maxRetries = Math.max(0, t.opts.maxRetries ?? E.DEFAULT_MAX_RETRIES);
+    let thinkRetry = 0;
+    let asstRetry = 0;
     for (let attempt = 0; ; attempt += 1) {
-        const sfx = attempt === 0 ? "" : `:r${attempt}`;
         const out = {
             aborted: false,
             overflowError: false,
-            thinkId: `${turnId}:thinking:${step}${sfx}`,
-            asstId: `${turnId}:assistant:${step}${sfx}`,
+            thinkId:
+                thinkRetry === 0
+                    ? `${turnId}:thinking:${step}`
+                    : `${turnId}:thinking:${step}:r${thinkRetry}`,
+            asstId:
+                asstRetry === 0
+                    ? `${turnId}:assistant:${step}`
+                    : `${turnId}:assistant:${step}:r${asstRetry}`,
             asstText: "",
             thinkText: "",
             thinkBlocks: [] as CompiledReasoningBlock[],
@@ -598,6 +715,11 @@ async function streamStep(
                 return { ...out, overflowError: true };
             const exhausted = err instanceof E.ModelProviderError && err.retriesExhausted === true;
             if (!exhausted && attempt < maxRetries && E.isRetryableModelError(err)) {
+                if (out.thinkText.length > 0) thinkRetry += 1;
+                if (out.asstText.length > 0) asstRetry += 1;
+                if (out.thinkText.length > 0 || out.asstText.length > 0) {
+                    emitWarn(t.ctx, "Stream interrupted mid-response; retrying step cleanly.");
+                }
                 const baseDelayMs = t.opts.retryBaseDelayMs ?? E.DEFAULT_RETRY_BASE_DELAY_MS;
                 await E.sleepWithAbort(
                     E.computeRetryDelayMs(err, attempt, { baseDelayMs }),
@@ -640,6 +762,15 @@ async function runTool(t: TurnState, call: PendingCall): Promise<ToolOutcome> {
                 ? `Tool "${p}" (via "${call.name}") is blocked in plan mode (read-only)`
                 : `Tool "${call.name}" is blocked in plan mode (read-only)`,
         });
+    }
+    if (desc?.inputSchema) {
+        const validated = validateAndCoerceToolArgs(desc.inputSchema, call.arguments);
+        if (!validated.ok) {
+            return done("failed", {
+                errorText: `Invalid arguments for tool "${call.name}": ${validated.errors.join("; ")}. Fix the arguments and retry.`,
+            });
+        }
+        call.arguments = validated.value;
     }
     if (needsApproval(t, call.name, desc, call.arguments)) {
         let allowed = false;
@@ -690,6 +821,7 @@ async function runStepTools(t: TurnState, calls: readonly PendingCall[], groupKe
     const { emit, turnId } = t.ctx;
     let shouldRefresh = false;
     let doomMsg: string | undefined;
+    let doomFatal = false;
 
     const emitStart = (c: PendingCall): C.ToolCallStepItem["source"] => {
         const source = t.toolMap.get(c.name)?.source ?? "bridge";
@@ -712,6 +844,11 @@ async function runStepTools(t: TurnState, calls: readonly PendingCall[], groupKe
                 : undefined;
         if (steps !== undefined) emit({ type: "plan_updated", steps });
         const id = `${turnId}:tool:${o.call.id}`;
+        const meta: AssistantStepReplayMetadata = {
+            groupKey,
+            ...Core.compactObj({ toolCallItemId: o.call.itemId }),
+        };
+        const replayMeta = serializeReplayMetadata(meta);
         addStep(t, {
             kind: "tool_call",
             id,
@@ -722,8 +859,9 @@ async function runStepTools(t: TurnState, calls: readonly PendingCall[], groupKe
             status: o.status,
             ...payload,
             durationMs: o.durationMs,
+            ...Core.compactObj({ replayMeta }),
         });
-        t.meta.set(id, { groupKey, ...Core.compactObj({ toolCallItemId: o.call.itemId }) });
+        t.meta.set(id, meta);
     };
     const canParallel = (c: PendingCall) =>
         !c.parseError &&
@@ -732,7 +870,7 @@ async function runStepTools(t: TurnState, calls: readonly PendingCall[], groupKe
         !needsApproval(t, c.name, t.toolMap.get(c.name), c.arguments);
 
     for (let idx = 0; idx < calls.length;) {
-        if (t.signal.aborted) return { aborted: true, shouldRefresh, doomMsg };
+        if (t.signal.aborted) return { aborted: true, shouldRefresh, doomMsg, doomFatal };
         if (t.steerQueue.length) {
             calls.slice(idx).forEach((call) =>
                 record({
@@ -761,15 +899,20 @@ async function runStepTools(t: TurnState, calls: readonly PendingCall[], groupKe
                     error: "Aborted",
                     durationMs: o.durationMs,
                 });
-                return { aborted: true, shouldRefresh, doomMsg };
+                return { aborted: true, shouldRefresh, doomMsg, doomFatal };
             }
             record(o);
             if (o.status === "completed" && REFRESH_TRIGGERS.has(o.call.name)) shouldRefresh = true;
-            doomMsg = updateDoomLoop(t.doom, o) ?? doomMsg;
+            const doom = updateDoomLoop(t.doom, o);
+            if (doom) {
+                doomMsg = doom.message;
+                if (doom.fatal) doomFatal = true;
+            }
         }
+        if (doomFatal) break;
         idx = end;
     }
-    return { aborted: false, shouldRefresh, doomMsg };
+    return { aborted: false, shouldRefresh, doomMsg, doomFatal };
 }
 
 export class NativeDriver implements Core.EngineDriver {
@@ -789,6 +932,7 @@ export class NativeDriver implements Core.EngineDriver {
         string,
         { readonly summary: string; readonly compactedUpToSeq: number }
     >();
+    private readonly threadReplayMeta = new Map<string, Map<string, AssistantStepReplayMetadata>>();
 
     constructor(options: NativeDriverOptions = {}) {
         this.options = options;
@@ -1082,6 +1226,7 @@ export class NativeDriver implements Core.EngineDriver {
         await this.abort(thread.id);
         this.threadCompactions.delete(thread.id);
         this.lastSeenHistory.delete(thread.id);
+        this.threadReplayMeta.delete(thread.id);
         return true;
     }
 
@@ -1090,6 +1235,7 @@ export class NativeDriver implements Core.EngineDriver {
         this.activeRuns.clear();
         this.threadCompactions.clear();
         this.lastSeenHistory.clear();
+        this.threadReplayMeta.clear();
     }
 
     async runTurn(
@@ -1132,8 +1278,21 @@ export class NativeDriver implements Core.EngineDriver {
             toolMap: new Map(),
             meta: new Map(),
             usage: { has: false, inTok: 0, totalInTok: 0, outTok: 0 },
-            doom: { callSig: "", calls: 0, errSig: "", errs: 0 },
+            doom: { callSig: "", calls: 0, errSig: "", errs: 0, recentSigs: [], guardTriggers: 0 },
         };
+        const cachedMeta = this.threadReplayMeta.get(ctx.thread.id);
+        if (cachedMeta) {
+            for (const [k, v] of cachedMeta) t.meta.set(k, v);
+        }
+        for (const item of ctx.history) {
+            if ((item.kind === "thinking" || item.kind === "tool_call") && item.replayMeta) {
+                const hydrated = deserializeReplayMetadata(item.replayMeta);
+                if (hydrated) t.meta.set(item.id, hydrated);
+            } else if (item.kind === "tool_call" && cachedMeta && !t.meta.has(item.id)) {
+                const byCallId = cachedMeta.get(`toolCall:${item.callId}`);
+                if (byCallId) t.meta.set(item.id, byCallId);
+            }
+        }
 
         let finalText = "";
         const finish = (
@@ -1239,17 +1398,27 @@ export class NativeDriver implements Core.EngineDriver {
                     type: "startup_phase",
                     phase: step === 0 ? "streaming" : `step_${step + 1}`,
                 });
-                const out = await streamStep(t, compiled.messages, step, overflowCount < 1);
+                const out = await streamStep(t, compiled.messages, step, overflowCount < 2);
                 if (out.aborted) return finish("aborted", { text: finalText || out.asstText });
                 if (out.overflowError) {
                     overflowCount += 1;
-                    emitWarn(
-                        ctx,
-                        "Context window exceeded; compacting earlier conversation history and retrying step.",
-                    );
                     const rem = t.history.length - prefixIdx;
                     const split =
                         rem > 2 ? Math.max(1, Math.floor(rem * 0.65)) : Math.max(0, rem - 1);
+                    if (overflowCount >= 2 || split === 0) {
+                        const truncated = truncateLargestToolResults(t.history, prefixIdx);
+                        emitWarn(
+                            ctx,
+                            truncated > 0
+                                ? `Context window exceeded; truncated ${truncated} oversized tool result(s) and retrying step.`
+                                : "Context window exceeded; reducing context budget and retrying step.",
+                        );
+                    } else {
+                        emitWarn(
+                            ctx,
+                            "Context window exceeded; compacting earlier conversation history and retrying step.",
+                        );
+                    }
                     if (split > 0) {
                         const slice = t.history.slice(prefixIdx, prefixIdx + split);
                         activeSummary = (
@@ -1277,8 +1446,11 @@ export class NativeDriver implements Core.EngineDriver {
                         }
                     }
                     budgetOverride = Math.max(
-                        8_000,
-                        Math.floor((budgetOverride ?? compiled.estimatedChars) * 0.6),
+                        overflowCount >= 2 ? 4_000 : 8_000,
+                        Math.floor(
+                            (budgetOverride ?? compiled.estimatedChars) *
+                                (overflowCount >= 2 ? 0.5 : 0.6),
+                        ),
                     );
                     step -= 1;
                     continue;
@@ -1287,14 +1459,20 @@ export class NativeDriver implements Core.EngineDriver {
                     emitWarn(ctx, `Model response stopped early (${out.incomplete}).`);
                 const groupKey = `${ctx.turnId}:step:${step}`;
                 if (out.thinkBlocks.length || out.thinkText) {
-                    addStep(t, { kind: "thinking", id: out.thinkId, text: out.thinkText });
-                    t.meta.set(out.thinkId, {
+                    const thinkMeta: AssistantStepReplayMetadata = {
                         groupKey,
                         ...Core.compactObj({
                             thinkingBlocks: out.thinkBlocks.length ? out.thinkBlocks : undefined,
                             reasoningContent: out.thinkText || undefined,
                         }),
+                    };
+                    addStep(t, {
+                        kind: "thinking",
+                        id: out.thinkId,
+                        text: out.thinkText,
+                        ...Core.compactObj({ replayMeta: serializeReplayMetadata(thinkMeta) }),
                     });
+                    t.meta.set(out.thinkId, thinkMeta);
                 }
                 if (out.asstText) {
                     finalText = out.asstText;
@@ -1321,6 +1499,7 @@ export class NativeDriver implements Core.EngineDriver {
                     await loadTools();
                 if (loop.doomMsg) {
                     emitWarn(ctx, loop.doomMsg);
+                    if (loop.doomFatal) return finish("failed", { error: loop.doomMsg });
                     addStep(t, {
                         kind: "user_message",
                         id: `${ctx.turnId}:doomguard:${step}`,
@@ -1346,7 +1525,20 @@ export class NativeDriver implements Core.EngineDriver {
                     [...t.history],
                     128,
                 );
-                if (evicted !== undefined) this.threadCompactions.delete(evicted);
+                if (evicted !== undefined) {
+                    this.threadCompactions.delete(evicted);
+                    this.threadReplayMeta.delete(evicted);
+                }
+            }
+            if (t.meta.size) {
+                const persisted = new Map(t.meta);
+                for (const item of t.history) {
+                    if (item.kind === "tool_call") {
+                        const m = t.meta.get(item.id);
+                        if (m) persisted.set(`toolCall:${item.callId}`, m);
+                    }
+                }
+                Core.setBoundedMapEntry(this.threadReplayMeta, ctx.thread.id, persisted, 128);
             }
         }
     }

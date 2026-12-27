@@ -1,9 +1,10 @@
-import { readdir, readFile, stat } from "node:fs/promises";
+import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import type {
     DriverPromptConfig,
     ProjectAttachedEnvironment,
+    SlashCommandDescriptor,
     ThreadRecord,
 } from "@portable-devshell/harness-contracts";
 import {
@@ -11,6 +12,7 @@ import {
     compactObj,
     discoverWorkspaceInstructions,
     formatWorkspaceInstructionsSection,
+    isPathWithinRoot,
     setBoundedMapEntry,
     type DriverToolDescriptor,
     type WorkspaceInstructionDoc,
@@ -79,17 +81,42 @@ async function readLocalGitBranch(cwd: string): Promise<string | undefined> {
     }
 }
 
+const MAX_SKILL_FILE_BYTES = 64 * 1024;
+const WORKSPACE_SKILL_DIRS = [".agents", ".agent", ".claude", ".gemini"] as const;
+
 function parseFrontmatter(raw: string, fallback: string) {
     const t = raw.trimStart();
-    const end = t.startsWith("---") ? t.indexOf("\n---", 3) : -1;
-    if (end === -1) return { name: fallback, description: "" };
-    const hdr = t.slice(3, end);
+    const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(t);
+    if (!match) return { name: fallback, description: "", userInvocable: true };
+    const hdr = match[1]!;
     const get = (k: string) =>
         new RegExp(`^${k}:\\s*(.+)$`, "imu")
             .exec(hdr)?.[1]
             ?.trim()
             .replace(/^["']|["']$/gu, "");
-    return { name: get("name") || fallback, description: get("description") ?? "" };
+    const inv = (get("user-invocable") ?? get("user_invocable") ?? "").toLowerCase();
+    return {
+        name: get("name") || fallback,
+        description: get("description") ?? "",
+        userInvocable: inv !== "false" && inv !== "no",
+    };
+}
+
+async function readSafeWorkspaceSkill(
+    skillPath: string,
+    realRoot: string,
+): Promise<string | undefined> {
+    try {
+        const st = await lstat(skillPath);
+        if (st.isSymbolicLink() || !st.isFile() || st.size <= 0 || st.size > MAX_SKILL_FILE_BYTES) {
+            return undefined;
+        }
+        const realPath = await realpath(skillPath);
+        if (!isPathWithinRoot(realRoot, realPath)) return undefined;
+        return await readCachedFile(realPath, 2_048);
+    } catch {
+        return undefined;
+    }
 }
 
 async function discoverWorkspaceContext(cwd: string): Promise<WorkspaceCtx> {
@@ -105,14 +132,36 @@ async function discoverWorkspaceContext(cwd: string): Promise<WorkspaceCtx> {
     const [gitBranch] = await Promise.all([
         readLocalGitBranch(cwd),
         (async () => {
-            for (const root of [join(cwd, ".agents", "skills"), join(cwd, ".claude", "skills")]) {
-                for (const entry of [...(await readdir(root).catch(() => [] as string[]))].sort()) {
+            for (const dir of WORKSPACE_SKILL_DIRS) {
+                if (skillsMap.size >= 24) break;
+                const root = join(cwd, dir, "skills");
+                const realRoot = await realpath(root).catch(() => undefined);
+                const dirents = realRoot
+                    ? await readdir(root, { withFileTypes: true }).catch(() => undefined)
+                    : undefined;
+                if (!realRoot || !dirents) continue;
+                for (const entry of [...dirents].sort((a, b) => a.name.localeCompare(b.name))) {
                     if (skillsMap.size >= 24) break;
-                    const path = join(root, entry, "SKILL.md");
-                    const raw = await readCachedFile(path, 2_048);
+                    if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+                    const entryDir = join(root, entry.name);
+                    const safeDir = await lstat(entryDir)
+                        .then(
+                            async (st) =>
+                                !st.isSymbolicLink() &&
+                                st.isDirectory() &&
+                                isPathWithinRoot(realRoot, await realpath(entryDir)),
+                        )
+                        .catch(() => false);
+                    if (!safeDir) continue;
+                    const path = join(entryDir, "SKILL.md");
+                    const raw = await readSafeWorkspaceSkill(path, realRoot);
                     if (!raw) continue;
-                    const p = parseFrontmatter(raw, entry);
-                    if (!skillsMap.has(p.name)) skillsMap.set(p.name, { ...p, path });
+                    const p = parseFrontmatter(raw, entry.name);
+                    if (!p.userInvocable) continue;
+                    const key = p.name.toLowerCase();
+                    if (!skillsMap.has(key)) {
+                        skillsMap.set(key, { name: p.name, description: p.description, path });
+                    }
                 }
             }
         })(),
@@ -138,9 +187,6 @@ function buildCoreGuidelines(names: ReadonlySet<string>): string {
         "- Keep changes minimal, focused, and consistent with repository conventions.",
         reads.length
             ? `- Prefer dedicated file tools (${reads.map((n) => `\`${n}\``).join(", ")}) over shell commands (\`cat\`, \`find\`, \`grep\`), and issue independent read-only tool calls in parallel.`
-            : "",
-        names.has("plan_update") || names.has("plan_read")
-            ? "- For multi-step tasks, track progress with `plan_update` (and inspect with `plan_read`) so your checklist persists across turns and compaction."
             : "",
         names.has("ds_file_edit")
             ? "- When editing files with `ds_file_edit`, always read the target file first and format patches using `*** Begin Patch` / `*** Update File: <path>` / `*** End Patch` with exact context lines."
@@ -171,10 +217,6 @@ const STATIC_TOOL_GUIDANCE: ReadonlyArray<readonly [string, string]> = [
     [
         "ds_task_inspect|ds_task_input|ds_task_manage",
         "- `ds_task_inspect` / `ds_task_input` / `ds_task_manage`: Monitor and interact with background tasks cleanly.",
-    ],
-    [
-        "plan_update|plan_read",
-        "- `plan_update` / `plan_read`: Maintain a structured step-by-step checklist for multi-step tasks so progress persists across turns and compaction.",
     ],
     [
         "ui_render",
@@ -243,6 +285,7 @@ export interface BuildNativeSystemPromptOptions {
     baseSystemPrompt?: string;
     thread: ThreadRecord;
     tools: readonly DriverToolDescriptor[];
+    skills?: readonly SlashCommandDescriptor[];
     attachedEnvironments?: readonly ProjectAttachedEnvironment[];
     availableRemoteInstances?: readonly string[];
     primaryInstance?: string;
@@ -264,6 +307,14 @@ export async function buildNativeSystemPrompt(
         opts.discoverWorkspaceFiles !== false && thread.target.instance === "local" && cwd
             ? await discoverWorkspaceContext(cwd)
             : undefined;
+    const resolvedSkills =
+        opts.skills !== undefined
+            ? opts.skills.map((s) => ({
+                  name: s.name,
+                  description: s.description,
+                  path: s.skillPath ?? "",
+              }))
+            : (ctx?.skills ?? []);
     const names = new Set(tools.map((t) => t.name));
     const disabled = thread.executionMode === "devshell-disabled";
     const includeDevShell = !disabled && sections?.devshellContext !== false;
@@ -295,8 +346,8 @@ export async function buildNativeSystemPrompt(
             ),
         includeWorkspaceFiles && formatWorkspaceInstructionsSection(ctx?.instructions ?? []),
         includeSkills &&
-            ctx?.skills.length &&
-            `## Available Workspace Skills\nInvoke or reference relevant skills when matching tasks arise:\n${ctx.skills.map((s) => (s.description ? `- \`$${s.name}\`: ${s.description}` : `- \`$${s.name}\` (${s.path})`)).join("\n")}`,
+            resolvedSkills.length > 0 &&
+            `## Available Workspace Skills\nInvoke or reference relevant skills when matching tasks arise:\n${resolvedSkills.map((s) => (s.description ? `- \`$${s.name}\`: ${s.description}` : `- \`$${s.name}\` (${s.path})`)).join("\n")}`,
     ]
         .filter((s): s is string => Boolean(s))
         .join("\n\n");

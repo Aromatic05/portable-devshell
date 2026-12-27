@@ -420,6 +420,7 @@ export interface ThinkingStepItem extends StepItemBase {
     turnId: string;
     text: string;
     streaming?: boolean;
+    readonly replayMeta?: Record<string, JsonValue>;
 }
 
 export interface ToolCallStepItem extends StepItemBase {
@@ -434,6 +435,7 @@ export interface ToolCallStepItem extends StepItemBase {
     error?: string;
     durationMs?: number;
     readonly exitCode?: number;
+    readonly replayMeta?: Record<string, JsonValue>;
 }
 
 export interface DiffSummaryStepItem extends StepItemBase {

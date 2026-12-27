@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -31,6 +31,7 @@ import {
     DEFAULT_ANTHROPIC_MAX_TOKENS,
     DEFAULT_MAX_RETRIES,
     DEFAULT_NATIVE_SYSTEM_PROMPT,
+    deserializeReplayMetadata,
     findKnownContextWindow,
     formatStepItemLine,
     isRetryableModelError,
@@ -42,8 +43,10 @@ import {
     parseSseStream,
     PLAN_MODE_READ_ONLY_TOOLS,
     runReplayScenario,
+    serializeReplayMetadata,
     StreamInterruptedError,
     summarizeForCompaction,
+    validateAndCoerceToolArgs,
     WORKSPACE_AUTO_ALLOWED_TOOLS,
     type FetchLike,
     type ModelChannel,
@@ -1131,7 +1134,12 @@ test("AnthropicMessagesChannel: SSE parsing, cache_control, thinking budget_toke
         messages: Array<{ content: Array<{ cache_control?: unknown }> }>;
     };
     eq(p.max_tokens, DEFAULT_ANTHROPIC_MAX_TOKENS);
-    for (const blk of [p.system.at(-1), p.tools.at(-1), p.messages.at(-1)?.content.at(-1)])
+    for (const blk of [
+        p.system[0],
+        p.system.at(-1),
+        p.tools.at(-1),
+        p.messages.at(-1)?.content.at(-1),
+    ])
         deq(blk?.cache_control, { type: "ephemeral" });
     deq(chunks, [
         th("Planning tool call."),
@@ -1141,8 +1149,11 @@ test("AnthropicMessagesChannel: SSE parsing, cache_control, thinking budget_toke
         { type: "usage", inputTokens: 230, outputTokens: 45, cachedTokens: 80 },
         DONE,
     ]);
-    const sent: Array<{ max_tokens: number; thinking?: { type: string; budget_tokens: number } }> =
-        [];
+    const sent: Array<{
+        max_tokens: number;
+        thinking?: { type: string; budget_tokens?: number };
+        output_config?: { effort: string };
+    }> = [];
     const chB = mkAnt(
         async (_i, init) => (
             sent.push(JSON.parse(String(init?.body ?? "{}")) as (typeof sent)[number]),
@@ -1158,13 +1169,37 @@ test("AnthropicMessagesChannel: SSE parsing, cache_control, thinking budget_toke
         ["xhigh", 20480],
         ["max", 32768],
     ];
+    // Older Claude models use enabled + budget_tokens
     for (const [reasoningEffort] of budgets)
-        await drain(chB, { model: "claude-sonnet-4-6", reasoningEffort });
+        await drain(chB, { model: "claude-sonnet-4-5", reasoningEffort });
     budgets.forEach(([, b], i) => {
         if (b === undefined) eq(sent[i]!.thinking, undefined);
         else {
             deq(sent[i]!.thinking, { type: "enabled", budget_tokens: b });
+            eq(sent[i]!.output_config, undefined);
             ok(sent[i]!.max_tokens > b);
+        }
+    });
+    // Claude 4.6 models use adaptive thinking + output_config.effort
+    const adaptiveStart = sent.length;
+    const adaptiveCases: ReadonlyArray<[ReasoningEffort, string | undefined]> = [
+        ["none", undefined],
+        ["low", "low"],
+        ["medium", "medium"],
+        ["high", "high"],
+        ["xhigh", "max"],
+        ["max", "max"],
+    ];
+    for (const [reasoningEffort] of adaptiveCases)
+        await drain(chB, { model: "claude-sonnet-4-6", reasoningEffort });
+    adaptiveCases.forEach(([, effort], i) => {
+        const body = sent[adaptiveStart + i]!;
+        if (effort === undefined) {
+            eq(body.thinking, undefined);
+            eq(body.output_config, undefined);
+        } else {
+            deq(body.thinking, { type: "adaptive" });
+            deq(body.output_config, { effort });
         }
     });
     const localPng = join(dir, "local.png");
@@ -1620,7 +1655,7 @@ test("Native v2: protocol replay fixes (Chat Completions, Anthropic thinking/sig
         (f) => mkOai(f, { mode: "responses", maxRetries: 0 }),
         { model: "gpt-5.4", threadId: "t-p", reasoningEffort: "high", maxTokens: 1024 },
         () => oaiTextSse("ok", { input_tokens: 10, output_tokens: 2 }),
-        "model store stream include prompt_cache_key reasoning max_output_tokens instructions tools input",
+        "model store stream include prompt_cache_key prompt_cache_retention reasoning max_output_tokens instructions tools input",
     );
     await checkKv(
         (f) => mkOai(f, { mode: "chat", maxRetries: 0 }),
@@ -1632,7 +1667,7 @@ test("Native v2: protocol replay fixes (Chat Completions, Anthropic thinking/sig
         (f) => mkAnt(f, { maxRetries: 0 }),
         { model: "claude-sonnet-4-6", reasoningEffort: "low", maxTokens: 2048 },
         () => antTextSse("ok", { input_tokens: 10, output_tokens: 2 }),
-        "model max_tokens stream thinking system tools messages",
+        "model max_tokens stream thinking output_config system tools messages",
     );
 });
 
@@ -1946,8 +1981,9 @@ test("Native v2: buildNativeSystemPrompt workspace discovery, mode gating, tool_
     });
     assertAll(
         disPrompt,
-        [/plan_update/, /plan_read/],
+        [/Core Working Guidelines/],
         [
+            /plan_update|plan_read/,
             /ds_file_read|ds_file_glob|ds_file_grep|ds_file_edit|ds_/,
             /Begin Patch/,
             /tool_search/,
@@ -1956,7 +1992,7 @@ test("Native v2: buildNativeSystemPrompt workspace discovery, mode gating, tool_
         ],
     );
     const hybridTools = mkt(
-        "ds_file_read ds_file_glob ds_file_grep ds_file_edit plan_update ui_render tool_search tool_call",
+        "ds_file_read ds_file_glob ds_file_grep ds_file_edit ui_render tool_search tool_call",
     );
     const hybridPrompt = await sp("local-hybrid", {
         tools: hybridTools,
@@ -1967,7 +2003,6 @@ test("Native v2: buildNativeSystemPrompt workspace discovery, mode gating, tool_
         [
             /`ds_file_read`, `ds_file_glob`, `ds_file_grep`/,
             /Begin Patch/,
-            /plan_update/,
             /Proactively use `ui_render`/,
             /Additional tools \(background tasks `ds_task_\*`, `ds_code_eval`, remote\/extension tools, `memory`, `board`, `event_wait`, `trigger_manage`, `channel`, and peer management\) are discovered via `tool_search` and invoked via `tool_call`\./,
             /## Attached Environments/,
@@ -1976,7 +2011,7 @@ test("Native v2: buildNativeSystemPrompt workspace discovery, mode gating, tool_
             /staging: home/,
             /pass `instance` on supported `ds_\*` tools/,
         ],
-        [/ds_environ_info|ds_environ_remote/],
+        [/plan_update|plan_read/, /ds_environ_info|ds_environ_remote/],
     );
     const remPrompt = await sp("local-hybrid", {
         tools: [],
@@ -2263,4 +2298,507 @@ test("NativeDriver: Anthropic promptCacheExpiresAt, generateText, and ui_render 
             m.content.includes("[UI] Metrics"),
         ),
     );
+});
+
+test("Hardening: cross-turn replayMeta persistence/rehydration & OpenAI invalid_encrypted_content/prompt_cache_retention fallbacks", async () => {
+    // 1. Cross-turn replayMeta serialization & rehydration across fresh NativeDriver instance (daemon restart)
+    const antMeta = serializeReplayMetadata({
+        groupKey: "turn-1:step:0",
+        thinkingBlocks: [
+            { type: "thinking", thinking: "Checked auth", signature: "sig_persisted_1" },
+            { type: "redacted_thinking", data: "redacted_persisted_2" },
+        ],
+        reasoningContent: "Checked auth",
+    });
+    const oaiReasoningItem: JsonObject = {
+        id: "rs_persist_1",
+        type: "reasoning",
+        summary: [{ type: "summary_text", text: "Analyzed diff" }],
+        encrypted_content: "enc_persisted_blob",
+    };
+    const oaiThinkMeta = serializeReplayMetadata({
+        groupKey: "turn-1:step:0",
+        thinkingBlocks: [
+            { type: "thinking", thinking: "Analyzed diff", providerData: oaiReasoningItem },
+        ],
+        reasoningContent: "Analyzed diff",
+    });
+    const oaiToolMeta = serializeReplayMetadata({
+        groupKey: "turn-1:step:0",
+        toolCallItemId: "fc_persisted_42",
+    });
+    deq(deserializeReplayMetadata(antMeta)?.thinkingBlocks?.length, 2);
+    deq(deserializeReplayMetadata(oaiToolMeta)?.toolCallItemId, "fc_persisted_42");
+
+    // Rehydrate Anthropic signature + redacted_thinking on a brand-new NativeDriver
+    const antBodies: JsonObject[] = [];
+    const antDrv = seqDriver(
+        { ANTHROPIC_API_KEY: "sk-ant" },
+        [() => antTextSse("Turn 2 complete.")],
+        antBodies,
+    );
+    const antHistory: StepItem[] = [
+        uMsg(1, "Turn 1", "turn-1", "t-ant-rehydrate"),
+        {
+            kind: "thinking",
+            id: "turn-1:thinking:0",
+            text: "Checked auth",
+            replayMeta: antMeta,
+            ...baseItem(2, "turn-1", "t-ant-rehydrate"),
+        },
+        aMsg(3, "Turn 1 answer", "turn-1", "t-ant-rehydrate"),
+    ];
+    const antTurn2 = await runTurn(
+        antDrv,
+        {
+            thread: mkThread("t-ant-rehydrate", { model: "claude-sonnet-4-6" }),
+            turnId: "turn-2",
+            inputText: "Follow up",
+            history: antHistory,
+        },
+        { apiProtocol: "anthropic-messages", model: "claude-sonnet-4-6" },
+    );
+    eq(antTurn2.res.status, "completed");
+    const rehydratedAntAsst = (
+        antBodies[0]!.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>
+    ).find((m) => m.role === "assistant")!;
+    deq(rehydratedAntAsst.content[0], {
+        type: "thinking",
+        thinking: "Checked auth",
+        signature: "sig_persisted_1",
+    });
+    deq(rehydratedAntAsst.content[1], {
+        type: "redacted_thinking",
+        data: "redacted_persisted_2",
+    });
+
+    // Rehydrate OpenAI encrypted_content + fc_ itemId AND verify HTTP 400 invalid_encrypted_content auto-strip retry
+    const oaiBodies: JsonObject[] = [];
+    const oaiDrv = seqDriver(
+        { OPENAI_API_KEY: "sk-oai" },
+        [
+            () =>
+                new Response(
+                    JSON.stringify({
+                        error: {
+                            code: "invalid_encrypted_content",
+                            message: "The encrypted_content is invalid or expired.",
+                        },
+                    }),
+                    { status: 400 },
+                ),
+            () => oaiTextSse("Recovered after stripping stale encrypted_content."),
+        ],
+        oaiBodies,
+    );
+    const oaiHistory: StepItem[] = [
+        uMsg(1, "Inspect code", "turn-1", "t-oai-rehydrate"),
+        {
+            kind: "thinking",
+            id: "turn-1:thinking:0",
+            text: "Analyzed diff",
+            replayMeta: oaiThinkMeta,
+            ...baseItem(2, "turn-1", "t-oai-rehydrate"),
+        },
+        {
+            kind: "tool_call",
+            id: "turn-1:tool:call_42",
+            callId: "call_42",
+            toolName: "ds_file_read",
+            source: "bridge",
+            input: { path: "src/a.ts" },
+            status: "completed",
+            output: "export const a = 1;",
+            replayMeta: oaiToolMeta,
+            ...baseItem(3, "turn-1", "t-oai-rehydrate"),
+        },
+        aMsg(4, "Done turn 1", "turn-1", "t-oai-rehydrate"),
+    ];
+    const oaiTurn2 = await runTurn(
+        oaiDrv,
+        {
+            thread: mkThread("t-oai-rehydrate", { model: "gpt-5.4" }),
+            turnId: "turn-2",
+            inputText: "Continue",
+            history: oaiHistory,
+        },
+        { apiProtocol: "openai-responses", model: "gpt-5.4" },
+    );
+    eq(oaiTurn2.res.status, "completed");
+    eq(oaiTurn2.res.assistantText, "Recovered after stripping stale encrypted_content.");
+    eq(oaiBodies.length, 2);
+    const firstIn = oaiBodies[0]!.input as Array<Record<string, unknown>>;
+    const secondIn = oaiBodies[1]!.input as Array<Record<string, unknown>>;
+    eq(firstIn.find((i) => i.type === "reasoning")?.encrypted_content, "enc_persisted_blob");
+    eq(firstIn.find((i) => i.type === "function_call")?.id, "fc_persisted_42");
+    eq(
+        secondIn.find((i) => i.type === "reasoning"),
+        undefined,
+    );
+    eq(secondIn.find((i) => i.type === "function_call")?.id, "fc_persisted_42");
+
+    // DeepSeek reasoningContent rehydration from replayMeta
+    const dsBodies: JsonObject[] = [];
+    const dsDrv = seqDriver(
+        { OPENAI_API_KEY: "sk-ds" },
+        [() => sseRes([chatD({ content: "DeepSeek turn 2 ok." }, "stop"), chatSse("[DONE]")])],
+        dsBodies,
+    );
+    const dsHistory: StepItem[] = [
+        uMsg(1, "Solve", "turn-1", "t-ds-rehydrate"),
+        {
+            kind: "thinking",
+            id: "turn-1:thinking:0",
+            text: "DeepSeek chain of thought",
+            replayMeta: serializeReplayMetadata({
+                groupKey: "turn-1:step:0",
+                reasoningContent: "DeepSeek chain of thought",
+            }),
+            ...baseItem(2, "turn-1", "t-ds-rehydrate"),
+        },
+        aMsg(3, "Solved", "turn-1", "t-ds-rehydrate"),
+    ];
+    await runTurn(
+        dsDrv,
+        {
+            thread: mkThread("t-ds-rehydrate", { model: "deepseek-reasoner" }),
+            turnId: "turn-2",
+            inputText: "Next",
+            history: dsHistory,
+        },
+        { apiProtocol: "openai-chat", model: "deepseek-reasoner" },
+    );
+    const dsAsst = (dsBodies[0]!.messages as Array<Record<string, unknown>>).find(
+        (m) => m.role === "assistant",
+    );
+    eq(dsAsst?.reasoning_content, "DeepSeek chain of thought");
+
+    // OpenAI Responses prompt_cache_retention proxy 400 fallback (remembered for subsequent calls)
+    const retBodies: JsonObject[] = [];
+    const retCh = mkOai(
+        seqFetch(
+            [
+                () =>
+                    new Response(
+                        JSON.stringify({
+                            error: { message: "Unknown parameter: prompt_cache_retention" },
+                        }),
+                        { status: 400 },
+                    ),
+                () => oaiTextSse("Fallback 1 ok"),
+                () => oaiTextSse("Fallback 2 ok"),
+            ],
+            retBodies,
+        ),
+        { maxRetries: 0 },
+    );
+    await drain(retCh, { model: "gpt-5.4", threadId: "t-ret" });
+    await drain(retCh, { model: "gpt-5.4", threadId: "t-ret" });
+    eq(retBodies.length, 3);
+    eq(retBodies[0]!.prompt_cache_retention, "24h");
+    eq("prompt_cache_retention" in retBodies[1]!, false);
+    eq("prompt_cache_retention" in retBodies[2]!, false);
+});
+
+test("Hardening: Anthropic sys[0] independent cache breakpoint, optional 1h TTL, and SystemPrompt skill symlink/user-invocable rules", async (t) => {
+    // Anthropic sys[0] has cache_control independently of sys[1] + supports optional 1h TTL
+    const ttlBodies: JsonObject[] = [];
+    const ch1h = mkAnt(seqFetch([() => antTextSse("ok"), () => antTextSse("ok")], ttlBodies), {
+        promptCacheTtl: "1h",
+    });
+    await drain(ch1h, {
+        model: "claude-sonnet-4-6",
+        messages: [
+            { role: "system", content: "Static CLAUDE.md instructions" },
+            { role: "system", content: "## Relevant Memory\n- m1: initial" },
+            { role: "user", content: "Hi" },
+        ],
+        tools: [readTool],
+    });
+    await drain(ch1h, {
+        model: "claude-sonnet-4-6",
+        messages: [
+            { role: "system", content: "Static CLAUDE.md instructions" },
+            { role: "system", content: "## Relevant Memory\n- m1: updated memory!" },
+            { role: "user", content: "Hi again" },
+        ],
+        tools: [readTool],
+    });
+    for (const body of ttlBodies) {
+        const sys = body.system as Array<{ text: string; cache_control?: unknown }>;
+        eq(sys.length, 2);
+        deq(sys[0]!.cache_control, { type: "ephemeral", ttl: "1h" });
+        deq(sys[1]!.cache_control, { type: "ephemeral", ttl: "1h" });
+    }
+    deq(
+        (ttlBodies[0]!.system as Array<Record<string, unknown>>)[0],
+        (ttlBodies[1]!.system as Array<Record<string, unknown>>)[0],
+    );
+
+    // SystemPrompt skill discovery: symlink safety, user-invocable filtering, .agent/.gemini roots
+    const ws = await mkTmp(t, "devshell-skill-rules-");
+    const outside = await mkTmp(t, "devshell-skill-outside-");
+    clearWorkspacePromptCache();
+    t.after(clearWorkspacePromptCache);
+    await mkdir(join(ws, ".agents", "skills", "visible-skill"), { recursive: true });
+    await writeFile(
+        join(ws, ".agents", "skills", "visible-skill", "SKILL.md"),
+        "---\nname: visible-skill\ndescription: Allowed skill\n---\nBody",
+        "utf8",
+    );
+    await mkdir(join(ws, ".agents", "skills", "hidden-skill"), { recursive: true });
+    await writeFile(
+        join(ws, ".agents", "skills", "hidden-skill", "SKILL.md"),
+        "---\nname: hidden-skill\ndescription: Should not appear\nuser-invocable: false\n---\nBody",
+        "utf8",
+    );
+    await mkdir(join(ws, ".gemini", "skills", "gemini-skill"), { recursive: true });
+    await writeFile(
+        join(ws, ".gemini", "skills", "gemini-skill", "SKILL.md"),
+        "---\nname: gemini-skill\ndescription: Gemini root skill\n---\nBody",
+        "utf8",
+    );
+    await mkdir(join(outside, "evil-skill"), { recursive: true });
+    await writeFile(
+        join(outside, "evil-skill", "SKILL.md"),
+        "---\nname: evil-skill\ndescription: Escaped via symlink\n---\nBody",
+        "utf8",
+    );
+    await symlink(join(outside, "evil-skill"), join(ws, ".agents", "skills", "evil-link"));
+    await mkdir(join(ws, ".agents", "skills", "evil-file-link"), { recursive: true });
+    await symlink(
+        join(outside, "evil-skill", "SKILL.md"),
+        join(ws, ".agents", "skills", "evil-file-link", "SKILL.md"),
+    );
+
+    const prompt = await buildNativeSystemPrompt({
+        thread: mkThread("t-skill-sec", { target: { instance: "local", path: ws } }),
+        tools: [],
+    });
+    assertAll(
+        prompt,
+        [/\$visible-skill/, /\$gemini-skill/],
+        [/\$hidden-skill/, /\$evil-skill/, /\$evil-file-link/, /plan_update|plan_read/],
+    );
+});
+
+test("Hardening: schema validation + scalar coercion, ds_file_edit changes appendix, retry itemId reuse, 2x overflow truncation, & oscillation doom-loop escalation", async () => {
+    // 1. Direct schema validator & scalar coercion
+    const schema: JsonObject = {
+        type: "object",
+        required: ["path", "limit"],
+        additionalProperties: false,
+        properties: {
+            path: { type: "string" },
+            limit: { type: "integer", minimum: 1 },
+            dryRun: { type: "boolean" },
+            mode: { type: "string", enum: ["fast", "deep"] },
+            tags: { type: "array", items: { type: "integer" } },
+        },
+    };
+    const coerced = validateAndCoerceToolArgs(schema, {
+        path: "src/a.ts",
+        limit: "42",
+        dryRun: "true",
+        mode: "fast",
+        tags: ["1", "2"],
+    });
+    eq(coerced.ok, true);
+    if (coerced.ok) {
+        deq(coerced.value, {
+            path: "src/a.ts",
+            limit: 42,
+            dryRun: true,
+            mode: "fast",
+            tags: [1, 2],
+        });
+    }
+    const invalid = validateAndCoerceToolArgs(schema, {
+        limit: "not-a-number",
+        mode: "invalid",
+        extra: 1,
+    });
+    eq(invalid.ok, false);
+    if (!invalid.ok) {
+        ok(invalid.errors.some((e) => e.includes('missing required field "path"')));
+        ok(invalid.errors.some((e) => e.includes('field "limit"')));
+        ok(invalid.errors.some((e) => e.includes('field "mode"')));
+        ok(invalid.errors.some((e) => e.includes('unexpected field "extra"')));
+    }
+
+    // Live runTool validation + self-correction in 1 step + scalar coercion
+    const seenArgs: JsonObject[] = [];
+    const strictTool = mkTool("strict_search", "bridge", {
+        type: "object",
+        required: ["query", "limit"],
+        properties: {
+            query: { type: "string" },
+            limit: { type: "integer" },
+            caseSensitive: { type: "boolean" },
+        },
+    });
+    const valRes = await replay(
+        [
+            [tc("v1", "strict_search", { limit: "bad" }), DONE],
+            [tc("v2", "strict_search", { query: "foo", limit: "25", caseSensitive: "true" }), DONE],
+            [td("Found matches."), DONE],
+        ],
+        {
+            tools: [
+                {
+                    descriptor: strictTool,
+                    handler: (inp) => {
+                        seenArgs.push(inp as JsonObject);
+                        return { output: "match:1" };
+                    },
+                },
+            ],
+        },
+    );
+    eq(valRes.result.status, "completed");
+    match(
+        endErr(valRes.events, "v1"),
+        /Invalid arguments for tool "strict_search".*missing required field "query"/i,
+    );
+    deq(seenArgs, [{ query: "foo", limit: 25, caseSensitive: true }]);
+
+    // 2. formatFileOpsAppendix inspects input.changes and *** Rewrite File:
+    const cmpDrv = new NativeDriver({ env: {} });
+    const cmp = await cmpDrv.compactConversation(mkInst({ apiProtocol: "mock" }), {
+        history: [
+            tItem(
+                1,
+                "r1",
+                "ds_file_read",
+                { files: [{ path: "src/read-from-array.ts" }] },
+                "content",
+            ),
+            tItem(
+                2,
+                "e1",
+                "ds_file_edit",
+                {
+                    changes:
+                        "*** Begin Patch\n*** Rewrite File: src/rewritten.ts\n+export const x = 1;\n*** Update File: src/updated.ts\n@@\n-a\n+b\n*** End Patch",
+                },
+                "applied",
+            ),
+            tItem(
+                3,
+                "e2",
+                "ds_file_edit",
+                { changes: [{ path: "src/from-obj.ts", moveTo: "src/moved.ts" }] },
+                "applied",
+            ),
+        ],
+    });
+    assertAll(cmp.summary, [
+        /<files_read>[\s\S]*src\/read-from-array\.ts[\s\S]*<\/files_read>/,
+        /<files_modified>[\s\S]*src\/from-obj\.ts[\s\S]*src\/moved\.ts[\s\S]*src\/rewritten\.ts[\s\S]*src\/updated\.ts[\s\S]*<\/files_modified>/,
+    ]);
+
+    // 3. Mid-stream retry itemId reuse when prior attempt emitted nothing
+    let preFailCalls = 0;
+    const preFailDrv = new NativeDriver({
+        retryBaseDelayMs: 2,
+        channelFactory: () => ({
+            async *stream() {
+                if (++preFailCalls === 1) throw new TypeError("terminated");
+                yield* [td("Clean first emission."), DONE];
+            },
+        }),
+    });
+    const preFail = await runTurn(preFailDrv, { thread: mkThread("t-pre-fail"), turnId: "tpf" });
+    eq(preFail.res.status, "completed");
+    const preDeltas = evOf(preFail.events, "assistant_delta");
+    eq(preDeltas.length, 1);
+    eq(preDeltas[0]!.itemId, "tpf:assistant:0");
+
+    // 4. Up to 2 overflow retries with progressive truncation of largest tool result on retry #2
+    const ovfReqs: ModelStreamRequest[] = [];
+    let ovfAttempt = 0;
+    const hugeOut = `HEAD_MARKER_${"X".repeat(20_000)}_TAIL_MARKER`;
+    const ovf2Drv = new NativeDriver({
+        channelFactory: () => ({
+            async *stream(req) {
+                if (
+                    !req.tools.length &&
+                    req.messages[0]?.content.includes("context summarization")
+                ) {
+                    yield* [td("## Summary\nCompacted."), DONE];
+                    return;
+                }
+                ovfReqs.push({ ...req, messages: [...req.messages], tools: [...req.tools] });
+                ovfAttempt += 1;
+                if (ovfAttempt <= 2) {
+                    throw new ContextOverflowError("context_length_exceeded", 400);
+                }
+                yield* [td("Succeeded after 2nd overflow truncation."), DONE];
+            },
+        }),
+    });
+    const ovf2 = await runTurn(
+        ovf2Drv,
+        {
+            thread: mkThread("t-ovf2"),
+            turnId: "t-ovf2-1",
+            history: [
+                uMsg(1, "Analyze huge log", "t-ovf2-0", "t-ovf2"),
+                tItem(
+                    2,
+                    "big-1",
+                    "ds_file_read",
+                    { path: "huge.log" },
+                    hugeOut,
+                    "t-ovf2-0",
+                    "t-ovf2",
+                ),
+                aMsg(3, "Got log", "t-ovf2-0", "t-ovf2"),
+                uMsg(4, "Summarize", "t-ovf2-1", "t-ovf2"),
+                tItem(
+                    5,
+                    "big-2",
+                    "ds_file_read",
+                    { path: "huge2.log" },
+                    hugeOut,
+                    "t-ovf2-1",
+                    "t-ovf2",
+                ),
+            ],
+        },
+        mkInst({ apiProtocol: "openai-responses" }),
+    );
+    eq(ovf2.res.status, "completed");
+    eq(ovf2.res.assistantText, "Succeeded after 2nd overflow truncation.");
+    eq(ovfAttempt, 3);
+    const lastToolMsg = ovfReqs.at(-1)?.messages.find((m) => m.role === "tool");
+    ok(lastToolMsg && lastToolMsg.content.length < 4_000);
+    match(lastToolMsg?.content ?? "", /truncated \d+ chars due to context overflow/i);
+
+    // 5. Oscillation doom-loop detection (A -> B -> A -> B) AND fatal escalation after 3 triggers
+    const oscTurns: ModelStreamChunk[][] = [
+        [tc("o1", "ds_file_read", { path: "a.ts" }), DONE],
+        [tc("o2", "ds_file_read", { path: "b.ts" }), DONE],
+        [tc("o3", "ds_file_read", { path: "a.ts" }), DONE],
+        [tc("o4", "ds_file_read", { path: "b.ts" }), DONE],
+        [td("Stopped oscillating."), DONE],
+    ];
+    const osc = await replay(oscTurns, { tools: [rTool("ds_file_read")] });
+    eq(osc.result.status, "completed");
+    ok(hasNotice(osc.events, /oscillating between the same two tool calls/i, "warning"));
+    ok(
+        osc.modelRequests[4]?.messages.some(
+            (m) => m.role === "user" && m.content.includes("oscillating"),
+        ),
+    );
+
+    // Stubborn model ignores 2 guards -> 3rd trigger stops turn as failed instead of spinning forever
+    const stubbornTurns: ModelStreamChunk[][] = Array.from({ length: 12 }, (_, i) => [
+        tc(`s${i}`, "ds_file_read", { path: "loop.ts" }),
+        DONE,
+    ]);
+    const stubborn = await replay(stubbornTurns, { tools: [rTool("ds_file_read")], maxSteps: 20 });
+    eq(stubborn.result.status, "failed");
+    match(stubborn.result.error ?? "", /Stopped turn after 3 repeated tool-loop guard triggers/i);
+    ok(stubborn.toolInvocations.length <= 9);
 });
