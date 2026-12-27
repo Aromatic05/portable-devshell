@@ -174,6 +174,12 @@ export class HarnessRestClient {
 
     getHealth = () => this.getJson<HarnessHealthResponse>("/api/health");
     getThreadDetail = (id: string) => this.getJson<C.ThreadDetailSnapshot>(this.threadPath(id));
+    getThreadItem = async (threadId: string, itemId: string): Promise<C.StepItem> => {
+        const data = await this.fetchJson(
+            this.threadPath(threadId, `/items/${encodeURIComponent(itemId)}`),
+        );
+        return (isRecord(data) && "item" in data ? data.item : data) as C.StepItem;
+    };
     getPromptPreview = (driverId: string, projectId?: string) =>
         this.getJson<C.PromptPreviewResponse>("/api/prompts/preview", { driverId, projectId });
     listMemories = (q?: ListMemoriesQuery) =>

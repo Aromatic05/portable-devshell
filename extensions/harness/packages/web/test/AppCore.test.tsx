@@ -834,4 +834,94 @@ describe("AppCore: Endpoints, Sidebar, Composer, Popovers, Shortcuts & Mobile", 
         T.noId("turn-minimap-older");
         T.noId("turn-minimap-card");
     });
+
+    it("debounces hover/focus prefetch on Sidebar rows and preserves cached vcsStatus across same-workspace thread switches", async () => {
+        vi.useFakeTimers();
+        try {
+            const onPrefetchThread = vi.fn();
+            const t1 = T.makeThread({ id: "t-hover-1", title: "Active Session" });
+            const t2 = T.makeThread({
+                id: "t-hover-2",
+                sid: "s-hover-2",
+                path: "/s-hover-2/main",
+                title: "Hovered Session",
+            });
+            const { unmount } = render(
+                <Sidebar
+                    {...T.makeSidebarProps({
+                        threads: [t1, t2],
+                        activeThreadId: "t-hover-1",
+                        onPrefetchThread,
+                    })}
+                />,
+            );
+            const activeRow = screen.getByRole("treeitem", { name: /Active Session/i });
+            const inactiveRow = screen.getByRole("treeitem", { name: /Hovered Session/i });
+
+            // Pointer enter followed by leave before debounce cancels prefetch
+            fireEvent.pointerEnter(inactiveRow);
+            fireEvent.pointerLeave(inactiveRow);
+            vi.advanceTimersByTime(100);
+            expect(onPrefetchThread).not.toHaveBeenCalled();
+
+            // Active thread never prefetches on hover
+            fireEvent.pointerEnter(activeRow);
+            vi.advanceTimersByTime(100);
+            expect(onPrefetchThread).not.toHaveBeenCalled();
+
+            // Sustained hover triggers prefetch after ~60ms
+            fireEvent.pointerEnter(inactiveRow);
+            vi.advanceTimersByTime(70);
+            expect(onPrefetchThread).toHaveBeenCalledTimes(1);
+            expect(onPrefetchThread).toHaveBeenCalledWith("t-hover-2");
+
+            // Focus also triggers debounced prefetch
+            fireEvent.focus(inactiveRow);
+            vi.advanceTimersByTime(70);
+            expect(onPrefetchThread).toHaveBeenCalledTimes(2);
+            unmount();
+        } finally {
+            vi.useRealTimers();
+        }
+
+        // Switching between two threads sharing the same workspace preserves vcsStatus at 0ms without refetching
+        const sharedTarget = { instance: "local", path: "/repo/portable-devshell" };
+        const thA = T.makeThread({
+            id: "t-vcs-a",
+            title: "Workspace Thread A",
+            target: sharedTarget,
+        });
+        const thB = T.makeThread({
+            id: "t-vcs-b",
+            sid: "s-vcs-b",
+            path: "/s-vcs-b/main",
+            title: "Workspace Thread B",
+            target: sharedTarget,
+        });
+        const { client } = T.renderHarnessApp({
+            threads: [thA, thB],
+            activeThreadId: "t-vcs-a",
+            pendingApprovals: [],
+            vcsStatus: {
+                isGitRepo: true,
+                currentBranch: "feat/instant-switch",
+                branches: [{ name: "feat/instant-switch", current: true }],
+            },
+        });
+        const vcsSpy = vi.spyOn(client, "getVcsStatus");
+        await waitFor(() =>
+            expect(screen.getByTestId("branch-picker-trigger")).toHaveTextContent(
+                "feat/instant-switch",
+            ),
+        );
+        const callsBeforeSwitch = vcsSpy.mock.calls.length;
+
+        T.click(screen.getByRole("treeitem", { name: /Workspace Thread B/i }));
+        expect(client.getSnapshot().activeThreadId).toBe("t-vcs-b");
+        // Cached branch remains visible immediately with zero flash or redundant VCS fetch
+        expect(screen.getByTestId("branch-picker-trigger")).toHaveTextContent(
+            "feat/instant-switch",
+        );
+        expect(vcsSpy.mock.calls.length).toBe(callsBeforeSwitch);
+    });
 });

@@ -3,7 +3,7 @@ import {
     type HarnessClient,
 } from "@portable-devshell/harness-client-runtime";
 import type * as C from "@portable-devshell/harness-contracts";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, startTransition, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { CreateBotSessionInput } from "./components/bots/BotsView.js";
 import { ChatView } from "./components/chat/ChatView.js";
 import { ThreadAutomationContext } from "./components/inspector/ThreadAutomationContext.js";
@@ -128,6 +128,14 @@ function notifyThread(
 
 let tabSeq = 1;
 const makeTab = (kind: WorkspacePanelKind): WorkspaceTab => ({ id: `tab-${++tabSeq}`, kind });
+const VCS_CACHE_TTL_MS = 15_000;
+const VCS_CACHE_MAX_ENTRIES = 64;
+const IDLE_PREWARM_COUNT = 3;
+
+function getVcsCacheKey(thread: C.ThreadRecord | undefined): string | undefined {
+    if (!thread) return undefined;
+    return `${thread.target.instance}:${thread.target.worktree?.path ?? thread.target.path}`;
+}
 const F6_REGIONS: readonly [string, string, string][] = [
     ["sidebar", "aside.sidebar:not(.sidebar--collapsed)", "aside.sidebar"],
     ["chat", "section.chat-transcript", ".chat-transcript, .chat-workspace"],
@@ -203,6 +211,11 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
     const mobileOpenRef = useRef(mobileSidebarOpen);
     mobileOpenRef.current = mobileSidebarOpen;
     const reqRef = useRef({ vcs: 0, diff: 0 });
+    const vcsCacheRef = useRef(
+        new Map<string, { status: C.VcsStatusResponse; fetchedAt: number }>(),
+    );
+    const prevVcsKeyRef = useRef<string | undefined>(undefined);
+    const prewarmedKeyRef = useRef<string | undefined>(undefined);
     const prevRunStatesRef = useRef<Map<string, C.RunState> | null>(null);
     const undoRef = useRef({ timer: 0, seq: 0 });
     const extNonceRef = useRef(1);
@@ -237,6 +250,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
     const activeProject = activeThread ? state.projects[activeThread.projectId] : undefined;
     const activeDetail = activeThread ? state.threadDetails[activeThread.id] : undefined;
     const activeThreadId = activeThread?.id;
+    const activeVcsKey = getVcsCacheKey(activeThread);
 
     const reportError = useStableCallback((err: unknown) =>
         setErrorToast(err instanceof Error ? err.message : String(err)),
@@ -280,13 +294,18 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
             if (recordClosed && state.activeThreadId && state.activeThreadId !== id)
                 pushClosedThread(state.activeThreadId);
             navModeRef.current = historyMode;
-            setActiveView("chat");
-            setShowLaunchpad(false);
-            setLaunchpadProjectId(undefined);
-            setFindOpen(false);
-            client.selectThread(id);
+            startTransition(() => {
+                setActiveView("chat");
+                setShowLaunchpad(false);
+                setLaunchpadProjectId(undefined);
+                setFindOpen(false);
+                client.selectThread(id);
+            });
         },
     );
+    const prefetchThread = useStableCallback((id: string) => {
+        void client.prefetchThread(id);
+    });
     const reopenClosedThread = useStableCallback(() => {
         const nextId = closedThreadIds.find(
             (id) => Boolean(state.threads[id]) && id !== activeThreadId,
@@ -352,34 +371,47 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         state.globalSettings.notificationsOnlyWhenNeeded,
     ]);
 
-    const fetchVcs = useStableCallback((tid?: string) => {
-        const id = ++reqRef.current.vcs;
-        if (!tid) {
-            setVcsStatus(undefined);
-            setVcsLoading(false);
-            return;
-        }
-        setVcsLoading(true);
-        void client
-            .getVcsStatus(tid)
-            .then((r) => {
-                if (id === reqRef.current.vcs)
-                    setVcsStatus(
+    const fetchVcs = useStableCallback(
+        (tid?: string, opts?: { silent?: boolean; cacheKey?: string }) => {
+            const id = ++reqRef.current.vcs;
+            if (!tid) {
+                setVcsStatus(undefined);
+                setVcsLoading(false);
+                return;
+            }
+            const key = opts?.cacheKey ?? getVcsCacheKey(state.threads[tid]);
+            if (!opts?.silent) setVcsLoading(true);
+            void client
+                .getVcsStatus(tid)
+                .then((r) => {
+                    const valid =
                         r &&
-                            typeof r === "object" &&
-                            typeof (r as C.VcsStatusResponse).isGitRepo === "boolean" &&
-                            Array.isArray((r as C.VcsStatusResponse).branches)
+                        typeof r === "object" &&
+                        typeof (r as C.VcsStatusResponse).isGitRepo === "boolean" &&
+                        Array.isArray((r as C.VcsStatusResponse).branches)
                             ? r
-                            : undefined,
-                    );
-            })
-            .catch(() => {
-                if (id === reqRef.current.vcs) setVcsStatus(undefined);
-            })
-            .finally(() => {
-                if (id === reqRef.current.vcs) setVcsLoading(false);
-            });
-    });
+                            : undefined;
+                    if (valid && key) {
+                        const cache = vcsCacheRef.current;
+                        cache.delete(key);
+                        cache.set(key, { status: valid, fetchedAt: Date.now() });
+                        if (cache.size > VCS_CACHE_MAX_ENTRIES) {
+                            const oldest = cache.keys().next().value;
+                            if (oldest !== undefined) cache.delete(oldest);
+                        }
+                    }
+                    if (id === reqRef.current.vcs && (valid !== undefined || !opts?.silent)) {
+                        setVcsStatus(valid);
+                    }
+                })
+                .catch(() => {
+                    if (id === reqRef.current.vcs && !opts?.silent) setVcsStatus(undefined);
+                })
+                .finally(() => {
+                    if (id === reqRef.current.vcs) setVcsLoading(false);
+                });
+        },
+    );
 
     const fetchDiff = useStableCallback(
         (
@@ -405,13 +437,72 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
     );
 
     useEffect(() => {
-        setVcsStatus(undefined);
+        vcsCacheRef.current.clear();
+        prevVcsKeyRef.current = undefined;
+        prewarmedKeyRef.current = undefined;
+    }, [client]);
+
+    useEffect(() => {
+        const prevKey = prevVcsKeyRef.current;
+        prevVcsKeyRef.current = activeVcsKey;
         if (!activeThreadId || state.connectionState !== "connected") {
+            if (!activeThreadId) setVcsStatus(undefined);
             setVcsLoading(false);
             return;
         }
-        fetchVcs(activeThreadId);
-    }, [activeThreadId, state.connectionState, fetchVcs]);
+        const cached = activeVcsKey ? vcsCacheRef.current.get(activeVcsKey) : undefined;
+        if (cached) {
+            setVcsStatus(cached.status);
+            setVcsLoading(false);
+            if (Date.now() - cached.fetchedAt > VCS_CACHE_TTL_MS) {
+                fetchVcs(activeThreadId, { silent: true, cacheKey: activeVcsKey });
+            }
+            return;
+        }
+        if (prevKey !== activeVcsKey) {
+            setVcsStatus(undefined);
+        }
+        fetchVcs(activeThreadId, { cacheKey: activeVcsKey });
+    }, [activeThreadId, activeVcsKey, state.connectionState, fetchVcs]);
+
+    useEffect(() => {
+        if (!state.shellHydrated) {
+            prewarmedKeyRef.current = undefined;
+            return undefined;
+        }
+        if (state.connectionState !== "connected" || threads.length === 0) return undefined;
+        const prewarmKey = state.eventLogId ?? "connected";
+        if (prewarmedKeyRef.current === prewarmKey) return undefined;
+
+        const runPrewarm = () => {
+            if (prewarmedKeyRef.current === prewarmKey) return;
+            prewarmedKeyRef.current = prewarmKey;
+            const snap = client.getSnapshot();
+            if (snap.connectionState !== "connected") return;
+            const candidates = Object.values(snap.threads)
+                .filter(
+                    (th) =>
+                        th.lifecycle === "alive" &&
+                        !th.isSideChat &&
+                        th.id !== snap.activeThreadId &&
+                        !(th.id in snap.threadDetails),
+                )
+                .sort(
+                    (a, b) =>
+                        (Date.parse(b.lastActivity ?? b.updatedAt) || 0) -
+                        (Date.parse(a.lastActivity ?? a.updatedAt) || 0),
+                )
+                .slice(0, IDLE_PREWARM_COUNT);
+            for (const th of candidates) void client.prefetchThread(th.id);
+        };
+
+        if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
+            const idleId = window.requestIdleCallback(runPrewarm, { timeout: 1500 });
+            return () => window.cancelIdleCallback?.(idleId);
+        }
+        const timerId = setTimeout(runPrewarm, 250);
+        return () => clearTimeout(timerId);
+    }, [client, state.connectionState, state.shellHydrated, state.eventLogId, threads.length]);
 
     useEffect(() => {
         setCompareBaseRef(undefined);
@@ -894,12 +985,12 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         .filter(Boolean)
         .join(" ");
 
-    const changeTheme = (next: ThemeMode) => {
+    const changeTheme = useStableCallback((next: ThemeMode) => {
         setTheme(next);
         applyTheme(next);
-    };
-    const toggleTheme = () => changeTheme(theme === "dark" ? "light" : "dark");
-    const toggleSidebar = () => setSidebarCollapsed((p) => !p);
+    });
+    const toggleTheme = useStableCallback(() => changeTheme(theme === "dark" ? "light" : "dark"));
+    const toggleSidebar = useStableCallback(() => setSidebarCollapsed((p) => !p));
     const openLaunchpadForProject = useStableCallback((projectId?: string) => {
         setLaunchpadProjectId(projectId);
         setActiveView("chat");
@@ -907,19 +998,31 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         setFindOpen(false);
         setMobileSidebarOpen(false);
     });
+    const openLaunchpadRoot = useStableCallback(() => openLaunchpadForProject());
+    const openBotsFromSidebar = useStableCallback(() => {
+        setActiveView("bots");
+        setSheetOpen(false);
+        setMobileSidebarOpen(false);
+    });
     const openParallelModal = useStableCallback((projectId?: string) =>
         setModal({ kind: "new-thread", projectId }),
     );
-    const openProjectSettings = (projectId: string, subTab: ProjectSettingsSectionId = "general") =>
-        setModal({ kind: "project-settings", projectId, subTab });
-    const openAddProject = () => setModal({ kind: "palette", view: "add-project" });
+    const openProjectSettings = useStableCallback(
+        (projectId: string, subTab: ProjectSettingsSectionId = "general") =>
+            setModal({ kind: "project-settings", projectId, subTab }),
+    );
+    const openAddProject = useStableCallback(() =>
+        setModal({ kind: "palette", view: "add-project" }),
+    );
     const runSafe =
         <A extends unknown[]>(fn: (...args: A) => Promise<unknown>) =>
         (...args: A) => {
             void safe(fn(...args));
         };
-    const openSettings = (tab: SettingsTabId) => setModal({ kind: "settings", tab });
-    const togglePin = (th: C.ThreadRecord) => {
+    const openSettings = useStableCallback((tab: SettingsTabId) =>
+        setModal({ kind: "settings", tab }),
+    );
+    const togglePin = useStableCallback((th: C.ThreadRecord) => {
         const nextPinned = !(th.pinned || pinnedSet.has(th.id));
         const applyPin = (val: boolean) => {
             setPinnedIds((p) => {
@@ -936,7 +1039,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         applyPin(nextPinned);
         if (!nextPinned)
             pushUndoToast(t('Unpinned "{title}"', { title: th.title }), () => applyPin(true));
-    };
+    });
     const withUndoThread = (
         threadId: string,
         hide: boolean,
@@ -980,6 +1083,14 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
             () => client.updateThread({ threadId: id, archived: false }),
         ),
     );
+    const unarchiveThreadAction = useStableCallback((threadId: string) =>
+        archiveThreadAction(threadId, false),
+    );
+    const dropFilesOnThread = useStableCallback((threadId: string, files: File[]) => {
+        selectThread(threadId);
+        setExternalFiles({ files, nonce: ++extNonceRef.current });
+    });
+    const closeMobileSidebar = useStableCallback(() => setMobileSidebarOpen(false));
     const copyPromptLink = useStableCallback(() => {
         const draft = loadThreadDraft(activeThread?.id ?? "launchpad");
         if (typeof window === "undefined") return copyClip(`?draft=${encodeURIComponent(draft)}`);
@@ -1000,13 +1111,13 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
             `Please help triage an issue with my workspace/daemon.\n\n\`\`\`\n${summary}\n\`\`\`\n\nObserved issue:\n`,
         );
     });
-    const copyThreadLink = (t: C.ThreadRecord) => {
+    const copyThreadLink = useStableCallback((t: C.ThreadRecord) => {
         if (typeof window !== "undefined") {
             const u = new URL(window.location.href);
             u.hash = `thread=${encodeURIComponent(t.id)}`;
             copyClip(u.toString());
         } else copyClip(t.path);
-    };
+    });
     const copyTranscriptPath = useStableCallback((thread: C.ThreadRecord) => {
         void safe(
             client.exportThreadTranscript(thread.id).then((res) => {
@@ -1114,12 +1225,9 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 collapsed={sidebarCollapsed}
                 mobileOpen={mobileSidebarOpen}
                 onSelectThread={selectThread}
-                onOpenLaunchpad={() => openLaunchpadForProject()}
-                onOpenBots={() => {
-                    setActiveView("bots");
-                    setSheetOpen(false);
-                    setMobileSidebarOpen(false);
-                }}
+                onPrefetchThread={prefetchThread}
+                onOpenLaunchpad={openLaunchpadRoot}
+                onOpenBots={openBotsFromSidebar}
                 onToggleTheme={toggleTheme}
                 onToggleCollapse={toggleSidebar}
                 onOpenNewThread={openLaunchpadForProject}
@@ -1129,16 +1237,13 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 onOpenSettings={openSettings}
                 onTogglePinThread={togglePin}
                 onArchiveThread={archiveThreadAction}
-                onUnarchiveThread={(threadId) => archiveThreadAction(threadId, false)}
+                onUnarchiveThread={unarchiveThreadAction}
                 onSettleThread={settleThreadAction}
                 onSnoozeThread={snoozeThreadAction}
-                onDropFilesOnThread={(threadId, files) => {
-                    selectThread(threadId);
-                    setExternalFiles({ files, nonce: ++extNonceRef.current });
-                }}
+                onDropFilesOnThread={dropFilesOnThread}
                 onCopyThreadLink={copyThreadLink}
                 onCopyTranscriptPath={copyTranscriptPath}
-                onCloseMobile={() => setMobileSidebarOpen(false)}
+                onCloseMobile={closeMobileSidebar}
             />
 
             {activeView === "bots" ? (

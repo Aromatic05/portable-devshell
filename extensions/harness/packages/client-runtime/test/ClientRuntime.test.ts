@@ -1046,17 +1046,158 @@ describe("HarnessClient & ConnectionSupervisor", () => {
             type: "event_delta",
             events: [tEnv(20, { type: "turn.completed", turn: doneT1 })],
         });
-        deq(
-            [sCli.getSnapshot().threads.thr_1.runState, sCli.getSnapshot().threadDetails.thr_1],
-            ["completed", undefined],
-        );
+        eq(sCli.getSnapshot().threads.thr_1.runState, "completed");
+        ok(sCli.getSnapshot().threadDetails.thr_1);
+        eq(sCli.getSnapshot().threadDetails.thr_1.seq, 11);
         const n = sWs[0].sent.length;
         sCli.selectThread("thr_1");
         deq(sWs[0].sent.slice(n), [
             { type: "unsubscribe_thread", threadId: "thr_2" },
-            { type: "subscribe_thread", threadId: "thr_1" },
+            {
+                type: "subscribe_thread",
+                threadId: "thr_1",
+                cursor: { eventLogId: "log_v1", seq: 11 },
+            },
         ]);
         sCli.disconnect();
+    });
+
+    it("preserves inactive cached threads across background events, enforces LRU maxCachedThreads, prefetches without changing activeThreadId, and fetches single items", async () => {
+        eq(CR.DEFAULT_THREAD_CACHE_TTL_MS, 30 * 60_000);
+        eq(CR.DEFAULT_MAX_CACHED_THREADS, 24);
+
+        const fetchCounts = new Map<string, number>();
+        let releasePrefetch!: () => void;
+        const t1 = mkT("thr_1", { title: "One" });
+        const t2 = mkT("thr_2", { path: "/a7k2m9/two", title: "Two" });
+        const t3 = mkT("thr_3", { path: "/a7k2m9/three", title: "Three" });
+        const fullToolItem = mkItem("tool_call", "item_trunc", {
+            seq: 15,
+            callId: "call_trunc",
+            toolName: "ds_bash_run",
+            source: "bridge",
+            input: { command: "cat big.log" },
+            status: "completed",
+            output: "full-untruncated-output",
+        });
+
+        const { client, sockets } = mkClient({
+            maxCachedThreads: 2,
+            fetch: async (url) => {
+                fetchCounts.set(url, (fetchCounts.get(url) ?? 0) + 1);
+                if (url.endsWith("/api/threads/thr_3")) {
+                    await new Promise<void>((r) => {
+                        releasePrefetch = r;
+                    });
+                    return jsonResp(
+                        mkDetail({
+                            seq: 14,
+                            thread: t3,
+                            items: [
+                                mkItem("user_message", "u3", { threadId: "thr_3", text: "Hi 3" }),
+                            ],
+                        }),
+                    );
+                }
+                if (url.endsWith("/api/threads/thr_1/items/item_trunc")) {
+                    return jsonResp({ item: fullToolItem });
+                }
+                if (url.endsWith("/api/threads/thr_1/items/item_raw")) {
+                    return jsonResp(fullToolItem);
+                }
+                return jsonResp({}, 404, "not found");
+            },
+        });
+
+        client.connect();
+        handshake(sockets[0]);
+        sockets[0].recv({ type: "shell_snapshot", snapshot: mkShell({ threads: [t1, t2, t3] }) });
+
+        // Hydrate thr_1 and thr_2
+        client.selectThread("thr_1");
+        sockets[0].recv({ type: "thread_snapshot", snapshot: mkDetail({ seq: 11, thread: t1 }) });
+        client.selectThread("thr_2");
+        sockets[0].recv({ type: "thread_snapshot", snapshot: mkDetail({ seq: 12, thread: t2 }) });
+        ok(client.getSnapshot().threadDetails.thr_1);
+        ok(client.getSnapshot().threadDetails.thr_2);
+
+        // Background shell events for inactive thr_1 must NOT evict threadDetails.thr_1
+        sockets[0].recv({
+            type: "event_delta",
+            events: [
+                env(
+                    15,
+                    { type: "thread.updated", thread: { ...t1, title: "One Updated" } },
+                    "thr_1",
+                ),
+                env(
+                    16,
+                    {
+                        type: "thread.usage_updated",
+                        threadId: "thr_1",
+                        totalTokens: 900,
+                        latestInputTokens: 700,
+                        latestOutputTokens: 200,
+                    },
+                    "thr_1",
+                ),
+            ],
+        });
+        eq(client.getSnapshot().threads.thr_1.title, "One Updated");
+        eq(client.getSnapshot().threadDetails.thr_1?.seq, 11);
+
+        // Switch back to thr_1 so thr_1 becomes MRU and thr_2 is LRU
+        client.selectThread("thr_1");
+        const sentCountBeforePrefetch = sockets[0].sent.length;
+
+        // Concurrent prefetchThread("thr_3") calls deduplicate into a single HTTP GET and never steal activeThreadId or WS
+        const pA = client.prefetchThread("thr_3");
+        const pB = client.prefetchThread("thr_3");
+        eq(client.getSnapshot().activeThreadId, "thr_1");
+        releasePrefetch();
+        await Promise.all([pA, pB]);
+
+        eq(fetchCounts.get(`${BASE}/api/threads/thr_3`), 1);
+        eq(client.getSnapshot().activeThreadId, "thr_1");
+        eq(sockets[0].sent.length, sentCountBeforePrefetch);
+
+        // LRU eviction (maxCachedThreads = 2): thr_2 (oldest inactive) was evicted; thr_1 (active) & thr_3 (prefetched) remain
+        ok(client.getSnapshot().threadDetails.thr_1);
+        ok(client.getSnapshot().threadDetails.thr_3);
+        eq(client.getSnapshot().threadDetails.thr_3.seq, 14);
+        eq(client.getSnapshot().threadDetails.thr_3.unsubscribed, true);
+        eq(client.getSnapshot().threadDetails.thr_2, undefined);
+
+        // Calling prefetchThread on an already-cached or active thread is a no-op
+        await client.prefetchThread("thr_3");
+        await client.prefetchThread("thr_1");
+        eq(fetchCounts.get(`${BASE}/api/threads/thr_3`), 1);
+
+        // Selecting prefetched thr_3 immediately subscribes with its prefetched cursor
+        const sentBeforeSwitch = sockets[0].sent.length;
+        client.selectThread("thr_3");
+        deq(sockets[0].sent.slice(sentBeforeSwitch), [
+            { type: "unsubscribe_thread", threadId: "thr_1" },
+            {
+                type: "subscribe_thread",
+                threadId: "thr_3",
+                cursor: { eventLogId: "log_v1", seq: 14 },
+            },
+        ]);
+
+        // getThreadItem unwraps both { item } and direct StepItem payloads
+        const fetchedWrapped = await client.getThreadItem("thr_1", "item_trunc");
+        const fetchedDirect = await client.getThreadItem("thr_1", "item_raw");
+        ok(
+            fetchedWrapped.kind === "tool_call" &&
+                fetchedWrapped.output === "full-untruncated-output",
+        );
+        ok(
+            fetchedDirect.kind === "tool_call" &&
+                fetchedDirect.output === "full-untruncated-output",
+        );
+
+        client.disconnect();
     });
 
     it("reduces Wave 2, usage/commands/instances, Wave 2B settings/bots, questions, and triggers/channels/plan", () => {

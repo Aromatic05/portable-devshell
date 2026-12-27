@@ -1311,4 +1311,68 @@ describe("WorkspaceSheet Diff/Files, TerminalDrawer, BranchToolbar & ThreadDetai
             expect(onHandoffThread).toHaveBeenCalledWith("t-ho-exp", { cancel: true });
         });
     });
+
+    it("renders calm loading state when threadDetail is undefined, slices collapsed massive markdown, and lazily loads truncated tool output on expand", async () => {
+        // 1) Never flash transcript-empty while threadDetail is still loading
+        const { rerender, unmount } = render(
+            <ChatView {...T.makeChatViewProps({ threadDetail: undefined })} />,
+        );
+        T.hasId("transcript-loading");
+        T.noId("transcript-empty");
+
+        rerender(
+            <ChatView
+                {...T.makeChatViewProps({ threadDetail: T.makeThreadDetail({ items: [] }) })}
+            />,
+        );
+        T.noId("transcript-loading");
+        T.hasId("transcript-empty");
+        unmount();
+
+        // 2) CollapsibleMessage slices massive collapsed assistant markdown instead of mounting full body
+        const hugeBody = [
+            "HEAD_PREVIEW_MARKER line 1",
+            ...Array.from({ length: 120 }, (_, i) => `Body line ${i + 2}: ${"x".repeat(90)}`),
+            "DEEP_TAIL_MARKER_XYZ",
+        ].join("\n");
+        const { unmount: unmountMsg } = render(
+            <StepItemView
+                {...STEP_CB}
+                item={T.msgStep("assistant_message", "a-huge", hugeBody, 1, T0)}
+            />,
+        );
+        expect(screen.getByText(/HEAD_PREVIEW_MARKER/)).toBeInTheDocument();
+        expect(screen.queryByText(/DEEP_TAIL_MARKER_XYZ/)).not.toBeInTheDocument();
+        T.clickId("message-collapse-toggle");
+        expect(screen.getByText(/DEEP_TAIL_MARKER_XYZ/)).toBeInTheDocument();
+        unmountMsg();
+
+        // 3) Truncated completed tool_call lazily loads full output on expand
+        const onLoadFullItem = vi.fn(async (_tid: string, _iid: string) =>
+            T.toolStep(
+                "tc-trunc",
+                "ds_bash_run",
+                { command: "cat huge.log" },
+                { seq: 2, output: "line 1\n... full loaded output FINAL_LINE_999" },
+            ),
+        );
+        render(
+            <StepItemView
+                {...STEP_CB}
+                onLoadFullItem={onLoadFullItem}
+                item={T.toolStep(
+                    "tc-trunc",
+                    "ds_bash_run",
+                    { command: "cat huge.log" },
+                    { seq: 2, output: "line 1\n...[truncated]" },
+                )}
+            />,
+        );
+        expect(onLoadFullItem).not.toHaveBeenCalled();
+        T.clickBtn(/cat huge\.log/i);
+        await waitFor(() => expect(onLoadFullItem).toHaveBeenCalledWith("t-main", "tc-trunc"));
+        await waitFor(() =>
+            expect(T.byId("tool-output-viewport")).toHaveTextContent("FINAL_LINE_999"),
+        );
+    });
 });

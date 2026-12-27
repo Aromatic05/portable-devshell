@@ -472,12 +472,14 @@ export function applyEventEnvelope(
     }
 
     if (shouldApplyDetail && threadId !== undefined && existingDetail !== undefined) {
+        if (envelope.event.type === "thread.deleted") {
+            return removeThreadDetail(nextState, threadId);
+        }
         if (
-            envelope.event.type === "thread.deleted" ||
             (state.activeThreadId !== undefined && threadId !== state.activeThreadId) ||
             existingDetail.unsubscribed === true
         ) {
-            return removeThreadDetail(nextState, threadId);
+            return nextState;
         }
         nextState = {
             ...nextState,

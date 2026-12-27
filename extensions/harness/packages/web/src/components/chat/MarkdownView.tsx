@@ -79,6 +79,31 @@ const markdownEngine = new Marked({ gfm: true, breaks: true }, markedCjkFriendly
     extensions: [detailsExtension],
 });
 
+const MAX_LEXER_CACHE_ENTRIES = 300;
+const MAX_LEXER_CACHE_KEY_CHARS = 100_000;
+const markdownLexerCache = new Map<string, Token[]>();
+
+function lexMarkdownCached(src: string, streaming: boolean): Token[] {
+    if (!src.trim()) return [];
+    const normalized = src.replace(/\r\n/gu, "\n");
+    if (streaming || normalized.length > MAX_LEXER_CACHE_KEY_CHARS) {
+        return markdownEngine.lexer(normalized);
+    }
+    const cached = markdownLexerCache.get(normalized);
+    if (cached !== undefined) {
+        markdownLexerCache.delete(normalized);
+        markdownLexerCache.set(normalized, cached);
+        return cached;
+    }
+    const tokens = markdownEngine.lexer(normalized);
+    markdownLexerCache.set(normalized, tokens);
+    if (markdownLexerCache.size > MAX_LEXER_CACHE_ENTRIES) {
+        const oldest = markdownLexerCache.keys().next().value;
+        if (oldest !== undefined) markdownLexerCache.delete(oldest);
+    }
+    return tokens;
+}
+
 const SHELL_LANGS = new Set(["sh", "bash", "zsh", "shell", "console"]);
 const NUMERIC_CELL_RE =
     /^[+\-−±~$€£¥]?\d[\d,._]*(?:\s*(?:%|x|×|ms|s|m|h|k|K|M|G|B|KB|MB|GB|px|rem|em|tok(?:\/s)?))?(?:\s*\/\s*\d[\d,._]*)?$/u;
@@ -739,10 +764,7 @@ export const MarkdownView = memo(function MarkdownView({
     onOpenFile,
     onRunCommand,
 }: MarkdownViewProps) {
-    const tokens = useMemo(
-        () => (text.trim() ? markdownEngine.lexer(text.replace(/\r\n/gu, "\n")) : []),
-        [text],
-    );
+    const tokens = useMemo(() => lexMarkdownCached(text, streaming), [text, streaming]);
     return (
         <div
             className={`md-content${compact ? " md-content--compact" : ""}`}

@@ -1,5 +1,5 @@
 import type * as C from "@portable-devshell/harness-contracts";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import * as Fmt from "../../../lib/format.js";
 import { useI18n } from "../../../lib/i18n.js";
 import * as Ic from "../../ui/Icons.js";
@@ -9,6 +9,7 @@ import {
     buildToolChips,
     extractMcpAppHtml,
     getStructuredPreview,
+    isTruncatedToolOutput,
     trunc,
 } from "./ToolFormatters.js";
 import {
@@ -30,6 +31,7 @@ export function SemanticToolCallView(p: {
     defaultExpanded?: boolean;
     highlighted?: boolean;
     onOpenFile?: (path: string, line?: number) => void;
+    onLoadFullItem?: (threadId: string, itemId: string) => Promise<C.StepItem | undefined>;
 }) {
     const { t } = useI18n();
     const { item, defaultExpanded = false, highlighted = false, onOpenFile } = p;
@@ -38,11 +40,54 @@ export function SemanticToolCallView(p: {
     const failed = item.status === "failed";
     const [expanded, setExpanded] = useState(defaultExpanded || highlighted || failed);
     const [showMore, setShowMore] = useState(false);
+    const [loadedOutput, setLoadedOutput] = useState<string | undefined>(undefined);
+    const fetchedItemIdRef = useRef<string | undefined>(undefined);
+    const onLoadFullItemRef = useRef(p.onLoadFullItem);
+    onLoadFullItemRef.current = p.onLoadFullItem;
     const { copied, copy } = useCopyFeedback(1400);
+
+    useEffect(() => {
+        setLoadedOutput(undefined);
+        fetchedItemIdRef.current = undefined;
+    }, [item.id, item.threadId]);
 
     useEffect(() => {
         if (defaultExpanded || highlighted || failed) setExpanded(true);
     }, [defaultExpanded, highlighted, failed]);
+
+    const needsFullOutput =
+        expanded &&
+        loadedOutput === undefined &&
+        isTruncatedToolOutput(item) &&
+        typeof onLoadFullItemRef.current === "function";
+
+    useEffect(() => {
+        if (!needsFullOutput || fetchedItemIdRef.current === item.id) return undefined;
+        const loader = onLoadFullItemRef.current;
+        if (!loader) return undefined;
+        fetchedItemIdRef.current = item.id;
+        let cancelled = false;
+        void loader(item.threadId, item.id)
+            .then((fullItem) => {
+                if (
+                    !cancelled &&
+                    fullItem &&
+                    fullItem.kind === "tool_call" &&
+                    typeof fullItem.output === "string" &&
+                    fullItem.output.length > (item.output?.length ?? 0)
+                ) {
+                    setLoadedOutput(fullItem.output);
+                }
+            })
+            .catch(() => {
+                /* graceful no-op if endpoint is unavailable */
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [needsFullOutput, item.id, item.threadId, item.output]);
+
+    const effectiveOutput = loadedOutput ?? item.output;
 
     const toggle = () => setExpanded((x) => !x);
     const runningTag = (label: string) =>
@@ -112,7 +157,7 @@ export function SemanticToolCallView(p: {
                         )}
                     </div>
                     <ScrollableOutputViewport
-                        output={item.output}
+                        output={effectiveOutput}
                         isRunning={running}
                         error={item.error}
                         exitCode={item.exitCode}
@@ -172,9 +217,9 @@ export function SemanticToolCallView(p: {
                             )}
                         </div>
                     )}
-                    {(item.output || item.error || running) && (
+                    {(effectiveOutput || item.error || running) && (
                         <ScrollableOutputViewport
-                            output={item.output}
+                            output={effectiveOutput}
                             isRunning={running}
                             error={item.error}
                             exitCode={item.exitCode}
@@ -188,7 +233,7 @@ export function SemanticToolCallView(p: {
 
     const [primary, secondary] = getStructuredPreview(cat, item);
     const chips = buildToolChips(cat, item.input);
-    const mcpApp = extractMcpAppHtml(item.output);
+    const mcpApp = extractMcpAppHtml(effectiveOutput);
     return (
         <ToolRow
             item={item}
@@ -227,7 +272,7 @@ export function SemanticToolCallView(p: {
                     </div>
                 )}
                 <ScrollableOutputViewport
-                    output={item.output}
+                    output={effectiveOutput}
                     isRunning={running}
                     error={item.error}
                     exitCode={item.exitCode}

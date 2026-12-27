@@ -80,6 +80,9 @@ const LANG_ALIASES = new Map<string, string>(
 );
 
 const MAX_HIGHLIGHT_CHARS = 200_000;
+const MAX_HIGHLIGHT_CACHE_ENTRIES = 300;
+const MAX_HIGHLIGHT_CACHE_KEY_CHARS = 32_000;
+const highlightCache = new Map<string, SyntaxToken[][]>();
 const ENTITIES: Record<string, string> = {
     "&amp;": "&",
     "&lt;": "<",
@@ -122,6 +125,16 @@ export function highlightLines(code: string, lang = ""): SyntaxToken[][] {
     if (!code) return [[]];
     const resolved = resolveLanguage(lang);
     if (!resolved || code.length > MAX_HIGHLIGHT_CHARS) return plainLines(code);
+    const cacheable = code.length <= MAX_HIGHLIGHT_CACHE_KEY_CHARS;
+    const cacheKey = cacheable ? `${resolved}\0${code}` : "";
+    if (cacheable) {
+        const cached = highlightCache.get(cacheKey);
+        if (cached !== undefined) {
+            highlightCache.delete(cacheKey);
+            highlightCache.set(cacheKey, cached);
+            return cached;
+        }
+    }
     let html: string;
     try {
         html = hljs.highlight(code, { language: resolved, ignoreIllegals: true }).value;
@@ -153,6 +166,13 @@ export function highlightLines(code: string, lang = ""): SyntaxToken[][] {
         last = tagRe.lastIndex;
     }
     if (last < html.length) emit(html.slice(last));
+    if (cacheable) {
+        highlightCache.set(cacheKey, lines);
+        if (highlightCache.size > MAX_HIGHLIGHT_CACHE_ENTRIES) {
+            const oldest = highlightCache.keys().next().value;
+            if (oldest !== undefined) highlightCache.delete(oldest);
+        }
+    }
     return lines;
 }
 

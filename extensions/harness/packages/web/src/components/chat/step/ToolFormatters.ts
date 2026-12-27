@@ -4,6 +4,11 @@ import * as Fmt from "../../../lib/format.js";
 
 export const USER_COLLAPSE = [800, 14] as const;
 export const ASSISTANT_COLLAPSE = [2200, 40] as const;
+export const COLLAPSED_PREVIEW_MAX_CHARS = 2400;
+export const COLLAPSED_PREVIEW_MAX_LINES = 28;
+
+const TRUNCATED_OUTPUT_RE =
+    /(?:\[\s*(?:…|\.\.\.)?\s*(?:output\s+)?truncated[^\]]*\]|…\s*\[\s*truncated[^\]]*\])\s*$/iu;
 
 export const PLAN_STATUS_LABELS: Record<C.ThreadPlanStep["status"], string> = {
     pending: "Pending",
@@ -64,6 +69,39 @@ export function exceedsCollapseThreshold(
         if (text.charCodeAt(i) === 10 && ++lines > maxLines) return true;
     }
     return false;
+}
+
+export function sliceCollapsedPreview(
+    text: string,
+    maxChars = COLLAPSED_PREVIEW_MAX_CHARS,
+    maxLines = COLLAPSED_PREVIEW_MAX_LINES,
+): string {
+    if (text.length <= maxChars) return text;
+    let lines = 1;
+    let cutIdx = maxChars;
+    for (let i = 0; i < maxChars && i < text.length; i += 1) {
+        if (text.charCodeAt(i) === 10) {
+            lines += 1;
+            if (lines > maxLines) {
+                cutIdx = i;
+                break;
+            }
+        }
+    }
+    let slice = text.slice(0, cutIdx);
+    if (cutIdx === maxChars) {
+        const lastNl = slice.lastIndexOf("\n");
+        if (lastNl > maxChars * 0.6) slice = slice.slice(0, lastNl);
+    }
+    return slice;
+}
+
+export function isTruncatedToolOutput(item: C.ToolCallStepItem): boolean {
+    if (item.status === "running") return false;
+    if ((item as { outputTruncated?: boolean }).outputTruncated === true) return true;
+    const out = item.output;
+    if (!out) return false;
+    return TRUNCATED_OUTPUT_RE.test(out);
 }
 
 export function extractMcpAppHtml(output?: string): { html: string; title?: string } | undefined {

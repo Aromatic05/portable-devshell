@@ -80,6 +80,7 @@ function ToolSubGroupView(p: {
     isLatestActive: boolean;
     highlightedItemId?: string;
     onOpenFile?: (path: string, line?: number) => void;
+    onLoadFullItem?: (threadId: string, itemId: string) => Promise<C.StepItem | undefined>;
 }) {
     const { t } = useI18n();
     const running = p.items.some((i) => i.status === "running");
@@ -138,6 +139,7 @@ function ToolSubGroupView(p: {
                             }
                             highlighted={p.highlightedItemId === ti.id}
                             onOpenFile={p.onOpenFile}
+                            onLoadFullItem={p.onLoadFullItem}
                         />
                     ))}
                 </div>
@@ -160,6 +162,7 @@ export interface TurnProcessGroupProps {
     onOpenDiffTab: () => void;
     onOpenFile?: (path: string, line?: number) => void;
     onRunCommand?: (command: string) => void;
+    onLoadFullItem?: (threadId: string, itemId: string) => Promise<C.StepItem | undefined>;
 }
 export type TurnWorkGroupProps = TurnProcessGroupProps;
 export type TurnFoldProps = TurnProcessGroupProps;
@@ -336,6 +339,7 @@ export const TurnProcessGroup = memo(function TurnProcessGroup(p: TurnProcessGro
                                                 isLatestActive={isActive && idx === lastToolIdx}
                                                 highlightedItemId={p.highlightedItemId}
                                                 onOpenFile={p.onOpenFile}
+                                                onLoadFullItem={p.onLoadFullItem}
                                             />
                                         ) : (
                                             <StepItemView
@@ -347,6 +351,7 @@ export const TurnProcessGroup = memo(function TurnProcessGroup(p: TurnProcessGro
                                                 onOpenDiffTab={p.onOpenDiffTab}
                                                 onOpenFile={p.onOpenFile}
                                                 onRunCommand={p.onRunCommand}
+                                                onLoadFullItem={p.onLoadFullItem}
                                             />
                                         ),
                                     )}

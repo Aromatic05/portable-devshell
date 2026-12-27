@@ -1,3 +1,4 @@
+import type { HarnessClient } from "@portable-devshell/harness-client-runtime";
 import type * as C from "@portable-devshell/harness-contracts";
 import { lazy, memo, Suspense, useEffect, useState, type ReactNode } from "react";
 import * as Fmt from "../../../lib/format.js";
@@ -13,9 +14,11 @@ import {
     AGENT_EVENT_LABELS,
     APPROVAL_OUTCOME_LABELS,
     ASSISTANT_COLLAPSE,
+    COLLAPSED_PREVIEW_MAX_CHARS,
     exceedsCollapseThreshold,
     HANDOFF_REASON_LABELS,
     NOTICE_LEVEL_LABELS,
+    sliceCollapsedPreview,
     USER_COLLAPSE,
 } from "./ToolFormatters.js";
 import { DiffStats, ReasoningRowView } from "./ToolRow.js";
@@ -28,6 +31,7 @@ export interface StepItemViewProps {
     item: C.StepItem;
     turn?: C.TurnRecord;
     drivers?: readonly C.DriverStatusEntry[];
+    client?: Pick<HarnessClient, "getThreadItem">;
     showTurnFooter?: boolean;
     isLatestAssistant?: boolean;
     canRollback?: boolean;
@@ -42,6 +46,7 @@ export interface StepItemViewProps {
     onSendPrompt?: (prompt: string) => void;
     onOpenFile?: (path: string, line?: number) => void;
     onRunCommand?: (command: string) => void;
+    onLoadFullItem?: (threadId: string, itemId: string) => Promise<C.StepItem | undefined>;
 }
 
 function CollapsibleMessage(p: {
@@ -103,6 +108,11 @@ export const StepItemView = memo(function StepItemView(p: StepItemViewProps) {
     switch (item.kind) {
         case "user_message": {
             const canCollapse = exceedsCollapseThreshold(item.text, USER_COLLAPSE);
+            const collapsed = canCollapse && !msgExpanded && !highlighted;
+            const renderedUserText =
+                collapsed && item.text.length > COLLAPSED_PREVIEW_MAX_CHARS
+                    ? sliceCollapsedPreview(item.text)
+                    : item.text;
             const editResend = (restore: boolean) => {
                 setEditMenuOpen(false);
                 p.onEditFromTurn?.(item.turnId, item.text, restore);
@@ -113,12 +123,12 @@ export const StepItemView = memo(function StepItemView(p: StepItemViewProps) {
                         <CollapsibleMessage
                             kind="user"
                             canCollapse={canCollapse}
-                            collapsed={canCollapse && !msgExpanded && !highlighted}
+                            collapsed={collapsed}
                             expandLabel={t("Show more")}
                             collapseLabel={t("Show less")}
                             onToggle={() => setMsgExpanded((x) => !x)}
                         >
-                            <div className="step-user-text">{item.text}</div>
+                            <div className="step-user-text">{renderedUserText}</div>
                         </CollapsibleMessage>
                         {item.attachments && item.attachments.length > 0 && (
                             <div className="step-user-attachments">
@@ -214,6 +224,11 @@ export const StepItemView = memo(function StepItemView(p: StepItemViewProps) {
                 !streaming &&
                 !isLatestAssistant &&
                 exceedsCollapseThreshold(item.text, ASSISTANT_COLLAPSE);
+            const collapsed = canCollapse && !msgExpanded && !highlighted;
+            const renderedMarkdown =
+                collapsed && item.text.length > COLLAPSED_PREVIEW_MAX_CHARS
+                    ? sliceCollapsedPreview(item.text)
+                    : item.text;
 
             return (
                 <div
@@ -224,13 +239,13 @@ export const StepItemView = memo(function StepItemView(p: StepItemViewProps) {
                     <CollapsibleMessage
                         kind="assistant"
                         canCollapse={canCollapse}
-                        collapsed={canCollapse && !msgExpanded && !highlighted}
+                        collapsed={collapsed}
                         expandLabel={t("Show full response")}
                         collapseLabel={t("Collapse")}
                         onToggle={() => setMsgExpanded((x) => !x)}
                     >
                         <MarkdownView
-                            text={item.text}
+                            text={renderedMarkdown}
                             streaming={streaming}
                             onOpenFile={p.onOpenFile}
                             onRunCommand={p.onRunCommand}
@@ -340,14 +355,22 @@ export const StepItemView = memo(function StepItemView(p: StepItemViewProps) {
                     onRunCommand={p.onRunCommand}
                 />
             );
-        case "tool_call":
+        case "tool_call": {
+            const loadFull =
+                p.onLoadFullItem ??
+                (p.client?.getThreadItem
+                    ? (tid: string, iid: string) =>
+                          p.client!.getThreadItem(tid, iid).catch(() => undefined)
+                    : undefined);
             return (
                 <SemanticToolCallView
                     item={item}
                     highlighted={highlighted}
                     onOpenFile={p.onOpenFile}
+                    onLoadFullItem={loadFull}
                 />
             );
+        }
         case "agent_event":
             return (
                 <div className={`step-agent-event${hl}`} data-item-id={item.id}>

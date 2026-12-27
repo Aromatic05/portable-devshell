@@ -1,6 +1,15 @@
 import type { ConnectionState, HarnessClient } from "@portable-devshell/harness-client-runtime";
 import type * as C from "@portable-devshell/harness-contracts";
-import type { DragEvent, FormEvent, MouseEvent, MutableRefObject, ReactNode } from "react";
+import {
+    useCallback,
+    useEffect,
+    useRef,
+    type DragEvent,
+    type FormEvent,
+    type MouseEvent,
+    type MutableRefObject,
+    type ReactNode,
+} from "react";
 import { buildThreadShareUrl, slugifyProject } from "../../lib/endpoint.js";
 import * as Fmt from "../../lib/format.js";
 import { useI18n } from "../../lib/i18n.js";
@@ -10,6 +19,7 @@ import * as Ic from "../ui/Icons.js";
 import { Btn, Dot, Monogram } from "../ui/Primitives.js";
 
 export const SETTLED_PAGE_SIZE = 40;
+const PREFETCH_HOVER_DEBOUNCE_MS = 60;
 export type FilterMode = "all" | "active" | "approvals";
 export type MenuState =
     | { kind: "thread"; thread: C.ThreadRecord; x: number; y: number }
@@ -42,6 +52,7 @@ export interface SidebarProps {
     collapsed: boolean;
     mobileOpen: boolean;
     onSelectThread: (threadId: string) => void;
+    onPrefetchThread?: (threadId: string) => void;
     onOpenLaunchpad: () => void;
     onOpenBots?: () => void;
     onToggleTheme: () => void;
@@ -111,6 +122,40 @@ const openTMenu = (ctx: ThreadRowContext, thread: C.ThreadRecord) => (e: MouseEv
 const selectT = (p: SidebarProps, id: string) => () => (p.onSelectThread(id), p.onCloseMobile());
 const drvHint = (drv: C.DriverStatusEntry | undefined, fb: string) =>
     drv ? `${drv.config.name} ${drv.config.command ?? ""}` : fb;
+
+function useHoverPrefetch(
+    threadId: string,
+    active: boolean,
+    onPrefetch?: (threadId: string) => void,
+) {
+    const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    const onPrefetchRef = useRef(onPrefetch);
+    onPrefetchRef.current = onPrefetch;
+
+    const cancel = useCallback(() => {
+        if (timerRef.current !== undefined) {
+            clearTimeout(timerRef.current);
+            timerRef.current = undefined;
+        }
+    }, []);
+
+    useEffect(() => cancel, [cancel]);
+
+    const schedule = useCallback(() => {
+        if (active || !onPrefetchRef.current) return;
+        cancel();
+        timerRef.current = setTimeout(() => {
+            timerRef.current = undefined;
+            onPrefetchRef.current?.(threadId);
+        }, PREFETCH_HOVER_DEBOUNCE_MS);
+    }, [active, threadId, cancel]);
+
+    return {
+        onPointerEnter: schedule,
+        onFocus: schedule,
+        onPointerLeave: cancel,
+    };
+}
 
 function threadDragProps(t: C.ThreadRecord, ctx: ThreadRowContext) {
     const { props: p } = ctx;
@@ -242,6 +287,9 @@ const ThreadRowCard = (a: {
     line2Left: ReactNode;
     line2Right: ReactNode;
     onClick: () => void;
+    onPointerEnter?: () => void;
+    onPointerLeave?: () => void;
+    onFocus?: () => void;
 }) => (
     <button
         type="button"
@@ -251,6 +299,9 @@ const ThreadRowCard = (a: {
         data-thread-id={a.role ? a.thread.id : undefined}
         className={`thread-row${a.cls ? ` ${a.cls}` : ""}${a.active ? " thread-row--active" : ""}`}
         onClick={a.onClick}
+        onPointerEnter={a.onPointerEnter}
+        onPointerLeave={a.onPointerLeave}
+        onFocus={a.onFocus}
     >
         <div className="thread-row-main">
             <div className="thread-row-line1">
@@ -292,6 +343,7 @@ function SubagentNode({
     const exp = hasKids && ctx.isExpanded(node);
     const leaf = Fmt.getLeafPathName(t.path, t.title);
     const menu = openTMenu(ctx, t);
+    const prefetchHandlers = useHoverPrefetch(t.id, active, p.onPrefetchThread);
     const chip =
         t.pendingApprovalCount > 0 ? (
             <span
@@ -344,6 +396,7 @@ function SubagentNode({
                             className={`subagent-row${active ? " subagent-row--active" : ""}${t.unread ? " thread-row--unread" : ""}`}
                             title={`${t.title} (${t.path})`}
                             onClick={selectT(p, t.id)}
+                            {...prefetchHandlers}
                         >
                             <span className="subagent-glyph-slot">
                                 <Ic.ProviderGlyph
@@ -416,6 +469,7 @@ export function MainThreadRow({ node, ctx }: { node: Fmt.ThreadTreeNode; ctx: Th
     const driverLabel = rawLabel === "ACP" && isAgy ? "Antigravity (agy)" : rawLabel;
     const menu = openTMenu(ctx, t);
     const renaming = ctx.renamingId === t.id;
+    const prefetchHandlers = useHoverPrefetch(t.id, active, p.onPrefetchThread);
 
     const status =
         t.pendingApprovalCount > 0 ? (
@@ -501,6 +555,7 @@ export function MainThreadRow({ node, ctx }: { node: Fmt.ThreadTreeNode; ctx: Th
                                 </span>
                             }
                             onClick={selectT(p, t.id)}
+                            {...prefetchHandlers}
                         />
                         {hasKids && (
                             <button
@@ -565,6 +620,7 @@ export function SettledThreadRow({
     const { t: tr } = useI18n();
     const { props: p } = ctx;
     const active = t.id === p.activeThreadId;
+    const prefetchHandlers = useHoverPrefetch(t.id, active, p.onPrefetchThread);
     const canReopen =
         (t.lifecycle === "settled" && Boolean(p.onSettleThread)) || t.lifecycle === "archived";
     const menu = openTMenu(ctx, t);
@@ -603,6 +659,7 @@ export function SettledThreadRow({
                             <DriverBadge thread={t} drv={ctx.driverById.get(t.driverInstanceId)} />
                         }
                         onClick={selectT(p, t.id)}
+                        {...prefetchHandlers}
                     />
                     <div className="thread-row-actions">
                         {canReopen && (

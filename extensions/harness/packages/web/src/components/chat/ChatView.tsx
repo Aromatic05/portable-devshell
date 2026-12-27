@@ -556,6 +556,16 @@ export function ChatView(p: ChatViewProps) {
         (prompt: string) =>
             activeThread && sendMsg(activeThread.id, prompt, "followUp", effExecMode),
     );
+    const handleLoadFullItem = useStableCallback(
+        async (threadId: string, itemId: string): Promise<C.StepItem | undefined> => {
+            if (!client || typeof client.getThreadItem !== "function") return undefined;
+            try {
+                return await client.getThreadItem(threadId, itemId);
+            } catch {
+                return undefined;
+            }
+        },
+    );
     const handleLoadOlderItems = useStableCallback(() => {
         if (!activeThread || !loadOlder || !threadDetail?.hasMoreItems || loadingOlder) return;
         const beforeSeq = threadDetail.oldestItemSeq ?? items[0]?.seq ?? 0;
@@ -1042,8 +1052,22 @@ export function ChatView(p: ChatViewProps) {
                                 </button>
                             </div>
                         )}
-                        {items.length === 0 ? (
-                            <div className="transcript-empty">
+                        {threadDetail === undefined ? (
+                            <div
+                                className="transcript-loading"
+                                data-testid="transcript-loading"
+                                role="status"
+                                aria-live="polite"
+                                aria-label={t("Loading conversation...")}
+                            >
+                                <div className="transcript-loading-skeleton" aria-hidden="true">
+                                    <span className="transcript-loading-line transcript-loading-line--short" />
+                                    <span className="transcript-loading-line transcript-loading-line--long" />
+                                    <span className="transcript-loading-line transcript-loading-line--med" />
+                                </div>
+                            </div>
+                        ) : items.length === 0 ? (
+                            <div className="transcript-empty" data-testid="transcript-empty">
                                 <h2 className="transcript-empty-title" dir="auto">
                                     {activeThread.title}
                                 </h2>
@@ -1115,6 +1139,9 @@ export function ChatView(p: ChatViewProps) {
                                                     onOpenDiffTab={stableOpenDiffSheet}
                                                     onOpenFile={stableOpenFile}
                                                     onRunCommand={stableRunCommand}
+                                                    onLoadFullItem={
+                                                        client ? handleLoadFullItem : undefined
+                                                    }
                                                 />
                                             ) : (
                                                 <StepItemView
@@ -1142,6 +1169,9 @@ export function ChatView(p: ChatViewProps) {
                                                     onSendPrompt={handleSendPrompt}
                                                     onOpenFile={stableOpenFile}
                                                     onRunCommand={stableRunCommand}
+                                                    onLoadFullItem={
+                                                        client ? handleLoadFullItem : undefined
+                                                    }
                                                 />
                                             ),
                                         )}

@@ -21,7 +21,11 @@ import {
     prependOlderThreadItems,
     removeThreadDetail,
 } from "../state/ThreadReducer.js";
-import { createInitialHarnessClientState, type HarnessClientState } from "../state/Types.js";
+import {
+    createInitialHarnessClientState,
+    setDetailUnsubscribed,
+    type HarnessClientState,
+} from "../state/Types.js";
 import { DevShellTransport, type RpcWebSocketFactory } from "../transport/DevShellTransport.js";
 import {
     ConnectionSupervisor,
@@ -45,7 +49,7 @@ import {
 } from "./RestApi.js";
 
 export type HarnessTransportMode = "devshell-rpc" | "ws";
-export const DEFAULT_THREAD_CACHE_TTL_MS = 60_000;
+export const DEFAULT_THREAD_CACHE_TTL_MS = 30 * 60_000;
 export const DEFAULT_MAX_CACHED_THREADS = 24;
 
 export type StateListener = (state: HarnessClientState) => void;
@@ -102,6 +106,7 @@ export class HarnessClient extends HarnessRestClient {
     private state: HarnessClientState = createInitialHarnessClientState();
     private readonly listeners = new Set<StateListener>();
     private readonly threadCache = new Map<string, ReturnType<typeof setTimeout> | undefined>();
+    private readonly prefetchInFlight = new Map<string, Promise<void>>();
     private resyncRequested = false;
     private refreshMemoriesSeq = 0;
 
@@ -159,6 +164,7 @@ export class HarnessClient extends HarnessRestClient {
     disconnect(): void {
         for (const timer of this.threadCache.values()) if (timer) clearTimeout(timer);
         this.threadCache.clear();
+        this.prefetchInFlight.clear();
         this.resyncRequested = false;
         this.supervisor.disconnect();
     }
@@ -178,10 +184,18 @@ export class HarnessClient extends HarnessRestClient {
         if (previousThreadId === threadId) return;
         if (previousThreadId !== undefined) {
             this.supervisor.unsubscribeThread(previousThreadId);
-            this.scheduleThreadCacheEviction(previousThreadId);
+            if (previousThreadId in this.state.threadDetails) {
+                this.scheduleThreadCacheEviction(previousThreadId);
+            } else {
+                this.dropThreadCache(previousThreadId);
+            }
         }
         if (threadId !== undefined) {
-            this.touchThreadCache(threadId, true);
+            if (threadId in this.state.threadDetails) {
+                this.touchThreadCache(threadId, true);
+            } else {
+                this.clearThreadCacheTimer(threadId);
+            }
         }
         this.updateState(setActiveThread(this.state, threadId));
         if (threadId !== undefined && this.state.connectionState === "connected") {
@@ -189,6 +203,77 @@ export class HarnessClient extends HarnessRestClient {
             if (sub?.threadId === threadId)
                 this.supervisor.subscribeThread(sub.threadId, sub.cursor);
         }
+    }
+
+    prefetchThread(threadId: string): Promise<void> {
+        if (!threadId || threadId === this.state.activeThreadId) return Promise.resolve();
+        if (threadId in this.state.threadDetails) {
+            if (this.threadCache.has(threadId)) this.touchThreadCache(threadId, false);
+            return Promise.resolve();
+        }
+        const inFlight = this.prefetchInFlight.get(threadId);
+        if (inFlight) return inFlight;
+
+        const promise = this.getThreadDetail(threadId)
+            .then((snapshot) => {
+                if (
+                    !snapshot ||
+                    typeof snapshot !== "object" ||
+                    typeof snapshot.thread?.id !== "string"
+                ) {
+                    return;
+                }
+                const targetId = snapshot.thread.id;
+                if (
+                    this.state.eventLogId !== undefined &&
+                    snapshot.eventLogId !== this.state.eventLogId
+                ) {
+                    return;
+                }
+                if (
+                    this.state.shellHydrated &&
+                    !(targetId in this.state.threads) &&
+                    targetId !== this.state.activeThreadId
+                ) {
+                    return;
+                }
+                let next = applyThreadSnapshot(this.state, snapshot);
+                if (next === this.state) return;
+                const isActive = targetId === next.activeThreadId;
+                if (!isActive) {
+                    const detail = next.threadDetails[targetId];
+                    if (detail) {
+                        const marked = setDetailUnsubscribed(detail, true);
+                        if (marked !== detail) {
+                            next = {
+                                ...next,
+                                threadDetails: { ...next.threadDetails, [targetId]: marked },
+                            };
+                        }
+                    }
+                }
+                this.touchThreadCache(targetId, isActive);
+                if (!isActive) {
+                    if (this.threadCacheTtlMs <= 0) {
+                        this.dropThreadCache(targetId);
+                        next = removeThreadDetail(next, targetId);
+                    } else {
+                        this.scheduleThreadCacheEviction(targetId);
+                    }
+                }
+                next = this.pruneThreadCacheOverflow(next, targetId);
+                this.updateState(next);
+            })
+            .catch(() => {
+                /* best-effort prefetch */
+            })
+            .finally(() => {
+                if (this.prefetchInFlight.get(threadId) === promise) {
+                    this.prefetchInFlight.delete(threadId);
+                }
+            });
+        this.prefetchInFlight.set(threadId, promise);
+        return promise;
     }
 
     hydrateMemories(memories: readonly MemoryRecord[]): void {
@@ -447,34 +532,80 @@ export class HarnessClient extends HarnessRestClient {
 
     private handleServerMessage(message: WsServerMessage): void {
         if (message.type === "shell_snapshot") {
+            const logChanged =
+                this.state.eventLogId !== undefined &&
+                this.state.eventLogId !== message.snapshot.eventLogId;
             this.resyncRequested = false;
-            this.updateState(applyShellSnapshot(this.state, message.snapshot));
+            const next = applyShellSnapshot(this.state, message.snapshot);
+            if (logChanged) this.prefetchInFlight.clear();
+            this.syncThreadCacheWithState(next);
+            this.updateState(next);
         } else if (message.type === "thread_snapshot") {
-            const next = applyThreadSnapshot(this.state, message.snapshot);
-            this.touchThreadCache(message.snapshot.thread.id, false);
-            while (this.threadCache.size > this.maxCachedThreads) {
-                const candidate = [...this.threadCache.keys()].find(
-                    (id) => id !== this.state.activeThreadId,
-                );
-                if (candidate === undefined) break;
-                this.evictThreadDetail(candidate);
+            const tid = message.snapshot.thread.id;
+            let next = applyThreadSnapshot(this.state, message.snapshot);
+            const isActive = tid === next.activeThreadId;
+            if (tid in next.threadDetails) {
+                this.touchThreadCache(tid, isActive);
+                if (!isActive) {
+                    if (this.threadCacheTtlMs <= 0) {
+                        this.dropThreadCache(tid);
+                        next = removeThreadDetail(next, tid);
+                    } else {
+                        this.scheduleThreadCacheEviction(tid);
+                    }
+                }
+                next = this.pruneThreadCacheOverflow(next, tid);
             }
             this.updateState(next);
             if (this.state.needsResync && !this.resyncRequested) this.resync();
         } else if (message.type === "event_delta" && message.events.length > 0) {
+            const next = applyEventEnvelopes(this.state, message.events);
             for (const envelope of message.events) {
                 if (envelope.event.type === "thread.deleted") {
                     this.dropThreadCache(envelope.event.threadId);
+                } else if (envelope.event.type === "project.deleted") {
+                    this.syncThreadCacheWithState(next);
                 }
             }
-            this.updateState(applyEventEnvelopes(this.state, message.events));
+            this.updateState(next);
             if (this.state.needsResync && !this.resyncRequested) this.resync();
         }
+    }
+
+    private syncThreadCacheWithState(state: HarnessClientState): void {
+        for (const id of [...this.threadCache.keys()]) {
+            if (!(id in state.threadDetails)) this.dropThreadCache(id);
+        }
+    }
+
+    private pruneThreadCacheOverflow(
+        state: HarnessClientState,
+        keepThreadId?: string,
+    ): HarnessClientState {
+        let next = state;
+        const limit = Math.max(1, this.maxCachedThreads);
+        while (this.threadCache.size > limit) {
+            let candidate: string | undefined;
+            for (const id of this.threadCache.keys()) {
+                if (id !== next.activeThreadId && id !== keepThreadId) {
+                    candidate = id;
+                    break;
+                }
+            }
+            if (candidate === undefined) break;
+            this.dropThreadCache(candidate);
+            next = removeThreadDetail(next, candidate);
+        }
+        return next;
     }
 
     private scheduleThreadCacheEviction(threadId: string): void {
         if (this.threadCacheTtlMs <= 0) return this.evictThreadDetail(threadId);
         this.clearThreadCacheTimer(threadId);
+        if (!Number.isFinite(this.threadCacheTtlMs)) {
+            this.threadCache.set(threadId, undefined);
+            return;
+        }
         const timer = setTimeout(() => {
             if (this.threadCache.get(threadId) === timer) this.threadCache.set(threadId, undefined);
             if (this.state.activeThreadId !== threadId) this.evictThreadDetail(threadId);

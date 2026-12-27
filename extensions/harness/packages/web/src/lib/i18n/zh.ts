@@ -27,6 +27,7 @@ export const ZH: Record<string, string> = {
     Refresh: "刷新",
     "Refreshing...": "刷新中...",
     "Loading...": "加载中...",
+    "Loading conversation...": "正在加载对话...",
     "Checking...": "检查中...",
     Run: "运行",
     Stop: "停止",
