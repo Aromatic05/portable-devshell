@@ -8,19 +8,20 @@ import {
 } from "@portable-devshell/harness-contracts";
 
 import { isThreadActiveRunState } from "../SharedViewUtils.js";
-import { compactObj, type ConnectionState } from "../transport/Transport.js";
 import {
     applyEventToThreadDetail,
     removeThreadDetail,
     resolveEventThreadId,
 } from "./ThreadReducer.js";
 import {
+    compactObj,
     filterRecord,
     indexBy,
     patchThread,
     removePendingQuestion,
     setDetailUnsubscribed,
     upsertPendingQuestion,
+    type ConnectionState,
     type HarnessClientState,
 } from "./Types.js";
 

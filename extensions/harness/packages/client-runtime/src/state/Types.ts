@@ -25,7 +25,14 @@ import {
     type UserQuestionRecord,
 } from "@portable-devshell/harness-contracts";
 
-import type { ConnectionState } from "../transport/Transport.js";
+export type ConnectionState =
+    "disconnected" | "connecting" | "connected" | "reconnecting" | "auth_failed";
+
+export function compactObj<T extends Record<string, unknown>>(obj: T): Partial<T> {
+    const out: Partial<T> = {};
+    for (const k of Object.keys(obj) as Array<keyof T>) if (obj[k] !== undefined) out[k] = obj[k];
+    return out;
+}
 
 export interface ThreadDetailState {
     seq: number;

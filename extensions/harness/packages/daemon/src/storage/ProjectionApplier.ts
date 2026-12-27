@@ -1,7 +1,6 @@
 import type * as C from "@portable-devshell/harness-contracts";
 import { compactObj } from "@portable-devshell/harness-driver-core";
 
-import { formatRestartNote } from "../orchestrator/ContextLifecycle.js";
 import type { EventScope } from "./EventLog.js";
 import * as S from "./Schema.js";
 const { ACTIVE_RUN_STATES, decodeEntity, json, num, SCHEMAS, str, toJsonCol } = S;
@@ -493,4 +492,15 @@ export function recoverInterruptedRuns(
         recoveredTurns: recoveredTurns.size,
         recoveredThreads: Math.max(orphanRows.length, touched.size),
     };
+}
+
+export function formatRestartNote(lostRunsOrChildren: readonly string[]): string | undefined {
+    const items = lostRunsOrChildren.map((s) => s.trim()).filter(Boolean);
+    return items.length
+        ? [
+              "[Daemon Restart Notice] The daemon restarted while active work was in progress:",
+              ...items.map((i) => `- ${i}`),
+              "Inspect workspace state before continuing.",
+          ].join("\n")
+        : undefined;
 }

@@ -278,3 +278,49 @@ test("Control Server uses Domain Api/Public entries except Overview composition"
         await rm(fixture, { force: true, recursive: true });
     }
 });
+
+test("Harness intra-package domain boundaries reject upward imports", async () => {
+    const fixtures = await Promise.all([
+        mkdtemp(join(root, "extensions/harness/packages/daemon/src/storage/.domain-check-")),
+        mkdtemp(join(root, "extensions/harness/packages/daemon/src/bridge/.domain-check-")),
+        mkdtemp(join(root, "extensions/harness/packages/tui/src/state/.domain-check-")),
+        mkdtemp(join(root, "extensions/harness/packages/client-runtime/src/state/.domain-check-")),
+        mkdtemp(join(root, "extensions/harness/packages/contracts/src/domain/.domain-check-")),
+    ]);
+    const [storageDir, bridgeDir, tuiStateDir, runtimeStateDir, contractsDomainDir] = fixtures;
+
+    try {
+        await Promise.all([
+            writeFile(join(storageDir, "Rejected.ts"), 'import "../../orchestrator/index.js";\n'),
+            writeFile(join(bridgeDir, "Rejected.ts"), 'import "../../server/index.js";\n'),
+            writeFile(join(tuiStateDir, "Rejected.ts"), 'import "../../view/index.js";\n'),
+            writeFile(join(runtimeStateDir, "Rejected.ts"), 'import "../../transport/index.js";\n'),
+            writeFile(
+                join(contractsDomainDir, "Rejected.ts"),
+                'import "../../protocol/index.js";\n',
+            ),
+        ]);
+
+        const result = spawnSync(
+            process.execPath,
+            [join(root, "scripts/check-domain-imports.mjs")],
+            { cwd: root, encoding: "utf8" },
+        );
+        assert.equal(result.status, 1);
+        const violations = result.stderr.trim().split("\n");
+        assert.equal(violations.length, 5);
+        assert.match(
+            result.stderr,
+            /harness-daemon-lower-layers-do-not-depend-on-orchestrator-or-server/u,
+        );
+        assert.match(result.stderr, /harness-daemon-bridge-does-not-depend-on-server/u);
+        assert.match(result.stderr, /harness-tui-state-and-interaction-do-not-depend-on-view/u);
+        assert.match(
+            result.stderr,
+            /harness-client-runtime-state-does-not-depend-on-client-or-transport/u,
+        );
+        assert.match(result.stderr, /harness-contracts-domain-does-not-depend-on-protocol/u);
+    } finally {
+        await Promise.all(fixtures.map((dir) => rm(dir, { force: true, recursive: true })));
+    }
+});

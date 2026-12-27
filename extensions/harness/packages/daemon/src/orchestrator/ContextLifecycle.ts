@@ -229,13 +229,4 @@ export class BackgroundCompactionCache {
         (e.model ?? undefined) === (t.model ?? undefined) &&
         e.sourceSeq >= (t.compactedUpToSeq ?? 0);
 }
-export function formatRestartNote(lostRunsOrChildren: readonly string[]): string | undefined {
-    const items = lostRunsOrChildren.map((s) => s.trim()).filter(Boolean);
-    return items.length
-        ? [
-              "[Daemon Restart Notice] The daemon restarted while active work was in progress:",
-              ...items.map((i) => `- ${i}`),
-              "Inspect workspace state before continuing.",
-          ].join("\n")
-        : undefined;
-}
+export { formatRestartNote } from "../storage/ProjectionApplier.js";

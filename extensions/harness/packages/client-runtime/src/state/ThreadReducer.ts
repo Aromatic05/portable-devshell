@@ -7,8 +7,8 @@ import type {
     ThreadRecord,
 } from "@portable-devshell/harness-contracts";
 
-import { compactObj } from "../transport/Transport.js";
 import {
+    compactObj,
     filterRecord,
     mapIfChanged,
     MAX_TOOL_OUTPUT_CHARS,

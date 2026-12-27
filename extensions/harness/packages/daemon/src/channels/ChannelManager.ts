@@ -1,7 +1,6 @@
 import type * as C from "@portable-devshell/harness-contracts";
 import { compactObj, formatErrorMessage } from "@portable-devshell/harness-driver-core";
 
-import type { EffectWorker } from "../orchestrator/EffectWorker.js";
 import type { EventStore } from "../storage/EventStore.js";
 import { TelegramChannelAdapter } from "./TelegramAdapter.js";
 import * as W from "./WebhookAdapter.js";
@@ -96,9 +95,12 @@ interface ManagedBotRuntime {
     detail?: string;
     lastError?: string;
 }
+export interface ChannelEffectScheduler {
+    enqueue<T>(lane: "channel", key: string, fn: () => Promise<T>): Promise<T>;
+}
 export class ChannelManager {
     readonly #store: EventStore;
-    readonly #effects: EffectWorker;
+    readonly #effects: ChannelEffectScheduler;
     readonly #runtimes = new Map<string, ManagedBotRuntime>();
     readonly #descriptors = new Map<C.ChannelKind, C.BotAdapterDescriptor>();
     readonly #factories = new Map<C.ChannelKind, W.BotAdapterFactory>();
@@ -106,7 +108,7 @@ export class ChannelManager {
     #unsubscribeStore?: () => void;
     constructor(
         store: EventStore,
-        effects: EffectWorker,
+        effects: ChannelEffectScheduler,
         dispatchCommand: (command: C.HarnessCommand) => Promise<C.JsonValue>,
         options: ChannelManagerOptions = {},
     ) {

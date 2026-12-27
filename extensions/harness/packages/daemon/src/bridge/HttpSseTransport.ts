@@ -3,7 +3,6 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import type * as C from "@portable-devshell/harness-contracts";
 import * as Core from "@portable-devshell/harness-driver-core";
-import { firstHeader, readJsonBody } from "../server/HttpUtils.js";
 import * as T from "./ToolCatalog.js";
 const { asString, compactObj, formatErrorMessage, isRecord } = Core;
 const MCP_SSE_KEEPALIVE_MS = 15_000;
@@ -33,9 +32,59 @@ export interface McpBridgeTransportHost {
     onSessionClosed?(sessionId: string): void;
 }
 const headerStr = (req: IncomingMessage, name: string): string | undefined => {
-    const v = firstHeader(req.headers, name);
+    const raw = req.headers[name.toLowerCase()];
+    const v = Array.isArray(raw) ? raw[0] : raw;
     return typeof v === "string" && v.trim() ? v.trim() : undefined;
 };
+async function readJsonBody(
+    req: IncomingMessage,
+    maxBytes = 2 * 1024 * 1024,
+    timeoutMs = 15_000,
+): Promise<unknown> {
+    const raw = await new Promise<Buffer>((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        let bytes = 0;
+        let settled = false;
+        const finish = (fn: () => void): void => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            req.off("data", onData);
+            req.off("end", onEnd);
+            req.off("error", onError);
+            req.off("aborted", onAborted);
+            fn();
+        };
+        const timer = setTimeout(() => {
+            finish(() => {
+                req.destroy();
+                reject(new Error("Request body timed out."));
+            });
+        }, timeoutMs);
+        timer.unref?.();
+        const onData = (chunk: Buffer | string): void => {
+            const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+            bytes += buf.byteLength;
+            if (bytes > maxBytes) {
+                finish(() => {
+                    req.destroy();
+                    reject(new Error(`Request body exceeds ${maxBytes} bytes.`));
+                });
+                return;
+            }
+            chunks.push(buf);
+        };
+        const onEnd = (): void => finish(() => resolve(Buffer.concat(chunks, bytes)));
+        const onError = (err: Error): void => finish(() => reject(err));
+        const onAborted = (): void => finish(() => reject(new Error("Request aborted.")));
+        req.on("data", onData);
+        req.on("end", onEnd);
+        req.on("error", onError);
+        req.on("aborted", onAborted);
+    });
+    const text = raw.toString("utf8");
+    return text.trim() ? (JSON.parse(text) as unknown) : {};
+}
 const extractBearer = (req: IncomingMessage): string | undefined =>
     /^Bearer\s+(.+)$/iu.exec(headerStr(req, "authorization") ?? "")?.[1]?.trim() ||
     headerStr(req, "x-harness-bridge-token");
@@ -129,7 +178,7 @@ export class McpHttpSseTransport {
         }
         let body: unknown;
         try {
-            body = await readJsonBody(req, { maxBytes: 2 * 1024 * 1024, allowEmpty: true });
+            body = await readJsonBody(req);
         } catch (e) {
             return writeRpcErr(res, 400, null, -32700, `Parse error: ${formatErrorMessage(e)}`);
         }

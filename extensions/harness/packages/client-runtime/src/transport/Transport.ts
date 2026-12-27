@@ -8,6 +8,9 @@ import {
     type WsServerMessage,
 } from "@portable-devshell/harness-contracts";
 
+import { compactObj, type ConnectionState } from "../state/Types.js";
+export { compactObj, type ConnectionState };
+
 export const WS_READY_STATE_CONNECTING = 0;
 export const WS_READY_STATE_OPEN = 1;
 export const WS_READY_STATE_CLOSING = 2;
@@ -19,9 +22,6 @@ export const DEFAULT_HEALTHY_RESET_MS = 10_000;
 export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
 export const DEFAULT_PROBE_TIMEOUT_MS = 3_000;
 export const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
-
-export type ConnectionState =
-    "disconnected" | "connecting" | "connected" | "reconnecting" | "auth_failed";
 
 export interface WebSocketLike {
     readonly readyState: number;
@@ -101,11 +101,6 @@ interface ActiveWsProbe {
 
 export const isRecord = (v: unknown): v is Record<string, unknown> =>
     typeof v === "object" && v !== null;
-export function compactObj<T extends Record<string, unknown>>(obj: T): Partial<T> {
-    const out: Partial<T> = {};
-    for (const k of Object.keys(obj) as Array<keyof T>) if (obj[k] !== undefined) out[k] = obj[k];
-    return out;
-}
 export const isAuthFailureCloseCode = (code?: number, reason?: string): boolean =>
     code === 4001 ||
     code === 4401 ||
