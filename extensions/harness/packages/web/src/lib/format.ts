@@ -27,6 +27,7 @@ import type {
     ToolCallStepItem,
     TurnRecord,
 } from "@portable-devshell/harness-contracts";
+import { parsePatch } from "diff";
 import { getLocale, t } from "./i18n.js";
 
 export { extractThreadActivityFromItems } from "@portable-devshell/harness-contracts";
@@ -290,41 +291,84 @@ export function formatJsonPayload(value: JsonValue | undefined): string {
     }
 }
 
-const SKIP_DIFF =
-    /^(?:diff --git|index |new file mode|deleted file mode|old mode|new mode|similarity index|rename (?:from|to)|--- |\+\+\+ )/u;
+function recountHunkHeaders(norm: string): string {
+    const lines = norm.split("\n");
+    const out: string[] = [];
+    for (let i = 0; i < lines.length;) {
+        const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/u.exec(lines[i]!);
+        if (!m) {
+            out.push(lines[i++]!);
+            continue;
+        }
+        const body: string[] = [];
+        let oldC = 0,
+            newC = 0;
+        for (
+            i += 1;
+            i < lines.length && !/^(?:@@ |diff --git |--- |\+\+\+ )/u.test(lines[i]!);
+            i += 1
+        ) {
+            const bl = lines[i]!;
+            if (bl === "" && i === lines.length - 1) continue;
+            if (bl.startsWith("-")) oldC += 1;
+            else if (bl.startsWith("+")) newC += 1;
+            else if (!bl.startsWith("\\")) {
+                oldC += 1;
+                newC += 1;
+            }
+            body.push(bl);
+        }
+        out.push(`@@ -${m[1]},${oldC} +${m[2]},${newC} @@${m[3] ?? ""}`, ...body);
+    }
+    return out.join("\n");
+}
 
 export function parseUnifiedPatch(patch: string): ParsedDiffLine[] {
     if (!patch.trim()) return [];
+    const norm = patch.replace(/\r\n/gu, "\n");
+    const rawHeaders = norm.split("\n").filter((l) => l.startsWith("@@"));
+    let parsed: ReturnType<typeof parsePatch>;
+    try {
+        parsed = parsePatch(norm);
+    } catch {
+        try {
+            parsed = parsePatch(recountHunkHeaders(norm));
+        } catch {
+            return [];
+        }
+    }
     const out: ParsedDiffLine[] = [];
-    let oldL = 0;
-    let newL = 0;
-    for (const raw of patch.replace(/\r\n/g, "\n").split("\n")) {
-        if (SKIP_DIFF.test(raw)) continue;
-        if (raw.startsWith("\\ No newline at end of file")) {
-            out.push({ kind: "meta", content: raw });
-        } else if (raw.startsWith("@@")) {
-            const m = /@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/u.exec(raw);
-            if (m) {
-                oldL = Number.parseInt(m[1]!, 10);
-                newL = Number.parseInt(m[2]!, 10);
-            }
-            out.push({ kind: "hunk", content: raw });
-        } else if (raw.startsWith("+")) {
-            const c = newL > 0 ? newL++ : out.length + 1;
-            out.push({ kind: "add", newLine: c, commentLine: c, content: raw });
-        } else if (raw.startsWith("-")) {
-            const c = oldL > 0 ? oldL++ : out.length + 1;
-            out.push({ kind: "del", oldLine: c, commentLine: c, content: raw });
-        } else if (!(raw === "" && out.length > 0)) {
-            const co = oldL > 0 ? oldL++ : undefined;
-            const cn = newL > 0 ? newL++ : undefined;
+    let headerIdx = 0;
+    for (const file of parsed) {
+        for (const hunk of file.hunks) {
             out.push({
-                kind: "context",
-                oldLine: co,
-                newLine: cn,
-                commentLine: cn ?? co ?? out.length + 1,
-                content: raw,
+                kind: "hunk",
+                content:
+                    rawHeaders[headerIdx++] ??
+                    `@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`,
             });
+            let oldL = hunk.oldStart,
+                newL = hunk.newStart;
+            for (const raw of hunk.lines) {
+                if (raw.startsWith("\\")) out.push({ kind: "meta", content: raw });
+                else if (raw.startsWith("+")) {
+                    const c = newL > 0 ? newL++ : out.length + 1;
+                    out.push({ kind: "add", newLine: c, commentLine: c, content: raw });
+                } else if (raw.startsWith("-")) {
+                    const c = oldL > 0 ? oldL++ : out.length + 1;
+                    out.push({ kind: "del", oldLine: c, commentLine: c, content: raw });
+                } else {
+                    const co = oldL > 0 ? oldL++ : undefined,
+                        cn = newL > 0 ? newL++ : undefined;
+                    out.push({
+                        kind: "context",
+                        oldLine: co,
+                        newLine: cn,
+                        commentLine: cn ?? co ?? out.length + 1,
+                        content: raw,
+                    });
+                }
+            }
         }
     }
     return out;

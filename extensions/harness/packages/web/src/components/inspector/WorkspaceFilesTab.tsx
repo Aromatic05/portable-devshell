@@ -13,7 +13,7 @@ import {
     type ReactNode,
 } from "react";
 import { useI18n } from "../../lib/i18n.js";
-import { inferLanguageFromPath, tokenizeLine } from "../../lib/syntax.js";
+import { highlightLines, inferLanguageFromPath } from "../../lib/syntax.js";
 import { MarkdownView } from "../chat/MarkdownView.js";
 import * as Ic from "../ui/Icons.js";
 import { Btn, Tag, useCopyFeedback, useDebouncedQuery } from "../ui/Primitives.js";
@@ -389,8 +389,8 @@ export function WorkspaceFilesTab({
     const fileLines = useMemo(() => {
         if (!content) return [];
         const lang = inferLanguageFromPath(content.path);
-        return rawLines.map((line) => tokenizeLine(line, lang));
-    }, [content, rawLines]);
+        return highlightLines(content.content, lang);
+    }, [content]);
 
     const matchLines = useMemo(() => {
         const q = findQuery.trim().toLowerCase();

@@ -9,7 +9,6 @@ import {
     TurnProcessGroup,
     TurnWorkGroup,
 } from "../src/components/chat/StepItemView.js";
-import { parseAnsiSegments } from "../src/components/inspector/TerminalDrawer.js";
 import { ThreadDetailsCard } from "../src/components/inspector/ThreadDetailsCard.js";
 import { WorkspaceSheet } from "../src/components/inspector/WorkspaceSheet.js";
 import { resolveHarnessEndpoints } from "../src/lib/endpoint.js";
@@ -695,9 +694,29 @@ describe("WorkspaceSheet Diff/Files, TerminalDrawer, BranchToolbar & ThreadDetai
         T.click(btns[0]);
         expect(ranCommands).toEqual(["echo safe"]);
 
-        const segs = parseAnsiSegments("Progress 10%\rProgress 100%\n\x1b[38;5;1mERR\x1b[0m");
-        expect(segs[0]?.text).toBe("Progress 100%\n");
-        expect(segs[1]).toMatchObject({ text: "ERR", className: "ansi-fg-red" });
+        const richMd =
+            "**中文（测试）**和*斜体*，~~删除~~\n\n- [x] Done task\n- [ ] Open task\n\n" +
+            "[xss](javascript:alert(1)) ![bad](data:image/svg+xml;base64,PHN2Zz4=)\n\n" +
+            "| Col A | Col B |\n| --- | --- |\n| 1 | 2 |\n\n" +
+            "```ts\n/* multi\nline */\nfunction greet() { return 42; }\n```\n\n" +
+            "```mermaid\nflowchart LR\nA --> B\n```";
+        const rich = render(<MarkdownView text={richMd} />);
+        expect(rich.container.querySelector("strong")).toHaveTextContent("中文（测试）");
+        expect(rich.container.querySelector("em")).toHaveTextContent("斜体");
+        expect(rich.container.querySelector("del")).toHaveTextContent("删除");
+        expect(rich.container.querySelectorAll('input[type="checkbox"]')).toHaveLength(2);
+        expect(rich.container.querySelector('a[href^="javascript:"]')).toBeNull();
+        expect(rich.container.querySelector("img")).toBeNull();
+        expect(rich.container.querySelector(".md-table-wrap table.md-table")).not.toBeNull();
+        // Multiline hljs comment spans both lines with .tok-com and function with .tok-fn
+        const commentSpans = rich.container.querySelectorAll(".tok-com");
+        expect(commentSpans.length).toBeGreaterThanOrEqual(2);
+        expect(rich.container.querySelector(".tok-fn")).toHaveTextContent("greet");
+        // Mermaid renders as a clean raw/copy code block without fake arrow nodes
+        expect(rich.container.querySelector(".md-mermaid-edge-row")).toBeNull();
+        expect(rich.container).toHaveTextContent("flowchart LR");
+        rich.unmount();
+
         render(
             <TurnWorkGroup
                 {...STEP_CB}
