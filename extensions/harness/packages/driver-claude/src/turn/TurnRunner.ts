@@ -118,7 +118,9 @@ export class ClaudeTurnRunner {
             if (this.settled || this.cfg.handle.hasExited) return;
             try {
                 this.cfg.handle.child.kill("SIGINT");
-            } catch {}
+            } catch {
+                // Process may have already exited
+            }
             after(() => {
                 if (!this.settled && !this.cfg.handle.hasExited)
                     Core.terminateChildProcess(this.cfg.handle.child, this.cfg.abortGraceMs);
@@ -154,7 +156,9 @@ export class ClaudeTurnRunner {
         this.stdinClosed = true;
         try {
             writableStdin(this.cfg.handle.child)?.end();
-        } catch {}
+        } catch {
+            // Stdin stream may already be closed
+        }
     }
 
     private finish(code: number | null, signal: NodeJS.Signals | null, tryPool: boolean): void {

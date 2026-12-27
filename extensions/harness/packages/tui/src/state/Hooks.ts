@@ -109,7 +109,9 @@ export function useRawVtInput(
             try {
                 stream.setRawMode(true);
                 enabledRaw = true;
-            } catch {}
+            } catch {
+                // Ignore if TTY raw mode cannot be enabled
+            }
         }
         stream.resume?.();
         const onData = (chunk: Buffer | string) => {
@@ -131,7 +133,9 @@ export function useRawVtInput(
             try {
                 if (enabledRaw && stream.isTTY) stream.setRawMode?.(false);
                 stream.pause?.();
-            } catch {}
+            } catch {
+                // Ignore teardown errors when stdin is already closed
+            }
         };
     }, [stdinProp, editorRef, handlerRef]);
 }

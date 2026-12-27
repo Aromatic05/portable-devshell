@@ -144,7 +144,9 @@ function wrapSse(res: Response, sess: McpBridgeSession): Response {
                 done();
                 try {
                     c.close();
-                } catch {}
+                } catch {
+                    // Ignore controller close errors when stream is already closed
+                }
             }
         },
         cancel: async () => {
@@ -379,9 +381,8 @@ export class McpHttpSseTransport {
             keepAliveMs: MCP_SSE_KEEPALIVE_MS,
             onsessionclosed: () => void this.#closeSession(sessionId),
         });
-        let sess!: McpBridgeSession;
         const server = this.#buildServer(token, () => sess);
-        sess = {
+        const sess: McpBridgeSession = {
             sessionId,
             token,
             threadId: scope.threadId,

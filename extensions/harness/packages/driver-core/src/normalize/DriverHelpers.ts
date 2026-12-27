@@ -161,7 +161,7 @@ export function normalizeElicitationOptions(
         const label = pickString(item, "label");
         if (!label) continue;
         const rawId = asOptionalString(item.id);
-        let id =
+        const id =
             opts?.idFallbackToLabel === false
                 ? rawId
                 : opts?.dedupeWithIndex

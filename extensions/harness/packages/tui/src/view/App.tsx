@@ -502,9 +502,12 @@ export function HarnessTuiApp({
                 scrollBy(ev.action === "wheel_up" ? "up" : "down", 3)
             );
         if (ev.kind === "paste") {
-            if (isFilterOv) setOvQ((p) => p + ev.text.replace(/\r?\n/gu, " "));
-            else if (overlay === null)
-                (setFocus("composer"), setComposer((p) => C.composerInsertText(p, ev.text)));
+            if (isFilterOv) {
+                setOvQ((p) => p + ev.text.replace(/\r?\n/gu, " "));
+            } else if (overlay === null) {
+                setFocus("composer");
+                setComposer((p) => C.composerInsertText(p, ev.text));
+            }
             return;
         }
         if (ev.kind === "text") {

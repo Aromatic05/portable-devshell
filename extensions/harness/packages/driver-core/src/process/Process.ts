@@ -281,10 +281,28 @@ export async function runCliCapture(
         };
     }
     return new Promise<CliCaptureResult>((resolve) => {
-        let settled = false;
         let child: ManagedChildProcess;
-        let outRing: StderrRing | undefined;
-        let errRing: StderrRing | undefined;
+        try {
+            child = spawner(command, args, {
+                stdio: [options.stdinText !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
+                env,
+                ...compactObj({ cwd: options.cwd }),
+            });
+        } catch (error) {
+            resolve({
+                ok: false,
+                code: null,
+                signal: null,
+                stdout: "",
+                stderr: "",
+                error: formatErrorMessage(error),
+            });
+            return;
+        }
+
+        const outRing = createStderrRing(child.stdout, options.stdoutCap ?? 65_536);
+        const errRing = createStderrRing(child.stderr, options.stderrCap ?? 16_384);
+        let settled = false;
 
         const finish = (res: CliCaptureResult): void => {
             if (settled) return;
@@ -299,8 +317,8 @@ export async function runCliCapture(
                 ok: false,
                 code: null,
                 signal: null,
-                stdout: outRing?.text() ?? "",
-                stderr: errRing?.text() ?? "",
+                stdout: outRing.text(),
+                stderr: errRing.text(),
                 error,
                 ...flags,
             });
@@ -312,23 +330,6 @@ export async function runCliCapture(
         );
         timer.unref?.();
 
-        try {
-            child = spawner(command, args, {
-                stdio: [options.stdinText !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
-                env,
-                ...compactObj({ cwd: options.cwd }),
-            });
-        } catch (error) {
-            finish({
-                ok: false,
-                code: null,
-                signal: null,
-                stdout: "",
-                stderr: "",
-                error: formatErrorMessage(error),
-            });
-            return;
-        }
         if (options.stdinText !== undefined && child.stdin) {
             child.stdin.on("error", () => {});
             try {
@@ -342,8 +343,6 @@ export async function runCliCapture(
             }
         }
 
-        outRing = createStderrRing(child.stdout, options.stdoutCap ?? 65_536);
-        errRing = createStderrRing(child.stderr, options.stderrCap ?? 16_384);
         options.signal?.addEventListener("abort", onAbort, { once: true });
         if (options.signal?.aborted) {
             onAbort();
@@ -355,14 +354,14 @@ export async function runCliCapture(
                 ok: false,
                 code: null,
                 signal: null,
-                stdout: outRing?.text() ?? "",
-                stderr: errRing?.text() ?? "",
+                stdout: outRing.text(),
+                stderr: errRing.text(),
                 error: error.message,
             }),
         );
         child.once("close", (code, signal) => {
-            const stdout = outRing?.flush() ?? "";
-            const stderr = errRing?.flush() ?? "";
+            const stdout = outRing.flush();
+            const stderr = errRing.flush();
             const ok = code === 0;
             const error = ok
                 ? undefined

@@ -182,10 +182,18 @@ function safeDecodeUriComponent(raw: string): string {
     }
 }
 
+function hasControlChars(s: string): boolean {
+    for (let i = 0; i < s.length; i += 1) {
+        const c = s.charCodeAt(i);
+        if (c <= 0x1f || c === 0x7f) return true;
+    }
+    return false;
+}
+
 export function parseWorkspaceFileRef(raw: string): ParsedFileRef | null {
     const t = raw.trim();
     if (/^file:\/\//iu.test(t)) {
-        if (t.length > 1024 || /[\r\n\t\x00-\x1f\x7f]/u.test(t)) return null;
+        if (t.length > 1024 || hasControlChars(t)) return null;
         let rawBody = t.replace(/^file:\/\/(?:localhost(?=\/))?/iu, "");
         let line: number | undefined;
         const hashIdx = rawBody.indexOf("#");
@@ -212,7 +220,7 @@ export function parseWorkspaceFileRef(raw: string): ParsedFileRef | null {
             }
         }
         if (/^\/[A-Za-z]:\//u.test(p)) p = p.slice(1);
-        if (!p || p.endsWith("/") || /[\x00-\x1f\x7f]/u.test(p)) return null;
+        if (!p || p.endsWith("/") || hasControlChars(p)) return null;
         const slash = p.lastIndexOf("/");
         const name = slash === -1 ? p : p.slice(slash + 1);
         return name ? { path: p, line } : null;

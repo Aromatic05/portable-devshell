@@ -213,7 +213,9 @@ export async function runHarnessTuiCli(
     const safe = (fn: () => void) => {
         try {
             fn();
-        } catch {}
+        } catch {
+            // Best-effort cleanup during shutdown
+        }
     };
     const cleanup = () => {
         if (cleanedUp) return;
@@ -278,4 +280,6 @@ try {
             process.exitCode = 1;
         });
     }
-} catch {}
+} catch {
+    // Ignore when imported without a resolvable argv[1]
+}

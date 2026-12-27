@@ -166,7 +166,9 @@ export function formatExpandedStepLines(
     try {
         const p = JSON.stringify(item.input, null, 2);
         if (p && p !== "{}") sec("  args:", p.split(/\r?\n/u));
-    } catch {}
+    } catch {
+        // Ignore non-serializable tool input
+    }
     if (item.output?.trim()) {
         const clean = sanitizeOutput(item.output);
         const omit = Math.max(0, clean.length - 60);
