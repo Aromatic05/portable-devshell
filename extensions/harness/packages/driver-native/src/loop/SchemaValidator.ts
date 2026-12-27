@@ -21,7 +21,13 @@ function getValidator(schema: Record<string, unknown>): ValidateFunction | null 
     const cached = validatorCache.get(schema);
     if (cached !== undefined) return cached;
     try {
-        const compiled = ajv.compile(schema);
+        let target = schema;
+        if ("$id" in schema || "id" in schema) {
+            target = { ...schema };
+            delete target.$id;
+            delete target.id;
+        }
+        const compiled = ajv.compile(target);
         validatorCache.set(schema, compiled);
         return compiled;
     } catch {

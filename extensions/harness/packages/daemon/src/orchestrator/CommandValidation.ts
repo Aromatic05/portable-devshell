@@ -94,8 +94,8 @@ const botPersonaSchema = opt({
     description: str,
     systemPrompt: str,
 }).transform((p) => ({
-    enabled: p.enabled ?? true,
     ...p,
+    enabled: p.enabled ?? true,
 }));
 const capBoundarySchema = opt({
     executionMode: executionModeE,

@@ -102,7 +102,10 @@ function buildAnthropicPayload(
             for (const b of m.thinkingBlocks ?? []) {
                 if (b.type === "redacted_thinking")
                     blocks.push({ type: "redacted_thinking", data: b.data });
-                else if (b.signature?.trim())
+                else if (
+                    b.signature?.trim() &&
+                    (!b.providerData || b.providerData.kind === "anthropic_thinking")
+                )
                     blocks.push({ type: "thinking", thinking: b.thinking, signature: b.signature });
             }
             if (m.content) blocks.push({ type: "text", text: m.content });
@@ -196,11 +199,13 @@ export class AnthropicMessagesChannel implements ModelChannel {
             ...options.headers,
         };
         this.client = new Anthropic({
-            apiKey: options.apiKey ?? "",
+            apiKey: options.apiKey || "not-set",
             baseURL: normalizeAnthropicBaseUrl(options.baseUrl),
             ...(Object.keys(defaultHeaders).length ? { defaultHeaders } : {}),
             maxRetries: this.maxRetries,
-            fetch: E.createChannelFetch(options.fetchImpl),
+            fetch: E.createChannelFetch(options.fetchImpl, {
+                stripAuthIfDummy: !options.apiKey,
+            }),
         });
     }
 
@@ -300,6 +305,7 @@ export class AnthropicMessagesChannel implements ModelChannel {
                             type: "thinking",
                             thinking: active.thinking,
                             ...compactObj({ signature: active.signature || undefined }),
+                            providerData: { kind: "anthropic_thinking" },
                         });
                     else yield blkChunk({ type: "redacted_thinking", data: active.data });
                 } else if (ev === "message_delta") {

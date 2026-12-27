@@ -28,7 +28,6 @@ export interface McpBridgeSession {
     toolNamesDigest: string;
     lastActivityAt: number;
     activeStreams: number;
-    activePostSignal?: AbortSignal;
     readonly server: Server;
     readonly transport: WebStandardStreamableHTTPServerTransport;
 }
@@ -73,7 +72,31 @@ function withAccept(req: Request, required: readonly string[]): Request {
     if (required.every((t) => cur.includes(t))) return req;
     const headers = new Headers(req.headers);
     headers.set("accept", [cur, ...required].filter(Boolean).join(", "));
-    return new Request(req.url, { method: req.method, headers });
+    return new Request(req.url, { method: req.method, headers, signal: req.signal });
+}
+class PayloadTooLargeError extends Error {}
+async function readBoundedBody(req: Request, maxBytes: number): Promise<string> {
+    const len = Number.parseInt(hdr(req, "content-length") ?? "", 10);
+    if (Number.isFinite(len) && len > maxBytes)
+        throw new PayloadTooLargeError(`Request body exceeds ${maxBytes} bytes.`);
+    if (!req.body) return "";
+    const reader = req.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let bytes = 0;
+    try {
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if ((bytes += value.byteLength) > maxBytes) {
+                void reader.cancel().catch(() => {});
+                throw new PayloadTooLargeError(`Request body exceeds ${maxBytes} bytes.`);
+            }
+            chunks.push(value);
+        }
+        return Buffer.concat(chunks, bytes).toString("utf8");
+    } finally {
+        reader.releaseLock();
+    }
 }
 function normalizeInit(body: Record<string, unknown>): Record<string, unknown> {
     if (body.method !== "initialize") return body;
@@ -217,14 +240,11 @@ export class McpHttpSseTransport {
         }
         let body: unknown;
         try {
-            const len = Number.parseInt(hdr(req, "content-length") ?? "", 10);
-            if (Number.isFinite(len) && len > MCP_MAX_BODY_BYTES)
-                throw new Error(`Request body exceeds ${MCP_MAX_BODY_BYTES} bytes.`);
-            const txt = await req.text();
-            if (Buffer.byteLength(txt, "utf8") > MCP_MAX_BODY_BYTES)
-                throw new Error(`Request body exceeds ${MCP_MAX_BODY_BYTES} bytes.`);
+            const txt = await readBoundedBody(req, MCP_MAX_BODY_BYTES);
             body = txt.trim() ? (JSON.parse(txt) as unknown) : {};
         } catch (e) {
+            if (e instanceof PayloadTooLargeError)
+                return rpcErr(413, null, -32600, formatErrorMessage(e));
             return rpcErr(400, null, -32700, `Parse error: ${formatErrorMessage(e)}`);
         }
         if (!isRecord(body)) return rpcErr(400, null, -32600, "Invalid JSON-RPC request object.");
@@ -260,11 +280,9 @@ export class McpHttpSseTransport {
             return rpcErr(404, id, -32001, "Unknown or expired MCP session.");
         sess.lastActivityAt = Date.now();
         if (reqExp) sess.exposureMode = reqExp;
-        sess.activePostSignal = req.signal;
         try {
             return await sess.transport.handleRequest(postReq, { parsedBody: body });
         } finally {
-            sess.activePostSignal = undefined;
             sess.lastActivityAt = Date.now();
         }
     }
@@ -332,7 +350,7 @@ export class McpHttpSseTransport {
                               .catch(() => {});
                       }
                     : undefined;
-            const postSig = s?.activePostSignal ?? fallbackSig;
+            const postSig = ctx.http?.req?.signal ?? fallbackSig;
             const result = await this.#host.callToolForScope(
                 scope,
                 request.params.name,

@@ -76,7 +76,7 @@ const isSafeSrc = (u: string): boolean => {
     if (!t || /^(?:javascript|vbscript):/iu.test(t)) return false;
     if (
         (t.startsWith("/") && !t.startsWith("//")) ||
-        /^data:image\/(?:png|jpeg|jpg|gif|webp|avif|svg\+xml);base64,/iu.test(t)
+        /^data:image\/(?:png|jpeg|jpg|gif|webp|avif);base64,/iu.test(t)
     )
         return true;
     try {

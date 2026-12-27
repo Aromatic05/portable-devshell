@@ -57,7 +57,7 @@ type XtermBundle = {
     WebLinksAddon: typeof import("@xterm/addon-web-links").WebLinksAddon;
 };
 
-let xtermBundlePromise: Promise<XtermBundle> | undefined;
+let xtermBundlePromise: Promise<XtermBundle> | null = null;
 function loadXtermBundle(): Promise<XtermBundle> {
     xtermBundlePromise ??= Promise.all([
         import("@xterm/xterm"),
@@ -65,12 +65,17 @@ function loadXtermBundle(): Promise<XtermBundle> {
         import("@xterm/addon-unicode11"),
         import("@xterm/addon-web-links"),
         import("@xterm/xterm/css/xterm.css"),
-    ]).then(([xtermMod, fitMod, uniMod, linksMod]) => ({
-        Terminal: xtermMod.Terminal,
-        FitAddon: fitMod.FitAddon,
-        Unicode11Addon: uniMod.Unicode11Addon,
-        WebLinksAddon: linksMod.WebLinksAddon,
-    }));
+    ])
+        .then(([xtermMod, fitMod, uniMod, linksMod]) => ({
+            Terminal: xtermMod.Terminal,
+            FitAddon: fitMod.FitAddon,
+            Unicode11Addon: uniMod.Unicode11Addon,
+            WebLinksAddon: linksMod.WebLinksAddon,
+        }))
+        .catch((err: unknown) => {
+            xtermBundlePromise = null;
+            throw err;
+        });
     return xtermBundlePromise;
 }
 

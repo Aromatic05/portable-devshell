@@ -94,17 +94,22 @@ export function classifyStreamError(message: string): Error {
 export function classifySdkError(
     label: string,
     err: unknown,
-    opts: { signal?: AbortSignal; streamStarted?: boolean; retriesExhausted?: boolean } = {},
+    opts: {
+        signal?: AbortSignal;
+        streamStarted?: boolean;
+        retriesExhausted?: boolean;
+        headers?: Headers;
+    } = {},
 ): Error {
     if (opts.signal?.aborted || isAbortError(err)) return createAbortError(opts.signal);
     if (err instanceof ContextOverflowError || err instanceof ModelProviderError) return err;
     let status: number | undefined;
-    let headers: Headers | undefined;
+    let headers: Headers | undefined = opts.headers;
     let code: string | undefined;
     let connectionError = false;
     if (err instanceof OpenAI.APIError || err instanceof Anthropic.APIError) {
         status = err.status;
-        headers = err.headers;
+        headers = err.headers ?? headers;
         if ("code" in err && typeof err.code === "string") code = err.code;
     } else if (
         err instanceof OpenAI.APIConnectionError ||
@@ -157,16 +162,28 @@ export function createChannelFetch(
         let nextInit = init;
         if (opts.stripAuthIfDummy && init?.headers) {
             const h = new Headers(init.headers);
+            let changed = false;
             if (h.get("authorization") === "Bearer not-set") {
                 h.delete("authorization");
-                nextInit = { ...init, headers: h };
+                changed = true;
             }
+            if (h.get("x-api-key") === "not-set") {
+                h.delete("x-api-key");
+                changed = true;
+            }
+            if (h.get("x-goog-api-key") === "not-set") {
+                h.delete("x-goog-api-key");
+                changed = true;
+            }
+            if (changed) nextInit = { ...init, headers: h };
         }
         const res = await baseFetch(input, nextInit);
+        const urlStr =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         if (
             opts.cancelStatusesOnPathSuffix &&
             opts.cancelStatusesOnPathSuffix.statuses.includes(res.status) &&
-            String(input).replace(/\?.*$/u, "").endsWith(opts.cancelStatusesOnPathSuffix.suffix)
+            urlStr.replace(/\?.*$/u, "").endsWith(opts.cancelStatusesOnPathSuffix.suffix)
         ) {
             void res.body?.cancel().catch(() => {});
             return new Response("", { status: res.status, statusText: res.statusText });

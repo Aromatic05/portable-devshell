@@ -125,9 +125,16 @@ export function createApiApp(ctx: ApiRouterContext): Hono {
     app.use("/api/*", async (c, next) => {
         const url = new URL(c.req.url);
         const isAttGet = c.req.method === "GET" && c.req.path.startsWith("/api/attachments/");
-        const attId = isAttGet
-            ? decodeURIComponent(c.req.path.slice("/api/attachments/".length))
-            : undefined;
+        let attId: string | undefined;
+        if (isAttGet) {
+            try {
+                attId = decodeURIComponent(c.req.path.slice("/api/attachments/".length));
+            } catch (err) {
+                if (err instanceof URIError)
+                    return H.httpErr(c, 400, "invalid_request", "Malformed attachment identifier.");
+                throw err;
+            }
+        }
         const attTok = c.req.query("att")?.trim();
         const authed = isAttGet
             ? Boolean(

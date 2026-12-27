@@ -21,6 +21,7 @@ import {
     thkChunk,
     txtChunk,
     usageChunk,
+    type FetchLike,
     type HttpChannelConfig,
     type ModelChannel,
     type ModelStreamChunk,
@@ -116,7 +117,7 @@ function buildGeminiRequest(
                     if (cid && b.signature) fnSigByCallId.set(cid, b.signature);
                 } else if (kind === "text") {
                     if (b.signature) textSig = b.signature;
-                } else if (isGeminiMeta || !pd) {
+                } else if (isGeminiMeta) {
                     if (b.thinking || b.signature) {
                         parts.push({
                             text: b.thinking,
@@ -200,25 +201,21 @@ function buildGeminiRequest(
 export class GoogleGeminiChannel implements ModelChannel {
     private readonly cfg: GoogleGeminiChannelOptions;
     private readonly client: GoogleGenAI;
+    private readonly baseFetch: FetchLike;
     private readonly maxRetries: number;
 
     constructor(options: GoogleGeminiChannelOptions = {}) {
         this.cfg = options;
         this.maxRetries = Math.max(0, options.maxRetries ?? E.DEFAULT_MAX_RETRIES);
+        this.baseFetch = E.createChannelFetch(options.fetchImpl, {
+            stripAuthIfDummy: !options.apiKey,
+        });
         const httpOptions: HttpOptions = {
             ...(options.baseUrl ? { baseUrl: options.baseUrl.replace(/\/+$/u, "") } : {}),
             ...(options.apiVersion ? { apiVersion: options.apiVersion } : {}),
             ...(options.headers ? { headers: options.headers } : {}),
-            fetch: E.createChannelFetch(options.fetchImpl) as HttpOptions["fetch"],
-            retryOptions: {
-                attempts: Math.max(1, this.maxRetries + 1),
-                ...(options.retryBaseDelayMs !== undefined
-                    ? { initialDelay: options.retryBaseDelayMs / 1000 }
-                    : {}),
-                ...(options.maxRetryDelayMs !== undefined
-                    ? { maxDelay: options.maxRetryDelayMs / 1000 }
-                    : {}),
-            },
+            fetch: this.baseFetch as HttpOptions["fetch"],
+            retryOptions: { attempts: 1 },
         };
         this.client = new GoogleGenAI({
             apiKey: options.apiKey || "not-set",
@@ -226,16 +223,53 @@ export class GoogleGeminiChannel implements ModelChannel {
         });
     }
 
+    private async openStreamWithRetry(
+        req: ModelStreamRequest,
+        contents: Content[],
+        config: GenerateContentConfig,
+    ) {
+        for (let attempt = 0; ; attempt += 1) {
+            if (req.signal.aborted) throw E.createAbortError(req.signal, ABORT_MSG);
+            let lastHeaders: Headers | undefined;
+            const attemptFetch: FetchLike = async (input, init) => {
+                const res = await this.baseFetch(input, init);
+                if (!res.ok) lastHeaders = res.headers;
+                return res;
+            };
+            try {
+                return await this.client.models.generateContentStream({
+                    model: req.model,
+                    contents,
+                    config: {
+                        ...config,
+                        httpOptions: { fetch: attemptFetch as HttpOptions["fetch"] },
+                    },
+                });
+            } catch (err: unknown) {
+                const classified = E.classifySdkError("Google Gemini API", err, {
+                    signal: req.signal,
+                    streamStarted: false,
+                    retriesExhausted: this.maxRetries > 0 && attempt >= this.maxRetries,
+                    headers: lastHeaders,
+                });
+                if (attempt >= this.maxRetries || !E.isRetryableModelError(classified)) {
+                    throw classified;
+                }
+                const delayMs = E.computeRetryDelayMs(classified, attempt, {
+                    baseDelayMs: this.cfg.retryBaseDelayMs,
+                    maxRetryDelayMs: this.cfg.maxRetryDelayMs,
+                });
+                await E.sleepWithAbort(delayMs, req.signal, ABORT_MSG);
+            }
+        }
+    }
+
     async *stream(req: ModelStreamRequest): AsyncIterable<ModelStreamChunk> {
         if (req.signal.aborted) throw E.createAbortError(req.signal, ABORT_MSG);
         const { contents, config } = buildGeminiRequest(req, this.cfg.thinkingBudgetTokens);
         let streamStarted = false;
         try {
-            const sdkStream = await this.client.models.generateContentStream({
-                model: req.model,
-                contents,
-                config,
-            });
+            const sdkStream = await this.openStreamWithRetry(req, contents, config);
             streamStarted = true;
             let thoughtText = "";
             let thoughtSig = "";

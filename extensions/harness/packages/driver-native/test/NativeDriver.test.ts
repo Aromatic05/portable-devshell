@@ -1179,7 +1179,14 @@ test("AnthropicMessagesChannel: SSE parsing, cache_control, thinking budget_toke
         deq(blk?.cache_control, { type: "ephemeral" });
     deq(chunks, [
         th("Planning tool call."),
-        { type: "thinking_block", block: { type: "thinking", thinking: "Planning tool call." } },
+        {
+            type: "thinking_block",
+            block: {
+                type: "thinking",
+                thinking: "Planning tool call.",
+                providerData: { kind: "anthropic_thinking" },
+            },
+        },
         td("Checking file."),
         tc("toolu_1", "ds_file_read", { path: "src/index.ts" }),
         { type: "usage", inputTokens: 230, outputTokens: 45, cachedTokens: 80 },
@@ -3092,4 +3099,218 @@ test("SchemaValidator (Ajv): oneOf exclusivity, $ref/$defs, formats, key-order-i
     // Caller input must remain unmutated
     deq(original, { count: "7", item: { k: "retries", v: "3" }, meta: { b: 2, a: 1 } });
     eq(validateAndCoerceToolArgs(refSchema, { count: "0", item: { k: "x", v: "1" } }).ok, false);
+
+    // 3. Distinct cloned schema objects sharing the same $id (and id) must never collide or bypass validation
+    const idSchemaA: JsonObject = {
+        $id: "https://example.test/schemas/tool-args.json",
+        type: "object",
+        required: ["path"],
+        additionalProperties: false,
+        properties: { path: { type: "string" }, count: { type: "integer", minimum: 1 } },
+    };
+    const idSchemaB: JsonObject = structuredClone(idSchemaA);
+    const draft4IdA: JsonObject = {
+        id: "urn:tool:legacy",
+        type: "object",
+        required: ["name"],
+        properties: { name: { type: "string" } },
+    };
+    const draft4IdB: JsonObject = structuredClone(draft4IdA);
+    eq(validateAndCoerceToolArgs(idSchemaA, { path: "a.ts", count: "2" }).ok, true);
+    eq(validateAndCoerceToolArgs(idSchemaA, { count: 0 }).ok, false);
+    eq(validateAndCoerceToolArgs(idSchemaB, { path: "b.ts", count: "3" }).ok, true);
+    const idBInvalid = validateAndCoerceToolArgs(idSchemaB, { extra: true });
+    eq(idBInvalid.ok, false);
+    if (!idBInvalid.ok) {
+        ok(idBInvalid.errors.some((e) => e.includes('missing required field "path"')));
+        ok(idBInvalid.errors.some((e) => e.includes('unexpected field "extra"')));
+    }
+    eq(validateAndCoerceToolArgs(draft4IdA, { name: "ok" }).ok, true);
+    eq(validateAndCoerceToolArgs(draft4IdB, { name: "ok" }).ok, true);
+    eq(validateAndCoerceToolArgs(draft4IdB, {}).ok, false);
+    // Caller schemas retain their original $id / id fields
+    eq(idSchemaA.$id, "https://example.test/schemas/tool-args.json");
+    eq(idSchemaB.$id, "https://example.test/schemas/tool-args.json");
+    eq(draft4IdA.id, "urn:tool:legacy");
+});
+
+test("Hardening R4: Gemini 429 quota short-circuit + transient retry, keyless local Anthropic/Gemini channels, and cross-provider thinking isolation", async () => {
+    const gemSse = (chunks: readonly Record<string, unknown>[]) =>
+        sseRes(chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`));
+
+    // 1. GoogleGeminiChannel makes strictly 1 request on 429 insufficient_quota
+    let quotaTries = 0;
+    const chGemQuota = new GoogleGeminiChannel({
+        apiKey: "gem-test-key",
+        baseUrl: "https://gemini.example.test",
+        maxRetries: 3,
+        retryBaseDelayMs: 5,
+        fetchImpl: async () => {
+            quotaTries += 1;
+            return new Response(
+                JSON.stringify({
+                    error: {
+                        code: 429,
+                        status: "RESOURCE_EXHAUSTED",
+                        message: "insufficient_quota: billing quota exceeded",
+                    },
+                }),
+                { status: 429, headers: { "content-type": "application/json" } },
+            );
+        },
+    });
+    await assert.rejects(() => drain(chGemQuota, { model: "gemini-2.5-pro" }));
+    eq(quotaTries, 1);
+
+    // Transient 429 + 503 retries cleanly and succeeds
+    let transientTries = 0;
+    const chGemTransient = new GoogleGeminiChannel({
+        apiKey: "gem-test-key",
+        baseUrl: "https://gemini.example.test",
+        maxRetries: 3,
+        retryBaseDelayMs: 5,
+        fetchImpl: async () => {
+            transientTries += 1;
+            if (transientTries === 1) {
+                return new Response("Rate limited", {
+                    status: 429,
+                    headers: { "retry-after-ms": "2" },
+                });
+            }
+            if (transientTries === 2) {
+                return new Response("Service unavailable", { status: 503 });
+            }
+            return gemSse([
+                {
+                    candidates: [
+                        {
+                            content: { role: "model", parts: [{ text: "Recovered Gemini" }] },
+                            finishReason: "STOP",
+                        },
+                    ],
+                },
+            ]);
+        },
+    });
+    const gemRecovered = await drain(chGemTransient, { model: "gemini-2.5-pro" });
+    eq(transientTries, 3);
+    deq(gemRecovered, [td("Recovered Gemini"), DONE]);
+
+    // 2. Keyless local custom endpoints on AnthropicMessagesChannel & GoogleGeminiChannel
+    let antKeylessHeaders: Headers | undefined;
+    const chAntKeyless = new AnthropicMessagesChannel({
+        baseUrl: "http://localhost:18080",
+        maxRetries: 0,
+        fetchImpl: async (_input, init) => {
+            antKeylessHeaders = new Headers(init?.headers);
+            return antTextSse("Local Anthropic ok");
+        },
+    });
+    const antKeylessChunks = await drain(chAntKeyless, { model: "claude-local" });
+    ok(antKeylessChunks.some((c) => c.type === "text_delta" && c.delta === "Local Anthropic ok"));
+    eq(antKeylessHeaders?.has("x-api-key"), false);
+    eq(antKeylessHeaders?.has("authorization"), false);
+
+    let gemKeylessHeaders: Headers | undefined;
+    const chGemKeyless = new GoogleGeminiChannel({
+        baseUrl: "http://localhost:18081",
+        maxRetries: 0,
+        fetchImpl: async (_input, init) => {
+            gemKeylessHeaders = new Headers(init?.headers);
+            return gemSse([
+                {
+                    candidates: [
+                        {
+                            content: { role: "model", parts: [{ text: "Local Gemini ok" }] },
+                            finishReason: "STOP",
+                        },
+                    ],
+                },
+            ]);
+        },
+    });
+    const gemKeylessChunks = await drain(chGemKeyless, { model: "gemini-local" });
+    deq(gemKeylessChunks, [td("Local Gemini ok"), DONE]);
+    eq(gemKeylessHeaders?.has("x-goog-api-key"), false);
+    eq(gemKeylessHeaders?.has("authorization"), false);
+
+    // 3. Cross-provider thinking-signature isolation between Anthropic and Gemini
+    const mixedMessages: ModelStreamRequest["messages"] = [
+        { role: "user", content: "Start" },
+        {
+            role: "assistant",
+            content: "Step 1",
+            thinkingBlocks: [
+                {
+                    type: "thinking",
+                    thinking: "Anthropic private thought",
+                    signature: "ant_sig_opaque",
+                    providerData: { kind: "anthropic_thinking" },
+                },
+                {
+                    type: "thinking",
+                    thinking: "Legacy untagged Anthropic thought",
+                    signature: "ant_sig_legacy",
+                },
+                {
+                    type: "thinking",
+                    thinking: "Gemini private thought",
+                    signature: "gem_sig_opaque",
+                    providerData: { provider: "google-gemini", kind: "thought" },
+                },
+            ],
+        },
+        { role: "user", content: "Continue" },
+    ];
+    const antCrossBodies: JsonObject[] = [];
+    await drain(mkAnt(seqFetch([() => antTextSse("Ant ok")], antCrossBodies), { maxRetries: 0 }), {
+        model: "claude-sonnet-4-6",
+        messages: mixedMessages,
+    });
+    const antAsstBlocks = (
+        antCrossBodies[0]!.messages as Array<{
+            role: string;
+            content: Array<Record<string, unknown>>;
+        }>
+    ).find((m) => m.role === "assistant")!.content;
+    deq(
+        antAsstBlocks.filter((b) => b.type === "thinking").map((b) => b.signature),
+        ["ant_sig_opaque", "ant_sig_legacy"],
+    );
+
+    const gemCrossBodies: JsonObject[] = [];
+    await drain(
+        new GoogleGeminiChannel({
+            apiKey: "k",
+            baseUrl: "https://gemini.example.test",
+            maxRetries: 0,
+            fetchImpl: seqFetch(
+                [
+                    () =>
+                        gemSse([
+                            {
+                                candidates: [
+                                    {
+                                        content: { role: "model", parts: [{ text: "Gem ok" }] },
+                                        finishReason: "STOP",
+                                    },
+                                ],
+                            },
+                        ]),
+                ],
+                gemCrossBodies,
+            ),
+        }),
+        { model: "gemini-2.5-pro", messages: mixedMessages },
+    );
+    const gemModelParts = (
+        gemCrossBodies[0]!.contents as Array<{
+            role: string;
+            parts: Array<Record<string, unknown>>;
+        }>
+    ).find((c) => c.role === "model")!.parts;
+    deq(
+        gemModelParts.filter((p) => p.thought === true).map((p) => p.thoughtSignature),
+        ["gem_sig_opaque"],
+    );
 });

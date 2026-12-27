@@ -684,9 +684,123 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
                     }),
                 );
                 eq(expiredRes.status, 404);
+                // Oversized chunked body (no content-length) is rejected with 413
+                const bigStream = new ReadableStream<Uint8Array>({
+                    start(ctrl) {
+                        const chunk = new Uint8Array(512 * 1024).fill(65);
+                        for (let i = 0; i < 5; i += 1) ctrl.enqueue(chunk);
+                        ctrl.close();
+                    },
+                });
+                const tooLargeRes = await ttlTransport.handleWebRequest(
+                    new Request("http://127.0.0.1/mcp/bridge", {
+                        method: "POST",
+                        headers: {
+                            "content-type": "application/json",
+                            authorization: `Bearer ${token}`,
+                        },
+                        body: bigStream,
+                        duplex: "half",
+                    } as RequestInit),
+                );
+                eq(tooLargeRes.status, 413);
             } finally {
                 ttlTransport.close();
             }
+            // Concurrent tools/call abort isolation: aborting call A must not abort call B
+            const seenSignals = new Map<string, AbortSignal>();
+            const resolvers = new Map<string, () => void>();
+            const isoTransport = new McpHttpSseTransport(
+                {
+                    resolveScope: (tk) => orch.bridge.resolveScope(tk),
+                    listToolsForScope: () => [
+                        {
+                            name: "slow_iso",
+                            description: "slow",
+                            inputSchema: { type: "object" },
+                            source: "bridge",
+                        },
+                    ],
+                    callToolForScope: (_sc, _n, inp, sig) =>
+                        new Promise((resolve) => {
+                            const tag = String((inp as Record<string, unknown>).tag ?? "");
+                            seenSignals.set(tag, sig);
+                            resolvers.set(tag, () => resolve({ output: `done:${tag}` }));
+                            sig.addEventListener(
+                                "abort",
+                                () => resolve({ output: `aborted:${tag}` }),
+                                {
+                                    once: true,
+                                },
+                            );
+                        }),
+                },
+                { sweepIntervalMs: 0 },
+            );
+            try {
+                const initIso = await isoTransport.handleWebRequest(
+                    new Request("http://127.0.0.1/mcp/bridge", {
+                        method: "POST",
+                        headers: {
+                            "content-type": "application/json",
+                            authorization: `Bearer ${token}`,
+                        },
+                        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+                    }),
+                );
+                const isoSid = initIso.headers.get("mcp-session-id")!;
+                const acA = new AbortController();
+                const acB = new AbortController();
+                const callA = isoTransport.handleWebRequest(
+                    new Request("http://127.0.0.1/mcp/bridge", {
+                        method: "POST",
+                        headers: {
+                            "content-type": "application/json",
+                            authorization: `Bearer ${token}`,
+                            "mcp-session-id": isoSid,
+                        },
+                        body: JSON.stringify({
+                            jsonrpc: "2.0",
+                            id: 10,
+                            method: "tools/call",
+                            params: { name: "slow_iso", arguments: { tag: "A" } },
+                        }),
+                        signal: acA.signal,
+                    }),
+                );
+                const callB = isoTransport.handleWebRequest(
+                    new Request("http://127.0.0.1/mcp/bridge", {
+                        method: "POST",
+                        headers: {
+                            "content-type": "application/json",
+                            authorization: `Bearer ${token}`,
+                            "mcp-session-id": isoSid,
+                        },
+                        body: JSON.stringify({
+                            jsonrpc: "2.0",
+                            id: 11,
+                            method: "tools/call",
+                            params: { name: "slow_iso", arguments: { tag: "B" } },
+                        }),
+                        signal: acB.signal,
+                    }),
+                );
+                await new Promise((r) => setTimeout(r, 20));
+                acA.abort();
+                await new Promise((r) => setTimeout(r, 10));
+                eq(seenSignals.get("A")?.aborted, true);
+                eq(seenSignals.get("B")?.aborted, false);
+                resolvers.get("B")?.();
+                const [resA, resB] = await Promise.all([callA, callB]);
+                eq(resA.status, 200);
+                eq(resB.status, 200);
+                match(await resB.text(), /done:B/);
+            } finally {
+                isoTransport.close();
+            }
+            // Malformed percent-encoding in attachment route returns HTTP 400 (not 500)
+            const badAttRes = await fetch(`${h.started!.url}/api/attachments/%E0%A4%A`);
+            eq(badAttRes.status, 400);
             await orch.effects.drain();
         } finally {
             sseReq.destroy();
