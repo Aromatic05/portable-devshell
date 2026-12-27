@@ -186,12 +186,14 @@ function buildAnthropicPayload(
 }
 
 export class AnthropicMessagesChannel implements ModelChannel {
+    readonly promptCacheTtl?: "5m" | "1h";
     private readonly cfg: AnthropicMessagesChannelOptions;
     private readonly client: Anthropic;
     private readonly maxRetries: number;
 
     constructor(options: AnthropicMessagesChannelOptions = {}) {
         this.cfg = options;
+        this.promptCacheTtl = options.promptCacheTtl;
         this.maxRetries = Math.max(0, options.maxRetries ?? E.DEFAULT_MAX_RETRIES);
         const defaultHeaders: Record<string, string> = {
             ...(options.anthropicVersion ? { "anthropic-version": options.anthropicVersion } : {}),

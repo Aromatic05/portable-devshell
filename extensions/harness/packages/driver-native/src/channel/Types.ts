@@ -74,6 +74,7 @@ export interface ModelStreamRequest {
     signal: AbortSignal;
 }
 export interface ModelChannel {
+    readonly promptCacheTtl?: "5m" | "1h";
     stream(request: ModelStreamRequest): AsyncIterable<ModelStreamChunk>;
 }
 export type FetchLike = typeof fetch;

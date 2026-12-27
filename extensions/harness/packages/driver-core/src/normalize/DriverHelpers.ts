@@ -235,7 +235,7 @@ export function parseJsonSchemaOptions(
     return out;
 }
 
-export const DEFAULT_PROMPT_CACHE_TTL_MS = 5 * 60_000;
+export const DEFAULT_PROMPT_CACHE_TTL_MS = 60 * 60_000;
 
 export function computePromptCacheExpiry(
     usage: {

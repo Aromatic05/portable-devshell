@@ -8,7 +8,7 @@ import test from "node:test";
 import type * as K from "@portable-devshell/harness-contracts";
 
 import * as C from "../src/index.js";
-import { FakeChildProcess, j, mkTestThread } from "./TestFixtures.js";
+import { assertCacheWindow, FakeChildProcess, j, mkTestThread } from "./TestFixtures.js";
 
 const eq: typeof assert.equal = assert.equal;
 const deq: typeof assert.deepEqual = assert.deepEqual;
@@ -373,14 +373,19 @@ test("JSON guards, extended Driver contracts, and SharedUtils (PlanNormalizer, M
         { id: "x", label: "X" },
     ]);
     eq(C.parseJsonSchemaOptions({ items: { enum: ["x"] } }, { includeItems: false }).length, 0);
+    eq(C.DEFAULT_PROMPT_CACHE_TTL_MS, 3_600_000);
     for (const [u, refresh, infer, want] of [
         [{ inputTokens: 100, cachedTokens: 50, cacheCreationTokens: 20 }, false, false, true],
         [{ inputTokens: 100, cachedTokens: 50, cacheCreationTokens: 0 }, false, false, false],
         [{ inputTokens: 100, cachedTokens: 50, cacheCreationTokens: 0 }, true, false, true],
         [{ inputTokens: 100, cachedTokens: 50 }, false, true, true],
         [{ inputTokens: 50, cachedTokens: 50 }, false, true, false],
-    ] as const)
-        eq(Boolean(C.computePromptCacheExpiry(u, 300_000, refresh, infer)), want);
+    ] as const) {
+        const before = Date.now();
+        const exp = C.computePromptCacheExpiry(u, undefined, refresh, infer);
+        eq(Boolean(exp), want);
+        if (want) assertCacheWindow(exp, before, 3_600_000);
+    }
     const prog = new C.IncrementalProgressTracker();
     deq(
         [

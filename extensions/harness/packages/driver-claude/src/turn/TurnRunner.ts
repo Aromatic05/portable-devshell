@@ -278,7 +278,7 @@ export class ClaudeTurnRunner {
         const emitUsage = (u: C.TokenUsage, emitStep = true) => {
             const exp = Core.computePromptCacheExpiry(
                 u,
-                this.cfg.hasApiKey ? 300_000 : 3_600_000,
+                this.cfg.hasApiKey ? 5 * 60_000 : Core.DEFAULT_PROMPT_CACHE_TTL_MS,
                 context.refreshPromptCacheTtlOnRead,
             );
             this.usage = { ...u, ...Core.compactObj({ promptCacheExpiresAt: exp }) };

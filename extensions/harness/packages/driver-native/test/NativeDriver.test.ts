@@ -1987,9 +1987,35 @@ test("NativeDriver: Anthropic promptCacheExpiresAt, generateText, and ui_render 
         ok(uEv);
         eq(uEv.cacheCreationTokens, createTok);
         if (expectExp) {
-            assertCacheWindow(uEv.promptCacheExpiresAt, before, 300_000);
+            assertCacheWindow(uEv.promptCacheExpiresAt, before, 3_600_000);
             eq(res.tokenUsage?.promptCacheExpiresAt, uEv.promptCacheExpiresAt);
         } else eq(uEv.promptCacheExpiresAt, undefined);
+    }
+
+    {
+        const before = Date.now();
+        const drv5m = new NativeDriver({
+            channelFactory: () => ({
+                promptCacheTtl: "5m",
+                async *stream() {
+                    yield td("ok");
+                    yield {
+                        type: "usage",
+                        inputTokens: 300,
+                        outputTokens: 10,
+                        cachedTokens: 50,
+                        cacheCreationTokens: 250,
+                    };
+                    yield DONE;
+                },
+            }),
+        });
+        const { events } = await runTurn(
+            drv5m,
+            { thread: mkThread("t-cache-5m"), inputText: "hi" },
+            { apiProtocol: "anthropic-messages" },
+        );
+        assertCacheWindow(evOf(events, "token_usage")[0]?.promptCacheExpiresAt, before, 300_000);
     }
 
     const genReqs: ModelStreamRequest[] = [];

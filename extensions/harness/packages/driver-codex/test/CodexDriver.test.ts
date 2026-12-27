@@ -15,6 +15,7 @@ import type {
 } from "@portable-devshell/harness-driver-core";
 
 import {
+    assertCacheWindow,
     evOf,
     FakeChildProcess,
     j,
@@ -827,6 +828,7 @@ test("CodexDriver tokenUsage emits per-step last fill while returning cumulative
 
 test("CodexDriver honors refreshPromptCacheTtlOnRead for pure cache-read steps", async () => {
     for (const refreshOnRead of [false, true]) {
+        const before = Date.now();
         const srv = mkAppServer({
             onTurn: (p) => {
                 p.tok([50_000, 100, 50_000], [50_000, 100, 50_000], 400_000);
@@ -839,6 +841,7 @@ test("CodexDriver honors refreshPromptCacheTtlOnRead for pure cache-read steps",
         const ev = ofType(events, "token_usage")[0];
         eq(Boolean(ev?.promptCacheExpiresAt), refreshOnRead);
         eq(Boolean(res.tokenUsage?.promptCacheExpiresAt), refreshOnRead);
+        if (refreshOnRead) assertCacheWindow(ev?.promptCacheExpiresAt, before, 3_600_000);
         await driver.dispose();
     }
 });

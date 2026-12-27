@@ -300,10 +300,16 @@ export async function streamStep(
                     const { type: _t, ...call } = c;
                     out.calls.push(call);
                 } else if (c.type === "usage") {
+                    const promptCacheTtlMs =
+                        t.channel.promptCacheTtl === "5m"
+                            ? 5 * 60_000
+                            : t.channel.promptCacheTtl === "1h"
+                              ? 60 * 60_000
+                              : Core.DEFAULT_PROMPT_CACHE_TTL_MS;
                     const promptCacheExpiresAt = t.isAnthropic
                         ? Core.computePromptCacheExpiry(
                               c,
-                              Core.DEFAULT_PROMPT_CACHE_TTL_MS,
+                              promptCacheTtlMs,
                               t.ctx.refreshPromptCacheTtlOnRead,
                           )
                         : undefined;

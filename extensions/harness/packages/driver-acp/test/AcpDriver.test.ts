@@ -1929,7 +1929,7 @@ test("AcpDriver reads authoritative agy effective contextWindow from gen_metadat
     ok(uEvs.length >= 1);
     for (const ev of uEvs) {
         eq(ev.contextWindow, 512_000);
-        assertCacheWindow(ev.promptCacheExpiresAt, before, 300_000);
+        assertCacheWindow(ev.promptCacheExpiresAt, before, 3_600_000);
     }
     const cwDisc = evOf(events, "driver_metadata_discovered").filter(
         (e) => e.contextWindow !== undefined,
