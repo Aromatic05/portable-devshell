@@ -6,21 +6,30 @@ import type {
 } from "@portable-devshell/harness-client-runtime";
 import { DEFAULT_GLOBAL_SETTINGS } from "@portable-devshell/harness-contracts";
 import type * as C from "@portable-devshell/harness-contracts";
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback.js";
 import * as Fmt from "../../lib/format.js";
 import { useI18n } from "../../lib/i18n.js";
 import * as Ic from "../ui/Icons.js";
-import { Btn, IconBtn, Monogram, useCopyFeedback, useDraftState } from "../ui/Primitives.js";
+import { Btn, Monogram, useDraftState } from "../ui/Primitives.js";
 import { BranchToolbar } from "./BranchToolbar.js";
 import { ChatComposer } from "./ChatComposer.js";
+import { ChatHeader, ConnectionStatusPill } from "./ChatHeader.js";
 import { ComposerBanner, type ResolveApprovalPayload } from "./ComposerBanner.js";
 import type { TriggerSuggestion } from "./ComposerTriggerPopover.js";
 import { FindBar } from "./FindBar.js";
-import { InboxPopover } from "./InboxPopover.js";
+import {
+    computeFailedTurnMaps,
+    filterByVisibility,
+    groupTurnSections,
+    isRemoteInstance,
+    resolveLaunchDefaults,
+} from "./groupTurnSections.js";
+import { HandoffInlineBar, HandoffTargetPicker } from "./HandoffInlineBar.js";
 import { QuestionBanner, type AnswerQuestionPayload } from "./QuestionBanner.js";
 import { StepItemView, TurnWorkGroup } from "./StepItemView.js";
 import { TurnMinimap, type TurnMinimapEntry } from "./TurnMinimap.js";
+import { useTranscriptScroll } from "./useTranscriptScroll.js";
 
 const LazyTerminalDrawer = lazy(() =>
     import("../inspector/TerminalDrawer.js").then((m) => ({ default: m.TerminalDrawer })),
@@ -154,236 +163,28 @@ export interface ChatViewProps {
     onCopyPath: (path: string) => void;
 }
 
-const isRemote = (
-    name: string | undefined,
-    instances: readonly C.InstanceStatusEntry[],
-): boolean => {
-    if (!name) return false;
-    const found = instances.find((i) => i.name === name);
-    return found ? Boolean(found.kind && found.kind !== "local") : name !== "local";
-};
-
-function filterByVisibility(items: readonly C.StepItem[], vis: C.ToolCallVisibility): C.StepItem[] {
-    if (vis === "showAll") return [...items];
-    return items.filter((item) =>
-        vis === "hideSuccessful"
-            ? !(item.kind === "tool_call" && item.status === "completed")
-            : vis === "hideAll"
-              ? item.kind !== "tool_call"
-              : item.kind !== "tool_call" &&
-                item.kind !== "thinking" &&
-                item.kind !== "agent_event" &&
-                !(
-                    item.kind === "system_notice" &&
-                    item.level === "info" &&
-                    !item.handoff &&
-                    !item.id.startsWith("notice:handoff:")
-                ),
-    );
-}
-
-const PENDING_HANDOFF_LABELS: Record<C.HandoffReason, string> = {
-    cache_expired: "Cache expired · Context handoff pending",
-    driver_switch: "Provider switched · Context handoff pending",
-    overflow: "Context overflow · Context handoff pending",
-    fork: "Forked · Context handoff pending",
-    manual: "Context handoff pending",
-};
-
-const AUTO_COLLAPSE_THRESHOLD = 6;
-const KEEP_RECENT_TURNS = 5;
-
-interface TurnSection {
-    key: string;
-    turnId?: string;
-    anchorItemId: string;
-    itemIds: string[];
-    blocks: Fmt.TranscriptBlock[];
-    userPrompt: string;
-    assistantPreview: string;
-}
-
-const compactPreview = (raw: string, maxLen: number): string => {
-    const clean = raw.replace(/\s+/gu, " ").trim();
-    return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean;
-};
-
-function groupTurnSections(
-    blocks: readonly Fmt.TranscriptBlock[],
-    fallbackLabel: string,
-): TurnSection[] {
-    const sections: TurnSection[] = [];
-    const seenKeys = new Set<string>();
-    const claimKey = (preferred: string, fallback: string): string => {
-        const base = preferred || fallback;
-        if (!seenKeys.has(base)) {
-            seenKeys.add(base);
-            return base;
-        }
-        let n = 2;
-        while (seenKeys.has(`${base}-${n}`)) n += 1;
-        const unique = `${base}-${n}`;
-        seenKeys.add(unique);
-        return unique;
-    };
-
-    let current: TurnSection | undefined;
-    for (const block of blocks) {
-        if (block.kind === "item" && block.item.kind === "user_message") {
-            const item = block.item;
-            current = {
-                key: claimKey(item.turnId || item.id, item.id),
-                turnId: item.turnId || undefined,
-                anchorItemId: item.id,
-                itemIds: [item.id],
-                blocks: [block],
-                userPrompt: compactPreview(item.text, 120),
-                assistantPreview: "",
-            };
-            sections.push(current);
-            continue;
-        }
-        if (!current) {
-            const firstId =
-                block.kind === "item" ? block.item.id : (block.items[0]?.id ?? block.id);
-            const inferredTurnId =
-                block.kind === "item"
-                    ? "turnId" in block.item
-                        ? block.item.turnId
-                        : undefined
-                    : block.turnId;
-            current = {
-                key: claimKey(firstId, block.kind === "work_group" ? block.id : firstId),
-                turnId: inferredTurnId || undefined,
-                anchorItemId: firstId,
-                itemIds: [],
-                blocks: [],
-                userPrompt: fallbackLabel,
-                assistantPreview: "",
-            };
-            sections.push(current);
-        }
-        current.blocks.push(block);
-        if (block.kind === "item") {
-            current.itemIds.push(block.item.id);
-            if (block.item.kind === "assistant_message" && block.item.text.trim()) {
-                current.assistantPreview = compactPreview(block.item.text, 220);
-            } else if (block.item.kind === "ui_render") {
-                const txt = Fmt.getStepItemSearchableText(block.item);
-                if (txt.trim()) current.assistantPreview = compactPreview(txt, 220);
-            }
-        } else {
-            for (const sub of block.items) current.itemIds.push(sub.id);
-            if (!current.assistantPreview) {
-                const summary = Fmt.summarizeWorkGroupSemantic(block.items);
-                if (summary) current.assistantPreview = compactPreview(summary, 220);
-            }
-        }
-    }
-    return sections;
-}
-
 export function ChatView(p: ChatViewProps) {
     const { t } = useI18n();
     const {
-        connectionState,
-        connectionError,
         activeThread,
         activeProject,
         projects,
         threadDetail,
-        toolSurfaceStats,
-        globalSettings,
         allThreads,
         drivers,
         instances,
-        favoriteModels,
-        skills,
         pendingApprovals,
         pendingQuestions = [],
         diffFiles,
-        vcsStatus,
-        vcsLoading = false,
-        terminalWsUrl,
-        terminalToken,
-        sidebarCollapsed,
-        detailsOpen,
-        terminalOpen,
-        sheetOpen,
-        pendingScriptCommand,
         findOpen,
         initialLaunchProjectId,
-        onCloseFind,
-        onSelectThread,
-        onSendMessage,
-        onLaunchpadSend,
-        onOpenParallelModal,
-        onOpenScratchSession,
-        onAbortThread,
-        onRollbackTurn,
-        onEditAndResend,
-        onCompactThread,
-        onHandoffThread,
-        onClearThread,
-        onForkThread,
-        onSettleThread,
-        onSnoozeThread,
-        onRegenerateTitle,
-        onLoadOlderItems,
-        onToggleAutoResume,
-        onLoadThreadPorts,
-        onLoadThreadActivity,
-        externalDraft,
-        externalFiles,
-        onSelectModel,
-        onToggleFavoriteModel,
-        onRefreshDriverModels,
-        onRefreshDriverUsage,
-        onChangeReasoningEffort,
-        onChangeApprovalProfile,
-        onChangeExecutionMode,
-        onSteerQueuedTurn,
-        onEditQueuedTurn,
-        onCancelQueuedTurn,
-        onResolveApproval,
-        onAnswerQuestion,
-        onSearchWorkspaceFiles,
-        onUploadAttachment,
-        onRunTerminalCommand,
-        onConsumePendingScript,
-        onSwitchBranch,
-        onRefreshVcs,
-        onSwitchInstance,
-        onToggleWorktree,
-        onOpenFile,
-        onRunCommand,
-        onResync,
-        onApplyToken,
-        onClearToken,
-        onOpenNewProject,
-        onOpenProjectSettings,
-        onOpenSettings,
-        onOpenCommandPalette,
-        onToggleSidebarCollapse,
-        onToggleDetails,
-        onCloseDetails,
-        onToggleTerminal,
-        onToggleSheet,
-        onOpenDiffSheet,
-        onOpenFilesSheet,
-        onOpenBrowserSheet,
-        onOpenSubagentsSheet,
-        onToggleMobileSidebar,
-        onCopyPath,
     } = p;
+    const gs = p.globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
 
-    const gs = globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
-    const { copied: copiedPath, copy: markCopiedPath } = useCopyFeedback(1400);
     const [inboxOpen, setInboxOpen] = useState(false);
-    const [terminalMounted, setTerminalMounted] = useState(terminalOpen);
+    const [terminalMounted, setTerminalMounted] = useState(p.terminalOpen);
     const [findQuery, setFindQuery] = useState("");
     const [findIndex, setFindIndex] = useState(0);
-    const [isAtBottom, setIsAtBottom] = useState(true);
     const [loadingOlder, setLoadingOlder] = useState(false);
     const [editTarget, setEditTarget] = useState<{ turnId: string; restoreFiles: boolean }>();
     const [localDraft, setLocalDraft] = useState<{
@@ -393,27 +194,12 @@ export function ChatView(p: ChatViewProps) {
     }>();
     const [selToolbar, setSelToolbar] = useState<{ text: string; top: number; left: number }>();
     const [nowMs, setNowMs] = useState(() => Date.now());
-    const [expandedOldTurns, setExpandedOldTurns] = useState<ReadonlySet<string>>(() => new Set());
-    const [activeTurnKey, setActiveTurnKey] = useState<string | undefined>();
     const [handoffPickerOpen, setHandoffPickerOpen] = useState(false);
-    const [handoffFilter, setHandoffFilter] = useState("");
-    const handoffPickerRef = useRef<HTMLDivElement | null>(null);
-    const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-    const mobileMenuRef = useRef<HTMLDivElement | null>(null);
 
     const stageRef = useRef<HTMLDivElement | null>(null);
-    const transcriptRef = useRef<HTMLDivElement | null>(null);
-    const innerRef = useRef<HTMLDivElement | null>(null);
-    const stickyRef = useRef(true);
-    const scrollRafRef = useRef<number | undefined>(undefined);
-    const pendingJumpRef = useRef<{ turnKey: string; anchorItemId: string } | null>(null);
-    const prependScrollRef = useRef<{
-        threadId: string;
-        scrollHeight: number;
-        scrollTop: number;
-    } | null>(null);
     const touched = useRef({ profile: false, mode: false, worktree: false });
     const draftNonceRef = useRef(1);
+    const prevInitProjRef = useRef<string | undefined>(initialLaunchProjectId);
 
     const pushLocalDraft = useStableCallback(
         (text: string, mode: "replace" | "append" = "replace") =>
@@ -421,12 +207,12 @@ export function ChatView(p: ChatViewProps) {
     );
     const mergedExternalDraft = useMemo(
         () =>
-            !externalDraft
+            !p.externalDraft
                 ? localDraft
-                : !localDraft || externalDraft.nonce >= localDraft.nonce
-                  ? externalDraft
+                : !localDraft || p.externalDraft.nonce >= localDraft.nonce
+                  ? p.externalDraft
                   : localDraft,
-        [externalDraft, localDraft],
+        [p.externalDraft, localDraft],
     );
 
     const [launch, patchLaunch] = useDraftState(() => {
@@ -434,50 +220,27 @@ export function ChatView(p: ChatViewProps) {
             (initialLaunchProjectId
                 ? projects.find((pr) => pr.id === initialLaunchProjectId)
                 : undefined) ?? projects[0];
-        const dId =
-            p0?.defaultDriverInstanceId ??
-            (Fmt.pickBestDefaultDriverId(drivers) || (drivers[0]?.config.id ?? ""));
-        const drv = drivers.find((d) => d.config.id === dId);
-        return {
-            projectId: p0?.id ?? "",
-            driverId: dId,
-            model: p0?.defaultModel ?? drv?.config.model,
-            effort: p0?.defaultReasoningEffort ?? drv?.config.defaultReasoningEffort,
-            profile:
-                p0?.defaultApprovalProfile ??
-                drv?.config.defaultApprovalProfile ??
-                gs.defaultApprovalProfile,
-            mode:
-                p0?.defaultExecutionMode ??
-                drv?.config.defaultExecutionMode ??
-                gs.defaultExecutionMode,
-            worktree: p0?.gitWorktreeDefault ?? gs.defaultWorktree,
-        };
+        return resolveLaunchDefaults(p0, drivers, gs);
     });
 
     useEffect(() => {
-        if (terminalOpen) setTerminalMounted(true);
-    }, [terminalOpen]);
+        if (p.terminalOpen) setTerminalMounted(true);
+    }, [p.terminalOpen]);
     useEffect(() => {
-        if (detailsOpen) setInboxOpen(false);
-    }, [detailsOpen]);
+        if (p.detailsOpen) setInboxOpen(false);
+    }, [p.detailsOpen]);
 
     useEffect(() => {
         const proj = projects.find((pr) => pr.id === launch.projectId) ?? projects[0];
-        const drv = drivers.find((d) => d.config.id === launch.driverId);
+        const defs = resolveLaunchDefaults(proj, drivers, gs, launch.driverId || undefined);
         const upd: Partial<typeof launch> = {};
-        if (!touched.current.profile)
-            upd.profile =
-                proj?.defaultApprovalProfile ??
-                drv?.config.defaultApprovalProfile ??
-                gs.defaultApprovalProfile;
-        if (!touched.current.mode)
-            upd.mode =
-                proj?.defaultExecutionMode ??
-                drv?.config.defaultExecutionMode ??
-                gs.defaultExecutionMode;
-        if (!touched.current.worktree)
-            upd.worktree = proj?.gitWorktreeDefault ?? gs.defaultWorktree;
+        if (!touched.current.profile) upd.profile = defs.profile;
+        if (!touched.current.mode) upd.mode = defs.mode;
+        if (!touched.current.worktree) upd.worktree = defs.worktree;
+        if (!launch.driverId && defs.driverId) {
+            upd.driverId = defs.driverId;
+            upd.model = launch.model ?? defs.model;
+        }
         if (Object.keys(upd).length) patchLaunch(upd);
     }, [
         gs.defaultApprovalProfile,
@@ -490,122 +253,32 @@ export function ChatView(p: ChatViewProps) {
     ]);
 
     const selectLaunchProj = useStableCallback((proj: C.ProjectRecord) => {
-        const dId =
-            proj.defaultDriverInstanceId ??
-            (Fmt.pickBestDefaultDriverId(drivers) || (drivers[0]?.config.id ?? ""));
-        const drv = drivers.find((d) => d.config.id === dId);
         touched.current = { profile: false, mode: false, worktree: false };
-        patchLaunch({
-            projectId: proj.id,
-            driverId: dId,
-            model: proj.defaultModel ?? drv?.config.model,
-            effort: proj.defaultReasoningEffort ?? drv?.config.defaultReasoningEffort,
-            profile:
-                proj.defaultApprovalProfile ??
-                drv?.config.defaultApprovalProfile ??
-                gs.defaultApprovalProfile,
-            mode:
-                proj.defaultExecutionMode ??
-                drv?.config.defaultExecutionMode ??
-                gs.defaultExecutionMode,
-            worktree: proj.gitWorktreeDefault ?? gs.defaultWorktree,
-        });
+        patchLaunch(resolveLaunchDefaults(proj, drivers, gs));
     });
 
-    const prevInitProjRef = useRef<string | undefined>(initialLaunchProjectId);
     useEffect(() => {
         if (!initialLaunchProjectId) {
             prevInitProjRef.current = undefined;
-            return;
+        } else if (initialLaunchProjectId !== prevInitProjRef.current) {
+            const target = projects.find((pr) => pr.id === initialLaunchProjectId);
+            if (target) {
+                prevInitProjRef.current = initialLaunchProjectId;
+                selectLaunchProj(target);
+                return;
+            }
         }
-        if (initialLaunchProjectId === prevInitProjRef.current) return;
-        const target = projects.find((pr) => pr.id === initialLaunchProjectId);
-        if (target) {
-            prevInitProjRef.current = initialLaunchProjectId;
-            selectLaunchProj(target);
-        }
-    }, [initialLaunchProjectId, projects, selectLaunchProj]);
-
-    useEffect(() => {
         if (!launch.projectId && projects[0]) selectLaunchProj(projects[0]);
-    }, [launch.projectId, projects, selectLaunchProj]);
-    useEffect(() => {
-        if (!launch.driverId && drivers[0]) {
-            const pref =
-                drivers.find(
-                    (d) =>
-                        d.config.id ===
-                        (Fmt.pickBestDefaultDriverId(drivers) || drivers[0].config.id),
-                ) ?? drivers[0];
-            patchLaunch({ driverId: pref.config.id, model: launch.model ?? pref.config.model });
-        }
-    }, [launch.driverId, drivers]);
+    }, [initialLaunchProjectId, launch.projectId, projects, selectLaunchProj]);
 
     const activeId = activeThread?.id;
     useEffect(() => {
-        stickyRef.current = true;
-        prependScrollRef.current = null;
-        pendingJumpRef.current = null;
-        setIsAtBottom(true);
         setFindQuery("");
         setFindIndex(0);
         setEditTarget(undefined);
         setSelToolbar(undefined);
-        setExpandedOldTurns(new Set());
-        setActiveTurnKey(undefined);
         setHandoffPickerOpen(false);
-        setHandoffFilter("");
-        setMobileMenuOpen(false);
     }, [activeId]);
-    useEffect(() => {
-        if (!mobileMenuOpen) return undefined;
-        const onKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") {
-                e.stopPropagation();
-                setMobileMenuOpen(false);
-            }
-        };
-        const onDown = (e: MouseEvent) => {
-            if (mobileMenuRef.current && !mobileMenuRef.current.contains(e.target as Node)) {
-                setMobileMenuOpen(false);
-            }
-        };
-        document.addEventListener("keydown", onKey, true);
-        document.addEventListener("mousedown", onDown);
-        return () => {
-            document.removeEventListener("keydown", onKey, true);
-            document.removeEventListener("mousedown", onDown);
-        };
-    }, [mobileMenuOpen]);
-    useEffect(() => {
-        if (!handoffPickerOpen) return undefined;
-        const onKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") {
-                e.stopPropagation();
-                setHandoffPickerOpen(false);
-            }
-        };
-        const onDown = (e: PointerEvent) => {
-            if (handoffPickerRef.current && !e.composedPath().includes(handoffPickerRef.current)) {
-                setHandoffPickerOpen(false);
-            }
-        };
-        document.addEventListener("keydown", onKey, true);
-        document.addEventListener("pointerdown", onDown, true);
-        return () => {
-            document.removeEventListener("keydown", onKey, true);
-            document.removeEventListener("pointerdown", onDown, true);
-        };
-    }, [handoffPickerOpen]);
-    useEffect(
-        () => () => {
-            if (scrollRafRef.current !== undefined) {
-                cancelAnimationFrame(scrollRafRef.current);
-                scrollRafRef.current = undefined;
-            }
-        },
-        [],
-    );
     useEffect(() => {
         if (!activeThread?.usageLimitResetAt) return undefined;
         setNowMs(Date.now());
@@ -666,71 +339,10 @@ export function ChatView(p: ChatViewProps) {
         () => groupTurnSections(blocks, t("Earlier messages")),
         [blocks, t],
     );
-    const { failedTurnById, lastSectionIdxByTurnId, unanchoredFailedTurns } = useMemo(() => {
-        const failed = new Map<string, C.TurnRecord>();
-        for (const tr of turns) {
-            if (
-                tr.state === "failed" &&
-                tr.error?.trim() &&
-                !items.some(
-                    (e) => e.kind === "system_notice" && e.level === "error" && e.turnId === tr.id,
-                )
-            ) {
-                failed.set(tr.id, tr);
-            }
-        }
-        const lastIdx = new Map<string, number>();
-        turnSections.forEach((sec, idx) => {
-            if (sec.turnId) lastIdx.set(sec.turnId, idx);
-        });
-        const latestTurnId = turns[turns.length - 1]?.id;
-        const unanchored = [...failed.values()].filter(
-            (tr) => !lastIdx.has(tr.id) && tr.id === latestTurnId,
-        );
-        return {
-            failedTurnById: failed,
-            lastSectionIdxByTurnId: lastIdx,
-            unanchoredFailedTurns: unanchored,
-        };
-    }, [turns, items, turnSections]);
-    const collapseCutoff =
-        turnSections.length > AUTO_COLLAPSE_THRESHOLD ? turnSections.length - KEEP_RECENT_TURNS : 0;
-    const collapsedTurnKeys = useMemo(
-        () =>
-            collapseCutoff > 0
-                ? turnSections
-                      .slice(0, collapseCutoff)
-                      .filter((sec) => !expandedOldTurns.has(sec.key))
-                      .map((sec) => sec.key)
-                : [],
-        [turnSections, collapseCutoff, expandedOldTurns],
+    const { failedTurnById, lastSectionIdxByTurnId, unanchoredFailedTurns } = useMemo(
+        () => computeFailedTurnMaps(turns, items, turnSections),
+        [turns, items, turnSections],
     );
-    const collapsedTurnKeySet = useMemo(() => new Set(collapsedTurnKeys), [collapsedTurnKeys]);
-    const minimapEntries = useMemo<TurnMinimapEntry[]>(
-        () =>
-            turnSections.map((sec) => ({
-                turnKey: sec.key,
-                anchorItemId: sec.anchorItemId,
-                userPrompt: sec.userPrompt,
-                assistantPreview: sec.assistantPreview,
-                collapsed: collapsedTurnKeySet.has(sec.key),
-            })),
-        [turnSections, collapsedTurnKeySet],
-    );
-    const lastAssistantItemId = useMemo(() => {
-        for (let i = blocks.length - 1; i >= 0; i -= 1) {
-            const b = blocks[i]!;
-            if (b.kind === "item" && b.item.kind === "assistant_message") return b.item.id;
-        }
-        return undefined;
-    }, [blocks]);
-    const lastWorkGroupId = useMemo(() => {
-        for (let i = blocks.length - 1; i >= 0; i -= 1) {
-            const b = blocks[i]!;
-            if (b.kind === "work_group") return b.id;
-        }
-        return undefined;
-    }, [blocks]);
 
     const matchIds = useMemo(() => {
         const q = findQuery.trim().toLowerCase();
@@ -743,110 +355,36 @@ export function ChatView(p: ChatViewProps) {
     const safeFindIdx = matchIds.length ? findIndex % matchIds.length : 0;
     const activeMatchId = matchIds[safeFindIdx];
 
-    useEffect(() => {
-        if (!activeMatchId) return;
-        const hit = turnSections.find(
-            (sec) => collapsedTurnKeySet.has(sec.key) && sec.itemIds.includes(activeMatchId),
-        );
-        if (hit) {
-            setExpandedOldTurns((prev) => {
-                if (prev.has(hit.key)) return prev;
-                const next = new Set(prev);
-                next.add(hit.key);
-                return next;
-            });
-            return;
+    const scroll = useTranscriptScroll({ activeId, items, turnSections, activeMatchId });
+    const { collapsedTurnKeys, collapsedTurnKeySet } = scroll;
+
+    const minimapEntries = useMemo<TurnMinimapEntry[]>(
+        () =>
+            turnSections.map((sec) => ({
+                turnKey: sec.key,
+                anchorItemId: sec.anchorItemId,
+                userPrompt: sec.userPrompt,
+                assistantPreview: sec.assistantPreview,
+                collapsed: collapsedTurnKeySet.has(sec.key),
+            })),
+        [turnSections, collapsedTurnKeySet],
+    );
+    const { lastAssistantItemId, lastWorkGroupId } = useMemo(() => {
+        let lastAssistant: string | undefined;
+        let lastGroup: string | undefined;
+        for (let i = blocks.length - 1; i >= 0 && (!lastAssistant || !lastGroup); i -= 1) {
+            const b = blocks[i]!;
+            if (!lastAssistant && b.kind === "item" && b.item.kind === "assistant_message")
+                lastAssistant = b.item.id;
+            else if (!lastGroup && b.kind === "work_group") lastGroup = b.id;
         }
-        transcriptRef.current
-            ?.querySelector<HTMLElement>(`[data-item-id="${activeMatchId}"]`)
-            ?.scrollIntoView?.({ block: "center" });
-    }, [activeMatchId, turnSections, collapsedTurnKeySet, expandedOldTurns]);
+        return { lastAssistantItemId: lastAssistant, lastWorkGroupId: lastGroup };
+    }, [blocks]);
 
-    const scrollToTurnAnchor = useStableCallback((turnKey: string, anchorItemId: string) => {
-        const container = transcriptRef.current;
-        if (!container) return;
-        const target =
-            container.querySelector<HTMLElement>(`[data-item-id="${anchorItemId}"]`) ??
-            container.querySelector<HTMLElement>(`[data-turn-key="${turnKey}"]`);
-        target?.scrollIntoView?.({ behavior: "smooth", block: "start" });
-    });
-
-    useEffect(() => {
-        const pending = pendingJumpRef.current;
-        if (!pending) return;
-        if (collapsedTurnKeySet.has(pending.turnKey)) return;
-        pendingJumpRef.current = null;
-        scrollToTurnAnchor(pending.turnKey, pending.anchorItemId);
-    }, [expandedOldTurns, collapsedTurnKeySet, scrollToTurnAnchor]);
-
-    const handleSelectMinimapTurn = useStableCallback((turnKey: string, anchorItemId: string) => {
-        stickyRef.current = false;
-        setActiveTurnKey(turnKey);
-        if (collapsedTurnKeySet.has(turnKey)) {
-            pendingJumpRef.current = { turnKey, anchorItemId };
-            setExpandedOldTurns((prev) => {
-                if (prev.has(turnKey)) return prev;
-                const next = new Set(prev);
-                next.add(turnKey);
-                return next;
-            });
-            return;
-        }
-        scrollToTurnAnchor(turnKey, anchorItemId);
-    });
-
-    const syncActiveTurnFromScroll = useStableCallback(() => {
-        const container = transcriptRef.current;
-        const inner = innerRef.current;
-        if (!container || !inner || turnSections.length < 2) return;
-        const probeY = container.getBoundingClientRect().top + 80;
-        const nodes = inner.querySelectorAll<HTMLElement>("[data-turn-key]");
-        let found: string | undefined;
-        for (const el of nodes) {
-            const top = el.getBoundingClientRect().top;
-            if (top <= probeY) found = el.dataset.turnKey;
-            else if (!found) {
-                found = el.dataset.turnKey;
-                break;
-            }
-        }
-        if (found) setActiveTurnKey((prev) => (prev === found ? prev : found));
-    });
-
-    const last = items[items.length - 1];
-    const lastLen = last
-        ? "text" in last
-            ? last.text.length
-            : last.kind === "tool_call"
-              ? (last.output?.length ?? 0)
-              : 0
-        : 0;
-
-    const firstSeq = items[0]?.seq;
-    useLayoutEffect(() => {
-        const el = transcriptRef.current;
-        if (!el) return;
-        const prep = prependScrollRef.current;
-        if (prep && prep.threadId === activeId && el.scrollHeight > prep.scrollHeight) {
-            el.scrollTop = prep.scrollTop + (el.scrollHeight - prep.scrollHeight);
-            prependScrollRef.current = null;
-            return;
-        }
-        if (stickyRef.current) el.scrollTop = el.scrollHeight;
-    }, [items.length, firstSeq, lastLen, activeId]);
-
-    useEffect(() => {
-        const inner = innerRef.current;
-        if (!inner || typeof ResizeObserver === "undefined") return undefined;
-        const obs = new ResizeObserver(() => {
-            if (stickyRef.current && transcriptRef.current)
-                transcriptRef.current.scrollTop = transcriptRef.current.scrollHeight;
-        });
-        obs.observe(inner);
-        return () => obs.disconnect();
-    }, [activeId]);
-
-    const threadByPath = useMemo(() => new Map(allThreads.map((t) => [t.path, t])), [allThreads]);
+    const threadByPath = useMemo(
+        () => new Map(allThreads.map((th) => [th.path, th])),
+        [allThreads],
+    );
     const activeDriver = useMemo(
         () =>
             activeThread
@@ -869,35 +407,35 @@ export function ChatView(p: ChatViewProps) {
 
     const onInboxChange = useStableCallback((next: boolean) => {
         setInboxOpen(next);
-        if (next && detailsOpen) (onCloseDetails ?? onToggleDetails)();
+        if (next && p.detailsOpen) (p.onCloseDetails ?? p.onToggleDetails)();
     });
 
     const onSlashAction = useStableCallback(
         (action: NonNullable<TriggerSuggestion["action"]>, arg?: string) => {
             const id = activeThread?.id;
+            const openSide = () =>
+                id &&
+                p.onForkThread(id, { sideChat: true, ...(arg ? { initialPrompt: arg } : {}) });
             const handlers: Partial<Record<NonNullable<TriggerSuggestion["action"]>, () => void>> =
                 {
-                    diff: onOpenDiffSheet,
-                    memory: () => onOpenSettings("memory"),
-                    usage: () => onOpenSettings("providers"),
-                    settings: () => onOpenSettings("general"),
+                    diff: p.onOpenDiffSheet,
+                    memory: () => p.onOpenSettings("memory"),
+                    usage: () => p.onOpenSettings("providers"),
+                    settings: () => p.onOpenSettings("general"),
                     ...(id && {
-                        compact: () => onCompactThread(id),
+                        compact: () => p.onCompactThread(id),
                         handoff: () => {
                             if (arg?.trim().toLowerCase() === "cancel") {
-                                onHandoffThread?.(id, { cancel: true });
+                                p.onHandoffThread?.(id, { cancel: true });
                                 setHandoffPickerOpen(false);
-                            } else {
-                                setHandoffFilter("");
-                                setHandoffPickerOpen(true);
-                            }
+                            } else setHandoffPickerOpen(true);
                         },
-                        clear: () => onClearThread(id),
-                        fork: () => onForkThread(id),
-                        settle: () => onSettleThread?.(id, activeThread.lifecycle === "settled"),
-                        title: () => onRegenerateTitle?.(id),
+                        clear: () => p.onClearThread(id),
+                        fork: () => p.onForkThread(id),
+                        settle: () => p.onSettleThread?.(id, activeThread.lifecycle === "settled"),
+                        title: () => p.onRegenerateTitle?.(id),
                         snooze: () =>
-                            onSnoozeThread?.(
+                            p.onSnoozeThread?.(
                                 id,
                                 new Date(
                                     Date.now() +
@@ -905,19 +443,11 @@ export function ChatView(p: ChatViewProps) {
                                             60_000,
                                 ).toISOString(),
                             ),
-                        side: () =>
-                            onForkThread(id, {
-                                sideChat: true,
-                                ...(arg ? { initialPrompt: arg } : {}),
-                            }),
-                        btw: () =>
-                            onForkThread(id, {
-                                sideChat: true,
-                                ...(arg ? { initialPrompt: arg } : {}),
-                            }),
+                        side: openSide,
+                        btw: openSide,
                         rollback: () => {
-                            const cp = [...turns].reverse().find((t) => t.checkpointRef);
-                            if (cp) onRollbackTurn(id, cp.id);
+                            const cp = [...turns].reverse().find((tr) => tr.checkpointRef);
+                            if (cp) p.onRollbackTurn(id, cp.id);
                         },
                     }),
                 };
@@ -927,133 +457,96 @@ export function ChatView(p: ChatViewProps) {
 
     const jumpPath = useStableCallback((path: string) => {
         const m = threadByPath.get(path);
-        if (m) onSelectThread(m.id);
+        if (m) p.onSelectThread(m.id);
     });
-    const stableOpenDiffSheet = useStableCallback(() => onOpenDiffSheet());
+    const stableOpenDiffSheet = useStableCallback(() => p.onOpenDiffSheet());
     const stableOpenFile = useStableCallback((path: string, line?: number) =>
-        onOpenFile(path, line),
+        p.onOpenFile(path, line),
     );
-    const stableRunCommand = useStableCallback((command: string) => onRunCommand(command));
-    const handleRollbackTurn = useStableCallback((turnId: string) => {
-        if (activeThread) onRollbackTurn(activeThread.id, turnId);
-    });
-    const handleForkFromTurn = useStableCallback((turnId: string) => {
-        if (activeThread) onForkThread(activeThread.id, { fromTurnId: turnId });
-    });
+    const stableRunCommand = useStableCallback((cmd: string) => p.onRunCommand(cmd));
+    const handleRollbackTurn = useStableCallback(
+        (tid: string) => activeThread && p.onRollbackTurn(activeThread.id, tid),
+    );
+    const handleForkFromTurn = useStableCallback(
+        (tid: string) => activeThread && p.onForkThread(activeThread.id, { fromTurnId: tid }),
+    );
     const handleEditFromTurn = useStableCallback(
         (turnId: string, text: string, restoreFiles: boolean) => {
             setEditTarget({ turnId, restoreFiles });
             pushLocalDraft(text);
         },
     );
-    const handleSendPrompt = useStableCallback((prompt: string) => {
-        if (activeThread) onSendMessage(activeThread.id, prompt, "followUp", effExecMode);
-    });
+    const handleSendPrompt = useStableCallback(
+        (prompt: string) =>
+            activeThread && p.onSendMessage(activeThread.id, prompt, "followUp", effExecMode),
+    );
     const handleLoadOlderItems = useStableCallback(() => {
-        if (!activeThread || !onLoadOlderItems || !threadDetail?.hasMoreItems || loadingOlder)
+        if (!activeThread || !p.onLoadOlderItems || !threadDetail?.hasMoreItems || loadingOlder)
             return;
         const beforeSeq = threadDetail.oldestItemSeq ?? items[0]?.seq ?? 0;
         if (!beforeSeq) return;
-        if (transcriptRef.current) {
-            stickyRef.current = false;
-            prependScrollRef.current = {
-                threadId: activeThread.id,
-                scrollHeight: transcriptRef.current.scrollHeight,
-                scrollTop: transcriptRef.current.scrollTop,
-            };
-        }
+        scroll.preparePrependScroll(activeThread.id);
         setLoadingOlder(true);
-        void Promise.resolve(onLoadOlderItems(activeThread.id, beforeSeq)).finally(() =>
+        void Promise.resolve(p.onLoadOlderItems(activeThread.id, beforeSeq)).finally(() =>
             setLoadingOlder(false),
         );
     });
 
-    const connPill =
-        connectionState === "connected" ? null : (
-            <button
-                type="button"
-                className={`connection-status-pill ${connectionState === "reconnecting" || connectionState === "connecting" ? "connection-status-pill--reconnecting" : "connection-status-pill--disconnected"}`}
-                role="status"
-                aria-live="polite"
-                data-testid="connection-status-pill"
-                onClick={connectionState === "auth_failed" ? undefined : onResync}
-            >
-                <span
-                    className={`connection-status-dot${connectionState === "reconnecting" || connectionState === "connecting" ? " connection-status-dot--pulse" : ""}`}
-                    aria-hidden="true"
-                />
-                <span>
-                    {connectionState === "reconnecting"
-                        ? t("Reconnecting...")
-                        : connectionState === "connecting"
-                          ? t("Connecting...")
-                          : connectionState === "auth_failed"
-                            ? t("Auth required")
-                            : t("Disconnected · Reconnect")}
-                </span>
-            </button>
-        );
+    const threadApprovals = activeThread
+        ? pendingApprovals.filter(
+              (a) =>
+                  a.threadId === activeThread.id ||
+                  a.threadPath.startsWith(`/${activeThread.sid}/`),
+          )
+        : [];
+    const threadQuestions = activeThread
+        ? pendingQuestions.filter((q) => q.threadId === activeThread.id && q.status === "pending")
+        : [];
 
-    const sidebarBtns = (
-        <>
-            <IconBtn
-                label={t("Open sidebar")}
-                className="mobile-only topbar-sidebar-btn"
-                onClick={onToggleMobileSidebar}
-            >
-                <Ic.MenuIcon size={16} className="topbar-menu-icon" />
-                <Ic.ChevronLeftIcon size={17} className="topbar-back-icon" />
-            </IconBtn>
-            {sidebarCollapsed && (
-                <IconBtn
-                    label={t("Expand sidebar")}
-                    className="desktop-only"
-                    onClick={onToggleSidebarCollapse}
-                >
-                    <Ic.PanelLeftIcon size={16} />
-                </IconBtn>
-            )}
-        </>
+    const openProviders = () => p.onOpenSettings("providers");
+    const sharedBanner = {
+        connectionState: p.connectionState,
+        connectionError: p.connectionError,
+        onResolveApproval: p.onResolveApproval,
+        onResync: p.onResync,
+        onApplyToken: p.onApplyToken,
+        onClearToken: p.onClearToken,
+    };
+    const sharedComposer = {
+        drivers,
+        favoriteModels: p.favoriteModels,
+        globalSettings: gs,
+        skills: p.skills,
+        externalDraft: mergedExternalDraft,
+        onToggleFavoriteModel: p.onToggleFavoriteModel,
+        onRefreshModels: p.onRefreshDriverModels,
+        onOpenUsage: openProviders,
+        onOpenProvidersSettings: openProviders,
+        onSlashAction,
+        onUploadAttachment: p.onUploadAttachment,
+    };
+
+    const headerEl = (
+        <ChatHeader
+            chat={p}
+            isRunning={isRunning}
+            inboxOpen={inboxOpen}
+            threadApprovalCount={threadApprovals.length}
+            sheetActivityCount={diffFiles.length + threadApprovals.length + threadQuestions.length}
+            onInboxChange={onInboxChange}
+        />
     );
 
     if (!activeThread) {
         const selProj = projects.find((pr) => pr.id === launch.projectId) ?? projects[0];
         return (
             <main className="chat-workspace">
-                <header className="chat-topbar">
-                    <div className="chat-topbar-left">
-                        {sidebarBtns}
-                        <span className="topbar-thread-title">{t("New Session")}</span>
-                    </div>
-                    <div className="chat-topbar-right">
-                        <InboxPopover
-                            pendingApprovals={pendingApprovals}
-                            pendingQuestions={pendingQuestions}
-                            threads={allThreads}
-                            open={inboxOpen}
-                            onOpenChange={onInboxChange}
-                            onResolveApproval={onResolveApproval}
-                            onAnswerQuestion={onAnswerQuestion}
-                            onSelectThread={onSelectThread}
-                        />
-                        <IconBtn
-                            label={t("Command palette")}
-                            title={t("Command palette (⌘K)")}
-                            onClick={onOpenCommandPalette}
-                        >
-                            <Ic.CommandIcon size={15} />
-                        </IconBtn>
-                        <IconBtn
-                            label={t("Toggle workspace sheet")}
-                            variant={sheetOpen ? "secondary" : "ghost"}
-                            onClick={onToggleSheet}
-                        >
-                            <Ic.PanelRightIcon size={16} />
-                        </IconBtn>
-                    </div>
-                </header>
+                {headerEl}
                 <div className="launchpad-view">
-                    {connPill}
+                    <ConnectionStatusPill
+                        connectionState={p.connectionState}
+                        onResync={p.onResync}
+                    />
                     <div className="launchpad-container">
                         <h1 className="launchpad-headline">
                             {selProj
@@ -1063,14 +556,9 @@ export function ChatView(p: ChatViewProps) {
                                 : t("What would you like to build?")}
                         </h1>
                         <ComposerBanner
-                            connectionState={connectionState}
-                            connectionError={connectionError}
+                            {...sharedBanner}
                             pendingApprovals={pendingApprovals}
                             queuedTurns={[]}
-                            onResolveApproval={onResolveApproval}
-                            onResync={onResync}
-                            onApplyToken={onApplyToken}
-                            onClearToken={onClearToken}
                         />
                         {projects.length > 1 && (
                             <div className="launchpad-project-row">
@@ -1088,24 +576,23 @@ export function ChatView(p: ChatViewProps) {
                             </div>
                         )}
                         <ChatComposer
+                            {...sharedComposer}
                             draftKey="launchpad"
                             historyScopeKey={selProj ? `project:${selProj.id}` : "launchpad"}
                             disabled={false}
                             isRunning={false}
                             canSteer={false}
-                            drivers={drivers}
-                            favoriteModels={favoriteModels}
                             selectedDriverId={launch.driverId}
                             selectedModel={launch.model}
                             reasoningEffort={launch.effort}
                             approvalProfile={launch.profile}
                             executionMode={launch.mode}
-                            globalSettings={gs}
-                            isRemoteWorkspace={isRemote(selProj?.target.instance, instances)}
+                            isRemoteWorkspace={isRemoteInstance(
+                                selProj?.target.instance,
+                                instances,
+                            )}
                             instanceName={selProj?.target.instance ?? "local"}
                             leftActionLabel={t("New project")}
-                            skills={skills}
-                            externalDraft={mergedExternalDraft}
                             branchSlot={
                                 selProj ? (
                                     <div className="composer-env-meta" dir="ltr">
@@ -1116,13 +603,11 @@ export function ChatView(p: ChatViewProps) {
                                             className={`branch-toolbar-pill${launch.worktree ? " branch-toolbar-pill--active" : ""}`}
                                             data-testid="launchpad-worktree-toggle"
                                             aria-pressed={launch.worktree}
-                                            title={
+                                            title={t(
                                                 launch.worktree
-                                                    ? t(
-                                                          "Create isolated Git worktree for this session",
-                                                      )
-                                                    : t("Run directly in local project copy")
-                                            }
+                                                    ? "Create isolated Git worktree for this session"
+                                                    : "Run directly in local project copy",
+                                            )}
                                             onClick={() => {
                                                 touched.current.worktree = true;
                                                 patchLaunch({ worktree: !launch.worktree });
@@ -1134,19 +619,14 @@ export function ChatView(p: ChatViewProps) {
                                                 <Ic.FolderIcon size={12} />
                                             )}
                                             <span>
-                                                {launch.worktree
-                                                    ? t("Git worktree")
-                                                    : t("Local copy")}
+                                                {t(launch.worktree ? "Git worktree" : "Local copy")}
                                             </span>
                                         </button>
                                     </div>
                                 ) : undefined
                             }
-                            onLeftAction={onOpenNewProject}
+                            onLeftAction={p.onOpenNewProject}
                             onSelectModel={(driverId, model) => patchLaunch({ driverId, model })}
-                            onToggleFavoriteModel={onToggleFavoriteModel}
-                            onRefreshModels={onRefreshDriverModels}
-                            onOpenUsage={() => onOpenSettings("providers")}
                             onChangeReasoningEffort={(effort) => patchLaunch({ effort })}
                             onChangeApprovalProfile={(profile) => {
                                 touched.current.profile = true;
@@ -1156,11 +636,8 @@ export function ChatView(p: ChatViewProps) {
                                 touched.current.mode = true;
                                 patchLaunch({ mode });
                             }}
-                            onOpenProvidersSettings={() => onOpenSettings("providers")}
-                            onSlashAction={onSlashAction}
-                            onUploadAttachment={onUploadAttachment}
                             onSend={(message, _m, attachments) =>
-                                onLaunchpadSend({
+                                p.onLaunchpadSend({
                                     projectId: selProj?.id,
                                     driverInstanceId: launch.driverId || undefined,
                                     model: launch.model,
@@ -1179,18 +656,18 @@ export function ChatView(p: ChatViewProps) {
                                 variant="ghost"
                                 testId="launchpad-scratch-cta"
                                 icon={<Ic.SparklesIcon size={12} />}
-                                onClick={() => void onOpenScratchSession()}
+                                onClick={() => void p.onOpenScratchSession()}
                             >
                                 {t("Or start without a project")}
                             </Btn>
-                            {onOpenParallelModal &&
+                            {p.onOpenParallelModal &&
                                 selProj &&
                                 drivers.filter((d) => d.config.enabled).length >= 2 && (
                                     <Btn
                                         variant="ghost"
                                         testId="launchpad-parallel-cta"
                                         icon={<Ic.UsersIcon size={12} />}
-                                        onClick={() => onOpenParallelModal(selProj.id)}
+                                        onClick={() => p.onOpenParallelModal!(selProj.id)}
                                     >
                                         {t("Multi-model parallel")}
                                     </Btn>
@@ -1202,22 +679,15 @@ export function ChatView(p: ChatViewProps) {
         );
     }
 
-    const threadApprovals = pendingApprovals.filter(
-        (a) => a.threadId === activeThread.id || a.threadPath.startsWith(`/${activeThread.sid}/`),
-    );
-    const threadQuestions = pendingQuestions.filter(
-        (q) => q.threadId === activeThread.id && q.status === "pending",
-    );
-    const projName = activeProject?.name ?? t("Workspace");
     const planSteps = threadDetail?.planSteps?.length
         ? threadDetail.planSteps
         : activeThread.planSteps;
     const childSideChats = allThreads.filter(
-        (t) => t.parentThreadId === activeThread.id && t.isSideChat,
+        (th) => th.parentThreadId === activeThread.id && th.isSideChat,
     );
     const parentThread =
         activeThread.isSideChat && activeThread.parentThreadId
-            ? allThreads.find((t) => t.id === activeThread.parentThreadId)
+            ? allThreads.find((th) => th.id === activeThread.parentThreadId)
             : undefined;
     const lastSideAnswer = activeThread.isSideChat
         ? [...items]
@@ -1240,374 +710,39 @@ export function ChatView(p: ChatViewProps) {
             .split("\n")
             .map((l) => `> ${l}`)
             .join("\n")}\n\n`;
-        if (side) onForkThread(activeThread.id, { sideChat: true, prefillDraft: quoted });
+        if (side) p.onForkThread(activeThread.id, { sideChat: true, prefillDraft: quoted });
         else pushLocalDraft(quoted, "append");
         window.getSelection?.()?.removeAllRanges();
         setSelToolbar(undefined);
     };
     const effectiveActiveTurnKey =
-        activeTurnKey && turnSections.some((sec) => sec.key === activeTurnKey)
-            ? activeTurnKey
+        scroll.activeTurnKey && turnSections.some((sec) => sec.key === scroll.activeTurnKey)
+            ? scroll.activeTurnKey
             : turnSections[turnSections.length - 1]?.key;
     const pendingHandoff =
         activeThread.pendingHandoff ??
         (threadDetail as { pendingHandoff?: C.ThreadPendingHandoff } | undefined)?.pendingHandoff;
-    const pendingFromDriver = pendingHandoff
-        ? drivers.find((d) => d.config.id === pendingHandoff.fromDriverInstanceId)
+    const tid = activeThread.id;
+    const cancelHandoff = p.onHandoffThread
+        ? () => {
+              p.onHandoffThread!(tid, { cancel: true });
+              setHandoffPickerOpen(false);
+          }
         : undefined;
-    const pendingFromHint = pendingFromDriver
-        ? `${pendingFromDriver.config.name} ${pendingFromDriver.config.command ?? ""}`
-        : pendingHandoff?.fromDriverInstanceId;
-    const pendingToHint = activeDriver
-        ? `${activeDriver.config.name} ${activeDriver.config.command ?? ""}`
-        : activeThread.driverInstanceId;
-    const inboxPendingCount = pendingApprovals.length + pendingQuestions.length;
-    const hasInboxAttention =
-        inboxPendingCount > 0 ||
-        allThreads.some(
-            (th) => th.lifecycle !== "archived" && (th.runState === "failed" || th.unread === true),
-        );
-    const sheetActivityCount = diffFiles.length + threadApprovals.length + threadQuestions.length;
-    const [mobileStatusLabel, mobileStatusDot]: [string, string | undefined] =
-        connectionState === "connecting"
-            ? [t("Connecting..."), "status-dot status-dot--waiting"]
-            : connectionState === "reconnecting"
-              ? [t("Reconnecting..."), "status-dot status-dot--waiting"]
-              : connectionState === "auth_failed"
-                ? [t("Auth required"), "status-dot status-dot--failed"]
-                : connectionState !== "connected"
-                  ? [t("Offline"), "status-dot status-dot--failed"]
-                  : isRunning
-                    ? [t("Running..."), "status-dot status-dot--running"]
-                    : threadApprovals.length > 0
-                      ? [
-                            t("{count} pending", { count: threadApprovals.length }),
-                            "status-dot status-dot--waiting",
-                        ]
-                      : [activeThread.target.instance, undefined];
-    const mobileSubInner = (
-        <>
-            <span className="topbar-mobile-sub-proj">{projName}</span>
-            {mobileStatusLabel && (
-                <>
-                    <span className="meta-dot" aria-hidden="true">
-                        ·
-                    </span>
-                    {mobileStatusDot && <span className={mobileStatusDot} aria-hidden="true" />}
-                    <span className="topbar-mobile-sub-status">{mobileStatusLabel}</span>
-                </>
-            )}
-        </>
+    const renderTurnErr = (key: string, err?: string) => (
+        <div key={key} className="step-notice step-notice--error" role="alert">
+            <span>{t("Turn failed: {error}", { error: err ?? "" })}</span>
+        </div>
     );
 
     return (
         <main className="chat-workspace">
-            <header className="chat-topbar">
-                <div className="chat-topbar-left">
-                    {sidebarBtns}
-                    {activeProject ? (
-                        <button
-                            type="button"
-                            className="topbar-project-btn"
-                            title={t("Open Project Settings for {name}", { name: projName })}
-                            onClick={() => onOpenProjectSettings(activeProject.id, "general")}
-                        >
-                            <Monogram name={projName} />
-                            <span className="topbar-project-name">{projName}</span>
-                        </button>
-                    ) : (
-                        <span className="topbar-project-monogram-solo">
-                            <Monogram name={projName} />
-                        </span>
-                    )}
-                    <div className="topbar-title-group" title={activeThread.path}>
-                        <span className="topbar-sep" aria-hidden="true">
-                            /
-                        </span>
-                        <div className="topbar-title-stack">
-                            <span className="topbar-thread-title" dir="auto">
-                                {activeThread.title}
-                            </span>
-                            {activeProject ? (
-                                <button
-                                    type="button"
-                                    className="topbar-mobile-sub"
-                                    data-testid="topbar-mobile-sub"
-                                    title={t("Open Project Settings for {name}", {
-                                        name: projName,
-                                    })}
-                                    onClick={() =>
-                                        onOpenProjectSettings(activeProject.id, "general")
-                                    }
-                                >
-                                    {mobileSubInner}
-                                </button>
-                            ) : (
-                                <span className="topbar-mobile-sub" data-testid="topbar-mobile-sub">
-                                    {mobileSubInner}
-                                </span>
-                            )}
-                        </div>
-                    </div>
-                    <button
-                        type="button"
-                        className="topbar-copy-path-btn"
-                        aria-label={t("Copy path {path}", { path: activeThread.path })}
-                        title={
-                            copiedPath
-                                ? t("Copied {path}", { path: activeThread.path })
-                                : t("Copy {path}", { path: activeThread.path })
-                        }
-                        onClick={() => {
-                            onCopyPath(activeThread.path);
-                            markCopiedPath(activeThread.path);
-                        }}
-                    >
-                        {copiedPath ? <Ic.CheckIcon size={13} /> : <Ic.CopyIcon size={13} />}
-                    </button>
-                </div>
-
-                <div className="chat-topbar-right">
-                    {isRunning && (
-                        <Btn
-                            variant="danger"
-                            className="topbar-stop-btn"
-                            aria-label={t("Stop run")}
-                            icon={<Ic.StopIcon size={11} />}
-                            onClick={() => onAbortThread(activeThread.id)}
-                        >
-                            {t("Stop")}
-                        </Btn>
-                    )}
-                    <InboxPopover
-                        pendingApprovals={pendingApprovals}
-                        pendingQuestions={pendingQuestions}
-                        threads={allThreads}
-                        activeThreadId={activeThread.id}
-                        open={inboxOpen}
-                        onOpenChange={onInboxChange}
-                        onResolveApproval={onResolveApproval}
-                        onAnswerQuestion={onAnswerQuestion}
-                        onSelectThread={onSelectThread}
-                    />
-                    <IconBtn
-                        label={t("Command palette")}
-                        title={t("Command palette (⌘K)")}
-                        className="topbar-desktop-action"
-                        onClick={onOpenCommandPalette}
-                    >
-                        <Ic.CommandIcon size={15} />
-                    </IconBtn>
-                    <div
-                        className="topbar-surface-trio"
-                        role="toolbar"
-                        aria-label={t("Workspace surfaces")}
-                    >
-                        <IconBtn
-                            label={t("Toggle thread details")}
-                            title={t("Thread details")}
-                            variant={detailsOpen ? "secondary" : "ghost"}
-                            aria-pressed={detailsOpen}
-                            onClick={() => {
-                                if (!detailsOpen) setInboxOpen(false);
-                                onToggleDetails();
-                            }}
-                        >
-                            <Ic.ListDetailsIcon size={15} />
-                        </IconBtn>
-                        <IconBtn
-                            label={t("Toggle terminal drawer")}
-                            title={t("Terminal drawer")}
-                            variant={terminalOpen ? "secondary" : "ghost"}
-                            aria-pressed={terminalOpen}
-                            onClick={onToggleTerminal}
-                        >
-                            <Ic.PanelBottomIcon size={15} />
-                        </IconBtn>
-                        <IconBtn
-                            label={t("Toggle workspace sheet")}
-                            title={t("Workspace sheet (Diff, Files, Tools)")}
-                            variant={sheetOpen ? "secondary" : "ghost"}
-                            className="topbar-context-btn"
-                            aria-pressed={sheetOpen}
-                            onClick={onToggleSheet}
-                        >
-                            <Ic.PanelRightIcon size={15} />
-                            {diffFiles.length > 0 && (
-                                <span className="topbar-diff-dot" aria-hidden="true" />
-                            )}
-                        </IconBtn>
-                    </div>
-                    <div className="topbar-mobile-actions">
-                        <button
-                            type="button"
-                            className={`topbar-mobile-sheet-pill${sheetOpen ? " topbar-mobile-sheet-pill--active" : ""}`}
-                            data-testid="mobile-sheet-pill"
-                            aria-label={t("Workspace activity")}
-                            aria-pressed={sheetOpen}
-                            onClick={onToggleSheet}
-                        >
-                            <Ic.LayersIcon size={15} />
-                            {sheetActivityCount > 0 && (
-                                <span className="topbar-mobile-sheet-count tabular-nums">
-                                    {sheetActivityCount > 99 ? "99+" : sheetActivityCount}
-                                </span>
-                            )}
-                        </button>
-                        <div ref={mobileMenuRef} className="topbar-mobile-more-wrap">
-                            <button
-                                type="button"
-                                className={`topbar-mobile-more-btn${mobileMenuOpen ? " topbar-mobile-more-btn--open" : ""}`}
-                                data-testid="mobile-header-more-btn"
-                                aria-label={t("More options")}
-                                aria-expanded={mobileMenuOpen}
-                                aria-haspopup="menu"
-                                onClick={() => setMobileMenuOpen((prev) => !prev)}
-                            >
-                                <Ic.MoreVerticalIcon size={16} />
-                                {hasInboxAttention && (
-                                    <span
-                                        className={`topbar-mobile-attention-dot${inboxPendingCount > 0 ? " topbar-mobile-attention-dot--pending" : ""}`}
-                                        aria-hidden="true"
-                                    />
-                                )}
-                            </button>
-                            {mobileMenuOpen && (
-                                <div
-                                    className="topbar-mobile-menu"
-                                    role="menu"
-                                    aria-label={t("More options")}
-                                    data-testid="mobile-header-menu"
-                                >
-                                    <button
-                                        type="button"
-                                        role="menuitem"
-                                        className="topbar-mobile-menu-item"
-                                        onClick={() => {
-                                            setMobileMenuOpen(false);
-                                            onInboxChange(!inboxOpen);
-                                        }}
-                                    >
-                                        <Ic.ShieldAlertIcon size={14} />
-                                        <span className="topbar-mobile-menu-label">
-                                            {t("Inbox")}
-                                        </span>
-                                        {inboxPendingCount > 0 && (
-                                            <span className="topbar-mobile-menu-badge tabular-nums">
-                                                {inboxPendingCount}
-                                            </span>
-                                        )}
-                                    </button>
-                                    <button
-                                        type="button"
-                                        role="menuitem"
-                                        className={`topbar-mobile-menu-item${detailsOpen ? " topbar-mobile-menu-item--active" : ""}`}
-                                        onClick={() => {
-                                            setMobileMenuOpen(false);
-                                            if (!detailsOpen) setInboxOpen(false);
-                                            onToggleDetails();
-                                        }}
-                                    >
-                                        <Ic.ListDetailsIcon size={14} />
-                                        <span className="topbar-mobile-menu-label">
-                                            {t("Thread details")}
-                                        </span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        role="menuitem"
-                                        className={`topbar-mobile-menu-item${terminalOpen ? " topbar-mobile-menu-item--active" : ""}`}
-                                        onClick={() => {
-                                            setMobileMenuOpen(false);
-                                            onToggleTerminal();
-                                        }}
-                                    >
-                                        <Ic.PanelBottomIcon size={14} />
-                                        <span className="topbar-mobile-menu-label">
-                                            {t("Terminal drawer")}
-                                        </span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        role="menuitem"
-                                        className="topbar-mobile-menu-item"
-                                        onClick={() => {
-                                            setMobileMenuOpen(false);
-                                            onOpenCommandPalette();
-                                        }}
-                                    >
-                                        <Ic.CommandIcon size={14} />
-                                        <span className="topbar-mobile-menu-label">
-                                            {t("Command palette")}
-                                        </span>
-                                    </button>
-                                    <div className="topbar-mobile-menu-divider" />
-                                    <button
-                                        type="button"
-                                        role="menuitem"
-                                        className="topbar-mobile-menu-item"
-                                        onClick={() => {
-                                            onCopyPath(activeThread.path);
-                                            markCopiedPath(activeThread.path);
-                                            setMobileMenuOpen(false);
-                                        }}
-                                    >
-                                        {copiedPath ? (
-                                            <Ic.CheckIcon size={14} />
-                                        ) : (
-                                            <Ic.CopyIcon size={14} />
-                                        )}
-                                        <span className="topbar-mobile-menu-label">
-                                            {copiedPath ? t("Copied") : t("Copy Path")}
-                                        </span>
-                                    </button>
-                                    {activeProject && (
-                                        <button
-                                            type="button"
-                                            role="menuitem"
-                                            className="topbar-mobile-menu-item"
-                                            onClick={() => {
-                                                setMobileMenuOpen(false);
-                                                onOpenProjectSettings(activeProject.id, "general");
-                                            }}
-                                        >
-                                            <Ic.SettingsIcon size={14} />
-                                            <span className="topbar-mobile-menu-label">
-                                                {t("Project Settings")}
-                                            </span>
-                                        </button>
-                                    )}
-                                    {isRunning && (
-                                        <>
-                                            <div className="topbar-mobile-menu-divider" />
-                                            <button
-                                                type="button"
-                                                role="menuitem"
-                                                className="topbar-mobile-menu-item topbar-mobile-menu-item--danger"
-                                                onClick={() => {
-                                                    setMobileMenuOpen(false);
-                                                    onAbortThread(activeThread.id);
-                                                }}
-                                            >
-                                                <Ic.StopIcon size={13} />
-                                                <span className="topbar-mobile-menu-label">
-                                                    {t("Stop run")}
-                                                </span>
-                                            </button>
-                                        </>
-                                    )}
-                                </div>
-                            )}
-                        </div>
-                    </div>
-                </div>
-            </header>
-
+            {headerEl}
             <div
                 ref={stageRef}
-                className={`chat-stage${detailsOpen ? " chat-stage--details-open" : ""}`}
+                className={`chat-stage${p.detailsOpen ? " chat-stage--details-open" : ""}`}
             >
-                {connPill}
+                <ConnectionStatusPill connectionState={p.connectionState} onResync={p.onResync} />
                 {(childSideChats.length > 0 || parentThread) && (
                     <div className="side-chats-bar" data-testid="side-chats-bar">
                         {parentThread ? (
@@ -1621,7 +756,7 @@ export function ChatView(p: ChatViewProps) {
                                             style={{ transform: "rotate(180deg)" }}
                                         />
                                     }
-                                    onClick={() => onSelectThread(parentThread.id)}
+                                    onClick={() => p.onSelectThread(parentThread.id)}
                                 >
                                     {t("Back to {title}", { title: parentThread.title })}
                                 </Btn>
@@ -1632,13 +767,13 @@ export function ChatView(p: ChatViewProps) {
                                         testId="side-chat-add-to-parent"
                                         icon={<Ic.ArrowUpRightIcon size={11} />}
                                         onClick={() => {
-                                            onSendMessage(
+                                            p.onSendMessage(
                                                 parentThread.id,
                                                 `From side chat (${activeThread.title}):\n\n${lastSideAnswer.text}`,
                                                 "followUp",
                                                 parentThread.executionMode,
                                             );
-                                            onSelectThread(parentThread.id);
+                                            p.onSelectThread(parentThread.id);
                                         }}
                                     >
                                         {t("Add to chat")}
@@ -1653,7 +788,7 @@ export function ChatView(p: ChatViewProps) {
                                         key={sc.id}
                                         type="button"
                                         className="side-chat-chip"
-                                        onClick={() => onSelectThread(sc.id)}
+                                        onClick={() => p.onSelectThread(sc.id)}
                                     >
                                         <Ic.MessageSquareIcon size={11} />
                                         <span>{sc.title}</span>
@@ -1683,13 +818,13 @@ export function ChatView(p: ChatViewProps) {
                                 </strong>
                             </span>
                         </div>
-                        {onToggleAutoResume && (
+                        {p.onToggleAutoResume && (
                             <label className="usage-limit-toggle">
                                 <input
                                     type="checkbox"
                                     checked={Boolean(activeThread.usageLimitAutoResume)}
                                     onChange={(e) =>
-                                        onToggleAutoResume(activeThread.id, e.target.checked)
+                                        p.onToggleAutoResume!(activeThread.id, e.target.checked)
                                     }
                                 />
                                 <span>{t("Auto-resume")}</span>
@@ -1737,12 +872,12 @@ export function ChatView(p: ChatViewProps) {
                             matchIds.length ? (i - 1 + matchIds.length) % matchIds.length : 0,
                         )
                     }
-                    onClose={onCloseFind}
+                    onClose={p.onCloseFind}
                 />
-                {detailsOpen && (
+                {p.detailsOpen && (
                     <Suspense fallback={null}>
                         <LazyThreadDetailsCard
-                            open={detailsOpen}
+                            open={p.detailsOpen}
                             activeThread={activeThread}
                             allThreads={allThreads}
                             drivers={drivers}
@@ -1753,25 +888,27 @@ export function ChatView(p: ChatViewProps) {
                             items={items}
                             planSteps={planSteps}
                             diffFiles={diffFiles}
-                            onOpenDiffSheet={onOpenDiffSheet}
-                            onOpenFilesSheet={onOpenFilesSheet}
-                            onOpenBrowserSheet={onOpenBrowserSheet}
-                            onToggleTerminal={onToggleTerminal}
-                            onOpenSubagentsSheet={onOpenSubagentsSheet}
-                            onClose={onCloseDetails}
-                            onCompactContext={() => onCompactThread(activeThread.id)}
-                            onRefreshDriverUsage={onRefreshDriverUsage}
+                            onOpenDiffSheet={p.onOpenDiffSheet}
+                            onOpenFilesSheet={p.onOpenFilesSheet}
+                            onOpenBrowserSheet={p.onOpenBrowserSheet}
+                            onToggleTerminal={p.onToggleTerminal}
+                            onOpenSubagentsSheet={p.onOpenSubagentsSheet}
+                            onClose={p.onCloseDetails}
+                            onCompactContext={() => p.onCompactThread(activeThread.id)}
+                            onRefreshDriverUsage={p.onRefreshDriverUsage}
                             autoCompactThresholdPct={gs.autoCompactThresholdPct}
-                            toolSurfaceStats={toolSurfaceStats ?? threadDetail?.toolSurfaceStats}
+                            toolSurfaceStats={p.toolSurfaceStats ?? threadDetail?.toolSurfaceStats}
                             preparedCompactionReady={threadDetail?.preparedCompactionReady}
                             executionMode={effExecMode}
                             enableProgrammaticToolCalling={
                                 gs.enableProgrammaticToolCalling === true
                             }
-                            onChangeExecutionMode={(m) => onChangeExecutionMode(activeThread.id, m)}
-                            onSelectThread={onSelectThread}
-                            onLoadThreadPorts={onLoadThreadPorts}
-                            onLoadThreadActivity={onLoadThreadActivity}
+                            onChangeExecutionMode={(m) =>
+                                p.onChangeExecutionMode(activeThread.id, m)
+                            }
+                            onSelectThread={p.onSelectThread}
+                            onLoadThreadPorts={p.onLoadThreadPorts}
+                            onLoadThreadActivity={p.onLoadThreadActivity}
                         />
                     </Suspense>
                 )}
@@ -1779,33 +916,21 @@ export function ChatView(p: ChatViewProps) {
                 <TurnMinimap
                     entries={minimapEntries}
                     activeTurnKey={effectiveActiveTurnKey}
-                    hasOlderItems={Boolean(threadDetail?.hasMoreItems && onLoadOlderItems)}
+                    hasOlderItems={Boolean(threadDetail?.hasMoreItems && p.onLoadOlderItems)}
                     loadingOlder={loadingOlder}
                     onLoadOlder={handleLoadOlderItems}
-                    onSelectTurn={handleSelectMinimapTurn}
+                    onSelectTurn={scroll.handleSelectMinimapTurn}
                 />
 
                 <section
-                    ref={transcriptRef}
+                    ref={scroll.transcriptRef}
                     tabIndex={-1}
                     className="chat-transcript"
                     aria-label={t("Conversation transcript")}
-                    onScroll={() => {
-                        const el = transcriptRef.current;
-                        if (!el) return;
-                        const near = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
-                        stickyRef.current = near;
-                        setIsAtBottom(near);
-                        if (scrollRafRef.current === undefined) {
-                            scrollRafRef.current = requestAnimationFrame(() => {
-                                scrollRafRef.current = undefined;
-                                syncActiveTurnFromScroll();
-                            });
-                        }
-                    }}
+                    onScroll={scroll.handleScroll}
                 >
-                    <div ref={innerRef} className="chat-transcript-inner">
-                        {threadDetail?.hasMoreItems && onLoadOlderItems && (
+                    <div ref={scroll.innerRef} className="chat-transcript-inner">
+                        {threadDetail?.hasMoreItems && p.onLoadOlderItems && (
                             <div className="load-older-bar">
                                 <Btn
                                     size="xs"
@@ -1814,7 +939,7 @@ export function ChatView(p: ChatViewProps) {
                                     disabled={loadingOlder}
                                     onClick={handleLoadOlderItems}
                                 >
-                                    {loadingOlder ? t("Loading...") : t("Load earlier messages")}
+                                    {t(loadingOlder ? "Loading..." : "Load earlier messages")}
                                 </Btn>
                             </div>
                         )}
@@ -1824,13 +949,7 @@ export function ChatView(p: ChatViewProps) {
                                     type="button"
                                     className="collapsed-turns-expand-all"
                                     data-testid="expand-all-old-turns-btn"
-                                    onClick={() =>
-                                        setExpandedOldTurns((prev) => {
-                                            const next = new Set(prev);
-                                            for (const k of collapsedTurnKeys) next.add(k);
-                                            return next;
-                                        })
-                                    }
+                                    onClick={() => scroll.expandTurns(collapsedTurnKeys)}
                                 >
                                     <Ic.ChevronDownIcon size={12} />
                                     <span>
@@ -1852,51 +971,39 @@ export function ChatView(p: ChatViewProps) {
                                 </span>
                             </div>
                         ) : (
-                            turnSections.map((sec, secIdx) => {
-                                if (collapsedTurnKeySet.has(sec.key)) {
-                                    return (
-                                        <div
-                                            key={sec.key}
-                                            className="collapsed-turn-row"
-                                            data-turn-key={sec.key}
-                                            data-item-id={sec.anchorItemId}
-                                            data-testid={`collapsed-turn-${sec.key}`}
+                            turnSections.map((sec, secIdx) =>
+                                collapsedTurnKeySet.has(sec.key) ? (
+                                    <div
+                                        key={sec.key}
+                                        className="collapsed-turn-row"
+                                        data-turn-key={sec.key}
+                                        data-item-id={sec.anchorItemId}
+                                        data-testid={`collapsed-turn-${sec.key}`}
+                                    >
+                                        <button
+                                            type="button"
+                                            className="collapsed-turn-btn"
+                                            aria-expanded={false}
+                                            onClick={() => scroll.expandTurns([sec.key])}
                                         >
-                                            <button
-                                                type="button"
-                                                className="collapsed-turn-btn"
-                                                aria-expanded={false}
-                                                onClick={() =>
-                                                    setExpandedOldTurns((prev) => {
-                                                        const next = new Set(prev);
-                                                        next.add(sec.key);
-                                                        return next;
-                                                    })
-                                                }
-                                            >
-                                                <Ic.ChevronRightIcon
-                                                    size={12}
-                                                    className="collapsed-turn-chevron"
-                                                />
-                                                <span className="collapsed-turn-prompt" dir="auto">
-                                                    {sec.userPrompt || t("Earlier messages")}
+                                            <Ic.ChevronRightIcon
+                                                size={12}
+                                                className="collapsed-turn-chevron"
+                                            />
+                                            <span className="collapsed-turn-prompt" dir="auto">
+                                                {sec.userPrompt || t("Earlier messages")}
+                                            </span>
+                                            {sec.assistantPreview && (
+                                                <span className="collapsed-turn-preview" dir="auto">
+                                                    {sec.assistantPreview}
                                                 </span>
-                                                {sec.assistantPreview && (
-                                                    <span
-                                                        className="collapsed-turn-preview"
-                                                        dir="auto"
-                                                    >
-                                                        {sec.assistantPreview}
-                                                    </span>
-                                                )}
-                                                <span className="collapsed-turn-cta">
-                                                    {t("Expand turn")}
-                                                </span>
-                                            </button>
-                                        </div>
-                                    );
-                                }
-                                return (
+                                            )}
+                                            <span className="collapsed-turn-cta">
+                                                {t("Expand turn")}
+                                            </span>
+                                        </button>
+                                    </div>
+                                ) : (
                                     <div
                                         key={sec.key}
                                         className="turn-section"
@@ -1946,7 +1053,7 @@ export function ChatView(p: ChatViewProps) {
                                                     onRollbackTurn={handleRollbackTurn}
                                                     onForkFromTurn={handleForkFromTurn}
                                                     onEditFromTurn={
-                                                        onEditAndResend
+                                                        p.onEditAndResend
                                                             ? handleEditFromTurn
                                                             : undefined
                                                     }
@@ -1958,134 +1065,35 @@ export function ChatView(p: ChatViewProps) {
                                         )}
                                         {sec.turnId &&
                                             lastSectionIdxByTurnId.get(sec.turnId) === secIdx &&
-                                            failedTurnById.get(sec.turnId) && (
-                                                <div
-                                                    key={`turn-error-${sec.turnId}`}
-                                                    className="step-notice step-notice--error"
-                                                    role="alert"
-                                                >
-                                                    <span>
-                                                        {t("Turn failed: {error}", {
-                                                            error:
-                                                                failedTurnById.get(sec.turnId)!
-                                                                    .error ?? "",
-                                                        })}
-                                                    </span>
-                                                </div>
+                                            failedTurnById.get(sec.turnId) &&
+                                            renderTurnErr(
+                                                `turn-error-${sec.turnId}`,
+                                                failedTurnById.get(sec.turnId)!.error,
                                             )}
                                     </div>
-                                );
-                            })
+                                ),
+                            )
                         )}
-                        {unanchoredFailedTurns.map((turn) => (
-                            <div
-                                key={`turn-error-${turn.id}`}
-                                className="step-notice step-notice--error"
-                                role="alert"
-                            >
-                                <span>
-                                    {t("Turn failed: {error}", { error: turn.error ?? "" })}
-                                </span>
-                            </div>
-                        ))}
+                        {unanchoredFailedTurns.map((turn) =>
+                            renderTurnErr(`turn-error-${turn.id}`, turn.error),
+                        )}
                         {pendingHandoff && !isRunning && (
-                            <div
-                                className="handoff-inline-wrap"
-                                data-testid="handoff-pending-row"
-                                role="status"
-                            >
-                                <div className="handoff-inline-bar">
-                                    <button
-                                        type="button"
-                                        className="handoff-inline-row handoff-inline-row--clickable"
-                                        title={t("Choose handoff target model or provider")}
-                                        onClick={() => {
-                                            setHandoffFilter("");
-                                            setHandoffPickerOpen((p) => !p);
-                                        }}
-                                    >
-                                        <Ic.ArrowLeftRightIcon
-                                            size={14}
-                                            className="handoff-inline-icon"
-                                        />
-                                        <span className="handoff-inline-label">
-                                            {t(
-                                                PENDING_HANDOFF_LABELS[pendingHandoff.reason] ??
-                                                    "Context handoff pending",
-                                            )}
-                                        </span>
-                                        <span className="handoff-inline-route">
-                                            <span className="handoff-inline-endpoint">
-                                                <Ic.ProviderGlyph
-                                                    driver={pendingHandoff.fromDriverKind}
-                                                    hint={pendingFromHint}
-                                                    accountTag={
-                                                        pendingFromDriver?.config.accountTag
-                                                    }
-                                                    size={14}
-                                                />
-                                                <span>
-                                                    {Fmt.formatShortModelLabel(
-                                                        pendingFromDriver,
-                                                        pendingHandoff.fromModel,
-                                                        pendingHandoff.fromDriverKind,
-                                                    )}
-                                                </span>
-                                            </span>
-                                            <span
-                                                className="handoff-inline-arrow"
-                                                aria-hidden="true"
-                                            >
-                                                →
-                                            </span>
-                                            <span className="handoff-inline-endpoint">
-                                                <Ic.ProviderGlyph
-                                                    driver={activeThread.driverKind}
-                                                    hint={pendingToHint}
-                                                    accountTag={activeDriver?.config.accountTag}
-                                                    size={14}
-                                                />
-                                                <span>
-                                                    {Fmt.formatShortModelLabel(
-                                                        activeDriver,
-                                                        activeThread.model,
-                                                        activeThread.driverKind,
-                                                    )}
-                                                </span>
-                                            </span>
-                                        </span>
-                                    </button>
-                                    {pendingHandoff.reason === "manual" && onHandoffThread && (
-                                        <button
-                                            type="button"
-                                            className="handoff-cancel-btn"
-                                            data-testid="handoff-cancel-btn"
-                                            aria-label={t("Cancel handoff")}
-                                            title={t("Cancel handoff")}
-                                            onClick={() =>
-                                                onHandoffThread(activeThread.id, { cancel: true })
-                                            }
-                                        >
-                                            <Ic.XIcon size={12} />
-                                        </button>
-                                    )}
-                                </div>
-                            </div>
+                            <HandoffInlineBar
+                                pendingHandoff={pendingHandoff}
+                                activeThread={activeThread}
+                                drivers={drivers}
+                                onTogglePicker={() => setHandoffPickerOpen((v) => !v)}
+                                onCancel={cancelHandoff}
+                            />
                         )}
                     </div>
                 </section>
 
-                {!isAtBottom && items.length > 0 && (
+                {!scroll.isAtBottom && items.length > 0 && (
                     <button
                         type="button"
                         className="scroll-bottom-pill"
-                        onClick={() => {
-                            if (transcriptRef.current)
-                                transcriptRef.current.scrollTop =
-                                    transcriptRef.current.scrollHeight;
-                            stickyRef.current = true;
-                            setIsAtBottom(true);
-                        }}
+                        onClick={() => scroll.scrollToBottom(true)}
                     >
                         <Ic.ArrowDownIcon size={13} />
                         <span>{t("Scroll to bottom")}</span>
@@ -2096,25 +1104,18 @@ export function ChatView(p: ChatViewProps) {
             <div className="composer-dock">
                 <div className="composer-dock-inner">
                     <ComposerBanner
-                        connectionState={connectionState}
-                        connectionError={connectionError}
+                        {...sharedBanner}
                         pendingApprovals={threadApprovals}
                         queuedTurns={queuedTurns}
-                        onResolveApproval={onResolveApproval}
-                        onSteerQueuedTurn={(tid, msg) =>
-                            onSteerQueuedTurn(activeThread.id, tid, msg)
-                        }
-                        onEditQueuedTurn={(tid, msg) => onEditQueuedTurn(activeThread.id, tid, msg)}
-                        onCancelQueuedTurn={(tid) => onCancelQueuedTurn(activeThread.id, tid)}
-                        onResync={onResync}
-                        onApplyToken={onApplyToken}
-                        onClearToken={onClearToken}
+                        onSteerQueuedTurn={(qid, msg) => p.onSteerQueuedTurn(tid, qid, msg)}
+                        onEditQueuedTurn={(qid, msg) => p.onEditQueuedTurn(tid, qid, msg)}
+                        onCancelQueuedTurn={(qid) => p.onCancelQueuedTurn(tid, qid)}
                     />
-                    {onAnswerQuestion && threadQuestions.length > 0 && (
+                    {p.onAnswerQuestion && threadQuestions.length > 0 && (
                         <QuestionBanner
                             pendingQuestions={threadQuestions}
-                            onAnswerQuestion={onAnswerQuestion}
-                            onUploadAttachment={onUploadAttachment}
+                            onAnswerQuestion={p.onAnswerQuestion}
+                            onUploadAttachment={p.onUploadAttachment}
                         />
                     )}
                     {editTarget && (
@@ -2132,183 +1133,31 @@ export function ChatView(p: ChatViewProps) {
                         </div>
                     )}
                     {handoffPickerOpen && !isRunning && (
-                        <div
-                            ref={handoffPickerRef}
-                            className="handoff-picker"
-                            role="dialog"
-                            aria-label={t("Context handoff target")}
-                            data-testid="handoff-target-picker"
-                        >
-                            <div className="handoff-picker-header">
-                                <span className="handoff-picker-title">
-                                    <Ic.ArrowLeftRightIcon size={13} />
-                                    <span>{t("Context handoff target")}</span>
-                                </span>
-                                <button
-                                    type="button"
-                                    className="handoff-cancel-btn"
-                                    aria-label={t("Close")}
-                                    onClick={() => setHandoffPickerOpen(false)}
-                                >
-                                    <Ic.XIcon size={12} />
-                                </button>
-                            </div>
-                            {(() => {
-                                const q = handoffFilter.trim().toLowerCase();
-                                const enabledDrivers = drivers.filter((d) => d.config.enabled);
-                                const entries = enabledDrivers.flatMap((d) => {
-                                    const models = d.models?.length
-                                        ? d.models
-                                        : d.config.model
-                                          ? [{ id: d.config.model }]
-                                          : [{ id: "" }];
-                                    return models.map((m) => ({
-                                        driver: d,
-                                        modelId: m.id || undefined,
-                                        label: m.id
-                                            ? Fmt.resolveFriendlyModelLabel(
-                                                  d,
-                                                  m.id,
-                                                  d.config.driver,
-                                              )
-                                            : d.config.name,
-                                    }));
-                                });
-                                const filtered = q
-                                    ? entries.filter(
-                                          (e) =>
-                                              e.label.toLowerCase().includes(q) ||
-                                              (e.modelId ?? "").toLowerCase().includes(q) ||
-                                              e.driver.config.name.toLowerCase().includes(q) ||
-                                              e.driver.config.driver.toLowerCase().includes(q),
-                                      )
-                                    : entries;
-                                const pickTarget = (
-                                    targetDriverInstanceId: string,
-                                    targetModel?: string,
-                                ) => {
-                                    if (onHandoffThread) {
-                                        onHandoffThread(activeThread.id, {
-                                            targetDriverInstanceId,
-                                            targetModel,
-                                        });
-                                    } else {
-                                        onSelectModel(
-                                            activeThread.id,
-                                            targetDriverInstanceId,
-                                            targetModel,
-                                        );
-                                    }
-                                    setHandoffPickerOpen(false);
-                                };
-                                return (
-                                    <>
-                                        <button
-                                            type="button"
-                                            className="handoff-picker-item handoff-picker-item--fresh"
-                                            data-testid="handoff-pick-same"
-                                            onClick={() =>
-                                                pickTarget(
-                                                    activeThread.driverInstanceId,
-                                                    activeThread.model,
-                                                )
-                                            }
-                                        >
-                                            <span className="handoff-picker-item-left">
-                                                <Ic.ProviderGlyph
-                                                    driver={activeThread.driverKind}
-                                                    hint={pendingToHint}
-                                                    accountTag={activeDriver?.config.accountTag}
-                                                    size={14}
-                                                />
-                                                <span>{t("Fresh session (same model)")}</span>
-                                            </span>
-                                            <span className="handoff-picker-item-meta">
-                                                {Fmt.formatShortModelLabel(
-                                                    activeDriver,
-                                                    activeThread.model,
-                                                    activeThread.driverKind,
-                                                )}
-                                            </span>
-                                        </button>
-                                        {entries.length >= 5 && (
-                                            <div className="handoff-picker-search">
-                                                <input
-                                                    type="text"
-                                                    className="handoff-picker-input"
-                                                    placeholder={t("Filter models or providers...")}
-                                                    aria-label={t("Filter models or providers...")}
-                                                    value={handoffFilter}
-                                                    onChange={(e) =>
-                                                        setHandoffFilter(e.target.value)
-                                                    }
-                                                />
-                                            </div>
-                                        )}
-                                        <div className="handoff-picker-list">
-                                            {filtered.map((e) => {
-                                                const isCurrent =
-                                                    e.driver.config.id ===
-                                                        activeThread.driverInstanceId &&
-                                                    (e.modelId ?? "") ===
-                                                        (activeThread.model ?? "");
-                                                return (
-                                                    <button
-                                                        key={`${e.driver.config.id}:${e.modelId ?? "default"}`}
-                                                        type="button"
-                                                        className={`handoff-picker-item${isCurrent ? " handoff-picker-item--current" : ""}`}
-                                                        onClick={() =>
-                                                            pickTarget(
-                                                                e.driver.config.id,
-                                                                e.modelId,
-                                                            )
-                                                        }
-                                                    >
-                                                        <span className="handoff-picker-item-left">
-                                                            <Ic.ProviderGlyph
-                                                                driver={e.driver.config.driver}
-                                                                hint={`${e.driver.config.name} ${e.driver.config.command ?? ""}`}
-                                                                accountTag={
-                                                                    e.driver.config.accountTag
-                                                                }
-                                                                size={14}
-                                                            />
-                                                            <span>{e.label}</span>
-                                                        </span>
-                                                        <span className="handoff-picker-item-meta">
-                                                            {e.driver.config.name}
-                                                        </span>
-                                                    </button>
-                                                );
-                                            })}
-                                            {filtered.length === 0 && (
-                                                <div className="handoff-picker-empty">
-                                                    {t("No matching models.")}
-                                                </div>
-                                            )}
-                                        </div>
-                                        {pendingHandoff?.reason === "manual" && onHandoffThread && (
-                                            <div className="handoff-picker-footer">
-                                                <Btn
-                                                    size="xs"
-                                                    variant="ghost"
-                                                    onClick={() => {
-                                                        onHandoffThread(activeThread.id, {
-                                                            cancel: true,
-                                                        });
-                                                        setHandoffPickerOpen(false);
-                                                    }}
-                                                >
-                                                    {t("Cancel handoff")}
-                                                </Btn>
-                                            </div>
-                                        )}
-                                    </>
-                                );
-                            })()}
-                        </div>
+                        <HandoffTargetPicker
+                            activeThread={activeThread}
+                            activeDriver={activeDriver}
+                            drivers={drivers}
+                            pendingHandoff={pendingHandoff}
+                            onClose={() => setHandoffPickerOpen(false)}
+                            onPickTarget={(targetDriverInstanceId, targetModel) => {
+                                if (p.onHandoffThread)
+                                    p.onHandoffThread(activeThread.id, {
+                                        targetDriverInstanceId,
+                                        targetModel,
+                                    });
+                                else
+                                    p.onSelectModel(
+                                        activeThread.id,
+                                        targetDriverInstanceId,
+                                        targetModel,
+                                    );
+                                setHandoffPickerOpen(false);
+                            }}
+                            onCancelHandoff={cancelHandoff}
+                        />
                     )}
                     <ChatComposer
+                        {...sharedComposer}
                         draftKey={activeThread.id}
                         historyScopeKey={
                             activeProject
@@ -2319,67 +1168,60 @@ export function ChatView(p: ChatViewProps) {
                         isRunning={isRunning}
                         canSteer={canSteer}
                         canRollback={canRollback}
-                        drivers={drivers}
-                        favoriteModels={favoriteModels}
                         selectedDriverId={activeThread.driverInstanceId}
                         selectedModel={activeThread.model}
                         reasoningEffort={activeThread.reasoningEffort}
                         approvalProfile={effApproval}
                         executionMode={effExecMode}
-                        globalSettings={gs}
-                        isRemoteWorkspace={isRemote(activeThread.target.instance, instances)}
+                        isRemoteWorkspace={isRemoteInstance(
+                            activeThread.target.instance,
+                            instances,
+                        )}
                         instanceName={activeThread.target.instance}
                         worktreeBranch={activeThread.target.worktree?.branch}
                         availableCommands={threadDetail?.availableCommands ?? []}
-                        skills={skills}
                         queuedTurns={queuedTurns}
                         suggestedPrompt={activeThread.suggestedPrompt}
-                        externalDraft={mergedExternalDraft}
-                        externalFiles={externalFiles}
+                        externalFiles={p.externalFiles}
                         branchSlot={
                             <BranchToolbar
                                 instanceName={activeThread.target.instance}
                                 workspacePath={activeThread.target.path}
-                                isWorktree={activeThread.target.worktree !== undefined}
+                                isWorktree={hasWorktree}
                                 worktreeBranch={activeThread.target.worktree?.branch}
-                                vcsStatus={vcsStatus}
-                                vcsLoading={vcsLoading}
+                                vcsStatus={p.vcsStatus}
+                                vcsLoading={p.vcsLoading ?? false}
                                 instances={instances}
                                 disabled={activeThread.lifecycle === "terminated"}
                                 popoverPlacement="top"
-                                onSwitchBranch={onSwitchBranch}
-                                onRefreshVcs={onRefreshVcs}
-                                onChangeInstance={onSwitchInstance}
-                                onToggleWorktree={onToggleWorktree}
-                                onCopyPath={onCopyPath}
+                                onSwitchBranch={p.onSwitchBranch}
+                                onRefreshVcs={p.onRefreshVcs}
+                                onChangeInstance={p.onSwitchInstance}
+                                onToggleWorktree={p.onToggleWorktree}
+                                onCopyPath={p.onCopyPath}
                             />
                         }
-                        onSelectModel={(did, m) => onSelectModel(activeThread.id, did, m)}
-                        onToggleFavoriteModel={onToggleFavoriteModel}
-                        onRefreshModels={onRefreshDriverModels}
-                        onOpenUsage={() => onOpenSettings("providers")}
-                        onClearThread={() => onClearThread(activeThread.id)}
-                        onForkThread={() => onForkThread(activeThread.id)}
-                        onChangeReasoningEffort={(e) => onChangeReasoningEffort(activeThread.id, e)}
+                        onSelectModel={(did, m) => p.onSelectModel(activeThread.id, did, m)}
+                        onClearThread={() => p.onClearThread(activeThread.id)}
+                        onForkThread={() => p.onForkThread(activeThread.id)}
+                        onChangeReasoningEffort={(e) =>
+                            p.onChangeReasoningEffort(activeThread.id, e)
+                        }
                         onChangeApprovalProfile={(pr) =>
-                            onChangeApprovalProfile(activeThread.id, pr)
+                            p.onChangeApprovalProfile(activeThread.id, pr)
                         }
-                        onChangeExecutionMode={(m) => onChangeExecutionMode(activeThread.id, m)}
-                        onOpenProvidersSettings={() => onOpenSettings("providers")}
-                        onSlashAction={onSlashAction}
-                        onCancelQueuedTurn={(tid) => onCancelQueuedTurn(activeThread.id, tid)}
+                        onChangeExecutionMode={(m) => p.onChangeExecutionMode(activeThread.id, m)}
+                        onCancelQueuedTurn={(tid) => p.onCancelQueuedTurn(activeThread.id, tid)}
                         onSteerQueuedTurn={(tid, msg) =>
-                            onSteerQueuedTurn(activeThread.id, tid, msg)
+                            p.onSteerQueuedTurn(activeThread.id, tid, msg)
                         }
-                        onSearchWorkspaceFiles={(q) => onSearchWorkspaceFiles(activeThread.id, q)}
-                        onUploadAttachment={onUploadAttachment}
+                        onSearchWorkspaceFiles={(q) => p.onSearchWorkspaceFiles(activeThread.id, q)}
                         onSend={(msg, mode, atts) => {
-                            stickyRef.current = true;
-                            setIsAtBottom(true);
-                            if (editTarget && onEditAndResend) {
+                            scroll.scrollToBottom(false);
+                            if (editTarget && p.onEditAndResend) {
                                 const { turnId, restoreFiles } = editTarget;
                                 setEditTarget(undefined);
-                                onEditAndResend({
+                                p.onEditAndResend({
                                     threadId: activeThread.id,
                                     turnId,
                                     message: msg,
@@ -2388,9 +1230,9 @@ export function ChatView(p: ChatViewProps) {
                                 });
                                 return;
                             }
-                            onSendMessage(activeThread.id, msg, mode, effExecMode, atts);
+                            p.onSendMessage(activeThread.id, msg, mode, effExecMode, atts);
                         }}
-                        onAbort={() => onAbortThread(activeThread.id)}
+                        onAbort={() => p.onAbortThread(activeThread.id)}
                     />
                 </div>
             </div>
@@ -2398,15 +1240,15 @@ export function ChatView(p: ChatViewProps) {
             {terminalMounted && (
                 <Suspense fallback={null}>
                     <LazyTerminalDrawer
-                        open={terminalOpen}
+                        open={p.terminalOpen}
                         activeThread={activeThread}
                         scripts={activeProject?.scripts}
-                        pendingScriptCommand={pendingScriptCommand}
-                        onConsumePendingScript={onConsumePendingScript}
-                        onRunCommand={onRunTerminalCommand}
-                        onClose={onToggleTerminal}
-                        terminalWsUrl={terminalWsUrl}
-                        terminalToken={terminalToken}
+                        pendingScriptCommand={p.pendingScriptCommand}
+                        onConsumePendingScript={p.onConsumePendingScript}
+                        onRunCommand={p.onRunTerminalCommand}
+                        onClose={p.onToggleTerminal}
+                        terminalWsUrl={p.terminalWsUrl}
+                        terminalToken={p.terminalToken}
                     />
                 </Suspense>
             )}
