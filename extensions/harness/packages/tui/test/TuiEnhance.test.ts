@@ -6,7 +6,7 @@ import {
     createInitialHarnessClientState,
     type HarnessClientState,
 } from "@portable-devshell/harness-client-runtime";
-import * as VM from "../src/ViewModel.js";
+import * as VM from "../src/index.js";
 
 const eq: typeof assert.equal = assert.equal;
 const deq: typeof assert.deepEqual = assert.deepEqual;

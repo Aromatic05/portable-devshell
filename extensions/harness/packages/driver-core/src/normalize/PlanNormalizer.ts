@@ -10,6 +10,26 @@ export const PLAN_UPDATE_TOOL_NAMES: ReadonlySet<string> = new Set([
     "update_steps",
 ]);
 
+const PLAN_STATUS_MAP: Record<string, ThreadPlanStep["status"]> = {
+    done: "done",
+    completed: "done",
+    complete: "done",
+    finished: "done",
+    in_progress: "in_progress",
+    inprogress: "in_progress",
+    active: "in_progress",
+    running: "in_progress",
+    working: "in_progress",
+    current: "in_progress",
+    started: "in_progress",
+    blocked: "blocked",
+    failed: "blocked",
+    error: "blocked",
+    cancelled: "blocked",
+    canceled: "blocked",
+    skipped: "blocked",
+};
+
 export function normalizePlanToolBaseName(toolName: string): string {
     const trimmed = toolName.trim();
     const mcpMatch = /^mcp__.+?__(.+)$/u.exec(trimmed);
@@ -21,42 +41,18 @@ export function normalizePlanToolBaseName(toolName: string): string {
     return stripped.toLowerCase();
 }
 
-export function isPlanUpdateToolName(toolName: string): boolean {
-    return PLAN_UPDATE_TOOL_NAMES.has(normalizePlanToolBaseName(toolName));
-}
+export const isPlanUpdateToolName = (toolName: string): boolean =>
+    PLAN_UPDATE_TOOL_NAMES.has(normalizePlanToolBaseName(toolName));
 
 export function normalizePlanStatus(raw: unknown): ThreadPlanStep["status"] {
     if (raw === true) return "done";
     if (typeof raw !== "string") return "pending";
-    const normalized = raw
+    const key = raw
         .trim()
         .replace(/([a-z0-9])([A-Z])/gu, "$1_$2")
         .toLowerCase()
         .replace(/[\s-]+/gu, "_");
-    switch (normalized) {
-        case "done":
-        case "completed":
-        case "complete":
-        case "finished":
-            return "done";
-        case "in_progress":
-        case "inprogress":
-        case "active":
-        case "running":
-        case "working":
-        case "current":
-        case "started":
-            return "in_progress";
-        case "blocked":
-        case "failed":
-        case "error":
-        case "cancelled":
-        case "canceled":
-        case "skipped":
-            return "blocked";
-        default:
-            return "pending";
-    }
+    return PLAN_STATUS_MAP[key] ?? "pending";
 }
 
 export interface ParsePlanOptions {
@@ -69,7 +65,6 @@ export function parsePlanStepsFromPayload(
 ): ThreadPlanStep[] | undefined {
     let rawList: unknown;
     let explanation: string | undefined;
-
     if (Array.isArray(input)) {
         rawList = input;
     } else if (isRecord(input)) {
@@ -145,6 +140,7 @@ export function parsePlanStepsFromToolInput(
         effectiveName = proxied;
         effectiveInput = input.arguments ?? input.input ?? {};
     }
-    if (!isPlanUpdateToolName(effectiveName)) return undefined;
-    return parsePlanStepsFromPayload(effectiveInput, options);
+    return isPlanUpdateToolName(effectiveName)
+        ? parsePlanStepsFromPayload(effectiveInput, options)
+        : undefined;
 }

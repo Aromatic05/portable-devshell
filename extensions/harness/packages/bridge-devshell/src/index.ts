@@ -1,18 +1,17 @@
 export {
     ControlIpcConnector,
-    ControlOfflineError,
     DEFAULT_REPROBE_INTERVAL_MS,
     DEFAULT_SESSION_CLOSE_TIMEOUT_MS,
-    isControlOfflineError,
-    type BridgeToolCallRequest,
-    type BridgeToolDefinition,
-    type BridgeToolResult,
-    type ControlBridgeSession,
     type ControlClientLike,
     type ControlConnectionConfig,
     type ControlInstanceInfo,
-    type OpenWorkspaceSessionOptions,
 } from "./ControlConnector.js";
+export {
+    ControlOfflineError,
+    InstanceAccessDeniedError,
+    ToolUnavailableError,
+    isControlOfflineError,
+} from "./Errors.js";
 export {
     BRIDGE_INSTANCE_LIST_TOOL_NAME,
     BRIDGE_TO_DEVSHELL_TOOL_NAMES,
@@ -22,9 +21,7 @@ export {
     DEVSHELL_TO_BRIDGE_TOOL_NAMES,
     HIDDEN_INTERNAL_BRIDGE_TOOLS,
     INSTANCE_PROPERTY_DESCRIPTION,
-    InstanceAccessDeniedError,
     LOCAL_BUILTIN_BRIDGE_TOOLS,
-    ToolUnavailableError,
     assertInstanceAllowed,
     createInstanceListToolDefinition,
     enhanceInstanceInInputSchema,
@@ -43,3 +40,10 @@ export {
     type InstanceAclOptions,
     type ToolProjectionOptions,
 } from "./ToolProjection.js";
+export type {
+    BridgeToolCallRequest,
+    BridgeToolDefinition,
+    BridgeToolResult,
+    ControlBridgeSession,
+    OpenWorkspaceSessionOptions,
+} from "./WorkspaceSession.js";

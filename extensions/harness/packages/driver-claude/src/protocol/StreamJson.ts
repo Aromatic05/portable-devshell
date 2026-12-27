@@ -1,26 +1,13 @@
-import type {
-    ApprovalDecision,
-    JsonValue,
-    SlashCommandDescriptor,
-    TokenUsage,
-    UsageQuotaWindow,
-} from "@portable-devshell/harness-contracts";
-import {
+import type * as C from "@portable-devshell/harness-contracts";
+import * as Core from "@portable-devshell/harness-driver-core";
+
+export {
     asBoolean,
     asNumber,
-    asOptionalString,
     asString,
-    asStringArray,
-    compactObj,
-    isApprovalAllowed,
     isRecord,
-    isSessionScopeApproval,
-    pickNumber,
-    pickString,
     toJsonValue,
 } from "@portable-devshell/harness-driver-core";
-
-export { asBoolean, asNumber, asString, isRecord, toJsonValue };
 
 const CACHE_READ_KEYS =
     "cache_read_input_tokens cacheReadInputTokens cached_tokens cachedTokens".split(" ");
@@ -41,7 +28,7 @@ export interface ClaudeAssistantToolUse {
     kind: "tool_use";
     id: string;
     name: string;
-    input: JsonValue;
+    input: C.JsonValue;
 }
 export type ClaudeAssistantBlock =
     | ClaudeAssistantToolUse
@@ -53,21 +40,21 @@ export interface ClaudeControlRequestEvent {
     subtype: string;
     toolName: string;
     summary: string;
-    input: JsonValue;
-    permissionSuggestions?: readonly JsonValue[];
+    input: C.JsonValue;
+    permissionSuggestions?: readonly C.JsonValue[];
 }
 export type ParsedClaudeEvent =
     | {
           kind: "init";
           sessionId?: string;
           model?: string;
-          slashCommands?: readonly SlashCommandDescriptor[];
+          slashCommands?: readonly C.SlashCommandDescriptor[];
       }
     | { kind: "stream_delta"; deltaType: "text" | "thinking"; index: number; delta: string }
     | {
           kind: "stream_usage";
           phase: "message_start" | "message_delta";
-          usage: TokenUsage;
+          usage: C.TokenUsage;
           hasInputTokens: boolean;
       }
     | { kind: "assistant"; blocks: readonly ClaudeAssistantBlock[] }
@@ -81,10 +68,10 @@ export type ParsedClaudeEvent =
           isError: boolean;
           resultText?: string;
           errorMessage?: string;
-          usage?: TokenUsage;
+          usage?: C.TokenUsage;
           contextWindow?: number;
       }
-    | { kind: "rate_limit_event"; window: UsageQuotaWindow; status?: string }
+    | { kind: "rate_limit_event"; window: C.UsageQuotaWindow; status?: string }
     | ClaudeControlRequestEvent
     | {
           kind: "control_response";
@@ -100,28 +87,28 @@ export interface ClaudeUserImageBlock {
     readonly data: string;
 }
 
-const jsonLine = (v: unknown): string => `${JSON.stringify(v)}\n`;
-const clampPct = (v: number): number => Math.min(100, Math.max(0, Math.round(v * 10) / 10));
+const jsonLine = (v: unknown) => `${JSON.stringify(v)}\n`;
+const clampPct = (v: number) => Math.min(100, Math.max(0, Math.round(v * 10) / 10));
 
 function normalizeIsoTimestamp(raw: unknown): string | undefined {
-    const s = asOptionalString(raw);
+    const s = Core.asOptionalString(raw);
     if (s) {
         const ms = Date.parse(s);
         return Number.isNaN(ms) ? s : new Date(ms).toISOString();
     }
-    const n = asNumber(raw);
+    const n = Core.asNumber(raw);
     const d = n && n > 0 ? new Date(n < 1e12 ? n * 1000 : n) : undefined;
     return d && !Number.isNaN(d.getTime()) ? d.toISOString() : undefined;
 }
 
 export function buildQuotaWindow(
     id: string,
-    kind: UsageQuotaWindow["kind"],
+    kind: C.UsageQuotaWindow["kind"],
     label: string,
     rawPct: number,
     windowDurationMins?: number,
     rawResetsAt?: unknown,
-): UsageQuotaWindow {
+): C.UsageQuotaWindow {
     const usedPercent = clampPct(rawPct);
     return {
         id,
@@ -129,26 +116,30 @@ export function buildQuotaWindow(
         label,
         usedPercent,
         remainingPercent: clampPct(100 - usedPercent),
-        ...compactObj({ resetsAt: normalizeIsoTimestamp(rawResetsAt), windowDurationMins }),
+        ...Core.compactObj({ resetsAt: normalizeIsoTimestamp(rawResetsAt), windowDurationMins }),
     };
 }
 
 export function extractTextContent(content: unknown): string {
     if (typeof content === "string") return content;
     if (content == null) return "";
-    if (!Array.isArray(content)) return JSON.stringify(toJsonValue(content));
+    if (!Array.isArray(content)) return JSON.stringify(Core.toJsonValue(content));
     return content
         .flatMap((x) =>
             typeof x === "string"
                 ? [x]
-                : isRecord(x)
-                  ? [asString(x.text) ?? asString(x.content) ?? JSON.stringify(toJsonValue(x))]
+                : Core.isRecord(x)
+                  ? [
+                        Core.asString(x.text) ??
+                            Core.asString(x.content) ??
+                            JSON.stringify(Core.toJsonValue(x)),
+                    ]
                   : [],
         )
         .join("\n");
 }
 
-function classifyRateLimit(rawType: string): [string, UsageQuotaWindow["kind"], string, number?] {
+function classifyRateLimit(rawType: string): [string, C.UsageQuotaWindow["kind"], string, number?] {
     const n = rawType.trim().toLowerCase();
     if (/^(five_hour|5h|session)$|five_hour/u.test(n))
         return [n || "five_hour", "session", "5-Hour Session", 300];
@@ -161,12 +152,13 @@ function classifyRateLimit(rawType: string): [string, UsageQuotaWindow["kind"], 
             10_080,
         ];
     }
-    if (n === "monthly" || n === "30d") return [n, "monthly", "Monthly", 43_200];
-    return [n || "rate_limit", "other", rawType.trim() || "Rate Limit"];
+    return n === "monthly" || n === "30d"
+        ? [n, "monthly", "Monthly", 43_200]
+        : [n || "rate_limit", "other", rawType.trim() || "Rate Limit"];
 }
 
 const entryCtx = (e: unknown): number | undefined => {
-    const cw = pickNumber(e, "contextWindow", "context_window");
+    const cw = Core.pickNumber(e, "contextWindow", "context_window");
     return cw && cw > 0 ? Math.floor(cw) : undefined;
 };
 
@@ -174,7 +166,7 @@ export function parseModelUsageContextWindow(
     raw: unknown,
     activeModel?: string,
 ): number | undefined {
-    if (!isRecord(raw)) return undefined;
+    if (!Core.isRecord(raw)) return undefined;
     const active = activeModel?.trim();
     if (active) {
         const exact = entryCtx(raw[active]);
@@ -195,26 +187,26 @@ export function parseModelUsageContextWindow(
         .find((cw) => cw !== undefined);
 }
 
-export function parseUsage(raw: unknown): TokenUsage | undefined {
-    if (!isRecord(raw)) return undefined;
-    const base = pickNumber(raw, "input_tokens", "inputTokens");
-    const out = pickNumber(raw, "output_tokens", "outputTokens");
-    const read = pickNumber(raw, ...CACHE_READ_KEYS);
-    const create = pickNumber(raw, "cache_creation_input_tokens", "cacheCreationInputTokens");
+export function parseUsage(raw: unknown): C.TokenUsage | undefined {
+    if (!Core.isRecord(raw)) return undefined;
+    const base = Core.pickNumber(raw, "input_tokens", "inputTokens");
+    const out = Core.pickNumber(raw, "output_tokens", "outputTokens");
+    const read = Core.pickNumber(raw, ...CACHE_READ_KEYS);
+    const create = Core.pickNumber(raw, "cache_creation_input_tokens", "cacheCreationInputTokens");
     if (base === undefined && out === undefined && read === undefined && create === undefined)
         return undefined;
     return {
         inputTokens: (base ?? 0) + (read ?? 0) + (create ?? 0),
         outputTokens: out ?? 0,
-        ...compactObj({ cachedTokens: read, cacheCreationTokens: create }),
+        ...Core.compactObj({ cachedTokens: read, cacheCreationTokens: create }),
     };
 }
 
-function sumModelUsage(raw: unknown): TokenUsage | undefined {
-    if (!isRecord(raw)) return undefined;
+function sumModelUsage(raw: unknown): C.TokenUsage | undefined {
+    if (!Core.isRecord(raw)) return undefined;
     const list = Object.values(raw)
         .map(parseUsage)
-        .filter((u): u is TokenUsage => Boolean(u));
+        .filter((u): u is C.TokenUsage => Boolean(u));
     if (!list.length) return undefined;
     const sumOpt = (k: "cachedTokens" | "cacheCreationTokens") => {
         const vals = list.map((u) => u[k]).filter((v): v is number => v !== undefined);
@@ -223,31 +215,39 @@ function sumModelUsage(raw: unknown): TokenUsage | undefined {
     return {
         inputTokens: list.reduce((s, u) => s + u.inputTokens, 0),
         outputTokens: list.reduce((s, u) => s + u.outputTokens, 0),
-        ...compactObj({
+        ...Core.compactObj({
             cachedTokens: sumOpt("cachedTokens"),
             cacheCreationTokens: sumOpt("cacheCreationTokens"),
         }),
     };
 }
 
-export function parseSlashCommands(raw: unknown): readonly SlashCommandDescriptor[] | undefined {
+export function parseSlashCommands(raw: unknown): readonly C.SlashCommandDescriptor[] | undefined {
     if (!Array.isArray(raw)) return undefined;
     const seen = new Set<string>();
-    const out: SlashCommandDescriptor[] = [];
+    const out: C.SlashCommandDescriptor[] = [];
     for (const e of raw) {
-        const name = (typeof e === "string" ? e : pickString(e, "name", "command"))
+        const name = (typeof e === "string" ? e : Core.pickString(e, "name", "command"))
             ?.trim()
             .replace(/^\/+/u, "");
         const key = name?.toLowerCase();
         if (!name || !key || seen.has(key)) continue;
         seen.add(key);
-        const rec = isRecord(e) ? e : undefined;
+        const rec = Core.isRecord(e) ? e : undefined;
         const rh = rec ? (rec.argumentHint ?? rec.argument_hint) : undefined;
-        const arrHint = Array.isArray(rh) ? rh.map(asOptionalString).filter(Boolean).join(" ") : "";
-        const argumentHint = asOptionalString(rh) ?? (arrHint || undefined);
-        const description =
-            (rec && pickString(rec, "menuDescription", "description")) || `Claude Code /${name}`;
-        out.push({ name, description, source: "provider", ...compactObj({ argumentHint }) });
+        const arrHint = Array.isArray(rh)
+            ? rh.map(Core.asOptionalString).filter(Boolean).join(" ")
+            : "";
+        out.push({
+            name,
+            description:
+                (rec && Core.pickString(rec, "menuDescription", "description")) ||
+                `Claude Code /${name}`,
+            source: "provider",
+            ...Core.compactObj({
+                argumentHint: Core.asOptionalString(rh) ?? (arrHint || undefined),
+            }),
+        });
     }
     return out.length ? out : undefined;
 }
@@ -256,27 +256,27 @@ function parseToolProgress(
     raw: Record<string, unknown>,
     dataFirst: boolean,
 ): ParsedClaudeEvent | null {
-    const data = isRecord(raw.data) ? raw.data : undefined;
-    const toolUseId = pickString(raw, ...TOOL_ID_KEYS) ?? pickString(data, ...TOOL_ID_KEYS);
+    const data = Core.isRecord(raw.data) ? raw.data : undefined;
+    const toolUseId =
+        Core.pickString(raw, ...TOOL_ID_KEYS) ?? Core.pickString(data, ...TOOL_ID_KEYS);
     if (!toolUseId) return null;
     for (const r of dataFirst ? [data, raw] : [raw, data]) {
         if (!r) continue;
-        const inc = PROGRESS_KEYS.map((k) => asString(r[k])).find(Boolean);
+        const inc = PROGRESS_KEYS.map((k) => Core.asString(r[k])).find(Boolean);
         if (inc) return { kind: "tool_progress", toolUseId, chunk: inc, isCumulative: false };
         const txt = r.content !== undefined ? extractTextContent(r.content) : "";
         if (txt) return { kind: "tool_progress", toolUseId, chunk: txt, isCumulative: false };
-        const full = asString(r.fullOutput) || asString(r.full_output);
+        const full = Core.asString(r.fullOutput) || Core.asString(r.full_output);
         if (full) return { kind: "tool_progress", toolUseId, chunk: full, isCumulative: true };
     }
     return null;
 }
 
 function parseStreamEvent(ev: Record<string, unknown>): ParsedClaudeEvent | null {
-    const t = asString(ev.type);
+    const t = Core.asString(ev.type);
     if (t === "tool_progress" || t === "tool_result_delta") return parseToolProgress(ev, false);
-    if (t === "content_block_delta" && isRecord(ev.delta)) {
-        const index = asNumber(ev.index) ?? 0;
-        const dt = asString(ev.delta.type);
+    if (t === "content_block_delta" && Core.isRecord(ev.delta)) {
+        const [index, dt] = [Core.asNumber(ev.index) ?? 0, Core.asString(ev.delta.type)];
         if (dt === "text_delta" && typeof ev.delta.text === "string")
             return { kind: "stream_delta", deltaType: "text", index, delta: ev.delta.text };
         if (dt === "thinking_delta" && typeof ev.delta.thinking === "string")
@@ -284,7 +284,7 @@ function parseStreamEvent(ev: Record<string, unknown>): ParsedClaudeEvent | null
     }
     if (t === "message_start" || t === "message_delta") {
         const ru =
-            t === "message_start" && isRecord(ev.message)
+            t === "message_start" && Core.isRecord(ev.message)
                 ? (ev.message.usage ?? ev.usage)
                 : ev.usage;
         const usage = parseUsage(ru);
@@ -293,7 +293,7 @@ function parseStreamEvent(ev: Record<string, unknown>): ParsedClaudeEvent | null
                 kind: "stream_usage",
                 phase: t,
                 usage,
-                hasInputTokens: pickNumber(ru, ...ALL_INPUT_KEYS) !== undefined,
+                hasInputTokens: Core.pickNumber(ru, ...ALL_INPUT_KEYS) !== undefined,
             };
     }
     return null;
@@ -311,54 +311,53 @@ export function parseClaudeStreamLine(
     } catch {
         return null;
     }
-    if (!isRecord(raw)) return null;
-    const type = asString(raw.type);
-    const content = (isRecord(raw.message) ? raw.message : raw).content;
+    if (!Core.isRecord(raw)) return null;
+    const type = Core.asString(raw.type);
+    const content = (Core.isRecord(raw.message) ? raw.message : raw).content;
 
-    if (type === "system" && raw.subtype === "init") {
+    if (type === "system" && raw.subtype === "init")
         return {
             kind: "init",
-            sessionId: asString(raw.session_id),
-            ...compactObj({
-                model: asOptionalString(raw.model),
+            sessionId: Core.asString(raw.session_id),
+            ...Core.compactObj({
+                model: Core.asOptionalString(raw.model),
                 slashCommands: parseSlashCommands(raw.slash_commands),
             }),
         };
-    }
     if (
         type === "tool_progress" ||
         type === "progress" ||
-        (type === "system" && /^(tool|task|mcp)_progress$/u.test(asString(raw.subtype) ?? ""))
-    ) {
+        (type === "system" && /^(tool|task|mcp)_progress$/u.test(Core.asString(raw.subtype) ?? ""))
+    )
         return parseToolProgress(raw, type !== "tool_progress");
-    }
     if (type === "custom-title" || type === "summary" || type === "system") {
         const title =
             type === "summary"
-                ? pickString(raw, "summary", "title")
-                : pickString(raw, "customTitle", "custom_title", "title");
+                ? Core.pickString(raw, "summary", "title")
+                : Core.pickString(raw, "customTitle", "custom_title", "title");
         if (title) return { kind: "thread_title_updated", title };
     }
-    if (type === "stream_event") return isRecord(raw.event) ? parseStreamEvent(raw.event) : null;
+    if (type === "stream_event")
+        return Core.isRecord(raw.event) ? parseStreamEvent(raw.event) : null;
     if (type === "assistant" && Array.isArray(content)) {
         const blocks: ClaudeAssistantBlock[] = [];
         for (const e of content) {
-            if (!isRecord(e)) continue;
-            const bt = asString(e.type);
+            if (!Core.isRecord(e)) continue;
+            const bt = Core.asString(e.type);
             if (
                 bt === "tool_use" &&
                 typeof e.id === "string" &&
                 typeof e.name === "string" &&
                 e.id &&
                 e.name
-            ) {
+            )
                 blocks.push({
                     kind: "tool_use",
                     id: e.id,
                     name: e.name,
-                    input: e.input !== undefined ? toJsonValue(e.input) : {},
+                    input: e.input !== undefined ? Core.toJsonValue(e.input) : {},
                 });
-            } else if (bt === "text" && typeof e.text === "string")
+            else if (bt === "text" && typeof e.text === "string")
                 blocks.push({ kind: "text", text: e.text });
             else if (bt === "thinking" && typeof e.thinking === "string")
                 blocks.push({ kind: "thinking", thinking: e.thinking });
@@ -366,27 +365,29 @@ export function parseClaudeStreamLine(
         return blocks.length ? { kind: "assistant", blocks } : null;
     }
     if (type === "user" && Array.isArray(content)) {
-        const toolResults: { toolUseId: string; content: string; isError: boolean }[] = [];
-        for (const e of content) {
+        const toolResults = content.flatMap((e) => {
             const id =
-                isRecord(e) && asString(e.type) === "tool_result"
-                    ? asString(e.tool_use_id)
+                Core.isRecord(e) && Core.asString(e.type) === "tool_result"
+                    ? Core.asString(e.tool_use_id)
                     : undefined;
-            if (id)
-                toolResults.push({
-                    toolUseId: id,
-                    content: extractTextContent(e.content),
-                    isError: asBoolean(e.is_error) ?? false,
-                });
-        }
+            return id
+                ? [
+                      {
+                          toolUseId: id,
+                          content: extractTextContent(e.content),
+                          isError: Core.asBoolean(e.is_error) ?? false,
+                      },
+                  ]
+                : [];
+        });
         return toolResults.length ? { kind: "user", toolResults } : null;
     }
     if (type === "rate_limit_event") {
         const info =
-            (isRecord(raw.rate_limit_info) && raw.rate_limit_info) ||
-            (isRecord(raw.rateLimitInfo) && raw.rateLimitInfo) ||
+            (Core.isRecord(raw.rate_limit_info) && raw.rate_limit_info) ||
+            (Core.isRecord(raw.rateLimitInfo) && raw.rateLimitInfo) ||
             raw;
-        const [util, status] = [asNumber(info.utilization), asString(info.status)];
+        const [util, status] = [Core.asNumber(info.utilization), Core.asString(info.status)];
         const pct =
             util !== undefined
                 ? util > 1
@@ -396,71 +397,70 @@ export function parseClaudeStreamLine(
                   ? 100
                   : undefined;
         if (pct === undefined) return null;
-        const rlType = pickString(info, "rateLimitType", "rate_limit_type") ?? "rate_limit";
-        const [id, kind, label, mins] = classifyRateLimit(rlType);
+        const [id, kind, label, mins] = classifyRateLimit(
+            Core.pickString(info, "rateLimitType", "rate_limit_type") ?? "rate_limit",
+        );
         return {
             kind: "rate_limit_event",
             window: buildQuotaWindow(id, kind, label, pct, mins, info.resetsAt ?? info.resets_at),
-            ...compactObj({ status }),
+            ...Core.compactObj({ status }),
         };
     }
     if (type === "result") {
-        const sub = asString(raw.subtype);
-        const isError = asBoolean(raw.is_error) === true || Boolean(sub?.startsWith("error"));
-        const resultText = asString(raw.result);
-        const errs = (asStringArray(raw.errors) ?? []).join("; ") || undefined;
-        const errorMessage = isError
-            ? (resultText ?? errs ?? sub ?? "Claude turn failed")
-            : undefined;
+        const sub = Core.asString(raw.subtype);
+        const isError = Core.asBoolean(raw.is_error) === true || Boolean(sub?.startsWith("error"));
+        const resultText = Core.asString(raw.result);
+        const errs = (Core.asStringArray(raw.errors) ?? []).join("; ") || undefined;
         const mu = raw.modelUsage ?? raw.model_usage;
-        const contextWindow = parseModelUsageContextWindow(mu, activeModel);
-        const usage = parseUsage(raw.usage) ?? sumModelUsage(mu);
         return {
             kind: "result",
-            sessionId: asString(raw.session_id),
+            sessionId: Core.asString(raw.session_id),
             isError,
             resultText,
-            errorMessage,
-            usage,
-            ...compactObj({ contextWindow }),
+            errorMessage: isError ? (resultText ?? errs ?? sub ?? "Claude turn failed") : undefined,
+            usage: parseUsage(raw.usage) ?? sumModelUsage(mu),
+            ...Core.compactObj({ contextWindow: parseModelUsageContextWindow(mu, activeModel) }),
         };
     }
     if (type === "control_request") {
-        const requestId = pickString(raw, "request_id", "requestId");
+        const requestId = Core.pickString(raw, "request_id", "requestId");
         if (!requestId) return null;
-        const req = isRecord(raw.request) ? raw.request : raw;
-        const subtype = asString(req.subtype) ?? "can_use_tool";
-        const toolName = asString(req.tool_name) ?? asString(req.toolName) ?? subtype;
+        const req = Core.isRecord(raw.request) ? raw.request : raw;
+        const subtype = Core.asString(req.subtype) ?? "can_use_tool";
+        const toolName = Core.pickString(req, "tool_name", "toolName") ?? subtype;
         const sugg =
             Array.isArray(req.permission_suggestions) && req.permission_suggestions.length
-                ? req.permission_suggestions.map(toJsonValue)
+                ? req.permission_suggestions.map(Core.toJsonValue)
                 : undefined;
-        const summary =
-            asString(req.description) ??
-            asString(req.summary) ??
-            `Approve Claude tool "${toolName}"`;
-        const input = req.input !== undefined ? toJsonValue(req.input) : {};
         return {
             kind: "control_request",
             requestId,
             subtype,
             toolName,
-            summary,
-            input,
-            ...compactObj({ permissionSuggestions: sugg }),
+            summary:
+                Core.pickString(req, "description", "summary") ??
+                `Approve Claude tool "${toolName}"`,
+            input: req.input !== undefined ? Core.toJsonValue(req.input) : {},
+            ...Core.compactObj({ permissionSuggestions: sugg }),
         };
     }
     if (type === "control_response") {
-        const resp = isRecord(raw.response) ? raw.response : undefined;
-        const requestId = pickString(resp, "request_id", "requestId");
+        const resp = Core.isRecord(raw.response) ? raw.response : undefined;
+        const requestId = Core.pickString(resp, "request_id", "requestId");
         if (!resp || !requestId) return null;
-        const subtype = asString(resp.subtype) === "error" ? "error" : "success";
+        const subtype = Core.asString(resp.subtype) === "error" ? "error" : "success";
         const errMsg =
-            asString(resp.error) ??
-            (isRecord(resp.error) ? asString(resp.error.message) : undefined);
-        const error = subtype === "error" ? (errMsg ?? "Control request failed") : undefined;
-        const response = isRecord(resp.response) ? resp.response : undefined;
-        return { kind: "control_response", requestId, subtype, ...compactObj({ response, error }) };
+            Core.asString(resp.error) ??
+            (Core.isRecord(resp.error) ? Core.asString(resp.error.message) : undefined);
+        return {
+            kind: "control_response",
+            requestId,
+            subtype,
+            ...Core.compactObj({
+                response: Core.isRecord(resp.response) ? resp.response : undefined,
+                error: subtype === "error" ? (errMsg ?? "Control request failed") : undefined,
+            }),
+        };
     }
     return null;
 }
@@ -488,19 +488,19 @@ export const formatClaudeControlRequest = (
 
 export function formatClaudeControlResponse(
     requestId: string,
-    decision: ApprovalDecision,
-    input: JsonValue,
-    permissionSuggestions?: readonly JsonValue[],
+    decision: C.ApprovalDecision,
+    input: C.JsonValue,
+    permissionSuggestions?: readonly C.JsonValue[],
     denyMessage?: string,
 ): string {
-    const response: Record<string, unknown> = !isApprovalAllowed(decision)
+    const response: Record<string, unknown> = !Core.isApprovalAllowed(decision)
         ? { behavior: "deny", message: denyMessage ?? "Denied by user approval policy" }
         : {
               behavior: "allow",
-              updatedInput: isRecord(input) ? input : {},
-              ...compactObj({
+              updatedInput: Core.isRecord(input) ? input : {},
+              ...Core.compactObj({
                   updatedPermissions:
-                      isSessionScopeApproval(decision) && permissionSuggestions?.length
+                      Core.isSessionScopeApproval(decision) && permissionSuggestions?.length
                           ? permissionSuggestions
                           : undefined,
               }),

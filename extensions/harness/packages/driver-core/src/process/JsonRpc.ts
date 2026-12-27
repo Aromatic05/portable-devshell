@@ -1,21 +1,20 @@
 import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 
-import { formatErrorMessage, isRecord } from "./JsonUtils.js";
+import { formatErrorMessage, isRecord } from "../normalize/JsonUtils.js";
 
 export type JsonRpcId = string | number;
 export type JsonRpcNotificationHandler = (method: string, params: unknown) => void;
 export type JsonRpcRequestHandler = (method: string, params: unknown) => Promise<unknown>;
 
 export class JsonRpcError extends Error {
-    readonly code: number;
-    readonly data?: unknown;
-
-    constructor(code: number, message: string, data?: unknown) {
+    constructor(
+        readonly code: number,
+        message: string,
+        readonly data?: unknown,
+    ) {
         super(message);
         this.name = "JsonRpcError";
-        this.code = code;
-        this.data = data;
     }
 }
 
@@ -31,10 +30,6 @@ const isJsonRpcId = (value: unknown): value is JsonRpcId =>
 export const DEFAULT_JSON_RPC_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
 
 export class StdioJsonRpcClient {
-    private readonly stdin: Writable;
-    private readonly stdout: Readable;
-    private readonly defaultTimeoutMs: number;
-    private readonly maxBufferBytes: number;
     private readonly pending = new Map<JsonRpcId, PendingRequest>();
     private readonly inFlightServerRequests = new Set<Promise<void>>();
     private readonly decoder = new StringDecoder("utf8");
@@ -67,15 +62,11 @@ export class StdioJsonRpcClient {
     private readonly onStdinError = (): void => undefined;
 
     constructor(
-        stdin: Writable,
-        stdout: Readable,
-        defaultTimeoutMs = 30_000,
-        maxBufferBytes = DEFAULT_JSON_RPC_MAX_BUFFER_BYTES,
+        private readonly stdin: Writable,
+        private readonly stdout: Readable,
+        private readonly defaultTimeoutMs = 30_000,
+        private readonly maxBufferBytes = DEFAULT_JSON_RPC_MAX_BUFFER_BYTES,
     ) {
-        this.stdin = stdin;
-        this.stdout = stdout;
-        this.defaultTimeoutMs = defaultTimeoutMs;
-        this.maxBufferBytes = maxBufferBytes;
         this.stdout.on("data", this.onStdoutData);
         this.stdout.on("error", this.onStdoutError);
         this.stdin.on("error", this.onStdinError);
@@ -111,14 +102,13 @@ export class StdioJsonRpcClient {
                 entry.timer.unref?.();
             }
             this.pending.set(id, entry);
-            const payload: Record<string, unknown> = {
-                jsonrpc: "2.0",
-                id,
-                method,
-                ...(params !== undefined ? { params } : {}),
-            };
             try {
-                this.writeJson(payload);
+                this.writeJson({
+                    jsonrpc: "2.0",
+                    id,
+                    method,
+                    ...(params !== undefined ? { params } : {}),
+                });
             } catch (error) {
                 if (entry.timer) clearTimeout(entry.timer);
                 this.pending.delete(id);
@@ -141,8 +131,9 @@ export class StdioJsonRpcClient {
     }
 
     async drainServerRequests(): Promise<void> {
-        if (this.inFlightServerRequests.size === 0) return;
-        await Promise.allSettled([...this.inFlightServerRequests]);
+        if (this.inFlightServerRequests.size > 0) {
+            await Promise.allSettled([...this.inFlightServerRequests]);
+        }
     }
 
     close(reason?: Error): void {

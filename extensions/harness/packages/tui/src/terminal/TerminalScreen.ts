@@ -14,18 +14,17 @@ export const SHOW_CURSOR = "\x1b[?25h";
 export const HIDE_CURSOR = "\x1b[?25l";
 
 const ESC = "\x1b";
-const BEL = "\x07";
-const ALT_SCREEN_STRIP_RE = new RegExp(
+const ALT_STRIP_RE = new RegExp(
     `${ESC}\\[(?:[0-3]?J|[0-2]?K|\\d*(?:;\\d*)?[Hf]|\\d*[ABG]|[su]|\\?25[lh])`,
     "gu",
 );
-const SCROLLBACK_CLEAR_RE = new RegExp(`${ESC}\\[3J`, "gu");
+const SCROLL_CLEAR_RE = new RegExp(`${ESC}\\[3J`, "gu");
 
 export function encodeOsc52Clipboard(
     text: string,
     options?: { readonly inTmux?: boolean },
 ): string {
-    const osc = `${ESC}]52;c;${Buffer.from(text, "utf8").toString("base64")}${BEL}`;
+    const osc = `${ESC}]52;c;${Buffer.from(text, "utf8").toString("base64")}\x07`;
     return options?.inTmux ? `${ESC}Ptmux;${ESC}${osc}${ESC}\\` : osc;
 }
 export function copyToClipboardOsc52(
@@ -64,17 +63,17 @@ export class DiffStdoutStream extends Writable {
     changedRowsTotal = 0;
     hardwareCursor: CursorPos | null = null;
     readonly #target: DiffStdoutTarget;
-    readonly #fallbackCols: number;
-    readonly #fallbackRows: number;
+    readonly #fbCols: number;
+    readonly #fbRows: number;
     readonly #onResize: () => void;
     #prevLines: string[] = [];
-    #lastFrameLines: string[] | null = null;
-    #lastRenderedCursor: CursorPos | null = null;
+    #lastFrame: string[] | null = null;
+    #lastCursor: CursorPos | null = null;
     #disposed = false;
 
     constructor(
         target: DiffStdoutTarget,
-        options?: {
+        opts?: {
             readonly mode?: "alt-screen" | "inline";
             readonly columns?: number;
             readonly rows?: number;
@@ -82,9 +81,9 @@ export class DiffStdoutStream extends Writable {
     ) {
         super();
         this.#target = target;
-        this.mode = options?.mode ?? "alt-screen";
-        this.#fallbackCols = Math.max(1, options?.columns ?? 80);
-        this.#fallbackRows = Math.max(1, options?.rows ?? 24);
+        this.mode = opts?.mode ?? "alt-screen";
+        this.#fbCols = Math.max(1, opts?.columns ?? 80);
+        this.#fbRows = Math.max(1, opts?.rows ?? 24);
         this.#onResize = () => {
             this.resetDiff();
             this.emit("resize");
@@ -92,10 +91,10 @@ export class DiffStdoutStream extends Writable {
         this.#target.on?.("resize", this.#onResize);
     }
     get columns() {
-        return Math.max(1, Math.floor(this.#target.columns ?? this.#fallbackCols));
+        return Math.max(1, Math.floor(this.#target.columns ?? this.#fbCols));
     }
     get rows() {
-        return Math.max(1, Math.floor(this.#target.rows ?? this.#fallbackRows));
+        return Math.max(1, Math.floor(this.#target.rows ?? this.#fbRows));
     }
     get telemetry() {
         return {
@@ -118,12 +117,12 @@ export class DiffStdoutStream extends Writable {
     }
     resetDiff(): void {
         this.#prevLines = [];
-        this.#lastRenderedCursor = null;
+        this.#lastCursor = null;
     }
     repaint(): void {
-        if (this.mode !== "alt-screen" || !this.#lastFrameLines) return;
+        if (this.mode !== "alt-screen" || !this.#lastFrame) return;
         this.resetDiff();
-        this.#emitAltScreenFrame(this.#lastFrameLines);
+        this.#emitFrame(this.#lastFrame);
     }
     dispose(): void {
         if (this.#disposed) return;
@@ -142,24 +141,21 @@ export class DiffStdoutStream extends Writable {
                     ? chunk
                     : chunk.toString((encoding as string) === "buffer" ? "utf8" : encoding);
             if (this.mode === "inline") {
-                const clean = text.replace(SCROLLBACK_CLEAR_RE, "");
+                const clean = text.replace(SCROLL_CLEAR_RE, "");
                 if (clean) {
                     this.#writeToTarget(clean);
                     this.framesRendered += 1;
                 }
             } else {
                 const stripped = text
-                    .replace(ALT_SCREEN_STRIP_RE, "")
+                    .replace(ALT_STRIP_RE, "")
                     .replace(/\r\n/gu, "\n")
                     .replace(/\r/gu, "");
                 if (stripped || text.includes("\n")) {
                     const raw = stripped.split("\n");
                     if (raw.length > 1 && raw[raw.length - 1] === "") raw.pop();
-                    this.#lastFrameLines = Array.from(
-                        { length: this.rows },
-                        (_, y) => raw[y] ?? "",
-                    );
-                    this.#emitAltScreenFrame(this.#lastFrameLines);
+                    this.#lastFrame = Array.from({ length: this.rows }, (_, y) => raw[y] ?? "");
+                    this.#emitFrame(this.#lastFrame);
                 }
             }
             cb();
@@ -171,33 +167,33 @@ export class DiffStdoutStream extends Writable {
         this.dispose();
         cb(err);
     }
-    #emitAltScreenFrame(nextLines: readonly string[]): void {
-        const viewportRows = this.rows;
-        const normalized = Array.from({ length: viewportRows }, (_, y) => nextLines[y] ?? "");
-        const diffParts: string[] = [];
-        let changedRows = 0;
-        for (let y = 0; y < viewportRows; y += 1) {
-            if (this.#prevLines[y] !== normalized[y]) {
-                diffParts.push(`${ESC}[${y + 1};1H${ESC}[2K${normalized[y]}`);
-                changedRows += 1;
+    #emitFrame(nextLines: readonly string[]): void {
+        const vpRows = this.rows;
+        const norm = Array.from({ length: vpRows }, (_, y) => nextLines[y] ?? "");
+        const diff: string[] = [];
+        let changed = 0;
+        for (let y = 0; y < vpRows; y += 1) {
+            if (this.#prevLines[y] !== norm[y]) {
+                diff.push(`${ESC}[${y + 1};1H${ESC}[2K${norm[y]}`);
+                changed += 1;
             }
         }
-        const [a, b] = [this.hardwareCursor, this.#lastRenderedCursor];
+        const [a, b] = [this.hardwareCursor, this.#lastCursor];
         const cursorChanged = a !== b && (!a || !b || a.row !== b.row || a.col !== b.col);
-        this.#prevLines = normalized;
-        if (!changedRows && !cursorChanged) return;
-        let output = `${SYNC_START}${HIDE_CURSOR}${diffParts.join("")}`;
+        this.#prevLines = norm;
+        if (!changed && !cursorChanged) return;
+        let out = `${SYNC_START}${HIDE_CURSOR}${diff.join("")}`;
         if (a) {
             const [row, col] = [
-                Math.max(1, Math.min(viewportRows, a.row)),
+                Math.max(1, Math.min(vpRows, a.row)),
                 Math.max(1, Math.min(this.columns, a.col)),
             ];
-            output += `${ESC}[${row};${col}H${SHOW_CURSOR}`;
-            this.#lastRenderedCursor = { row, col };
-        } else this.#lastRenderedCursor = null;
-        this.#writeToTarget(`${output}${SYNC_END}`);
+            out += `${ESC}[${row};${col}H${SHOW_CURSOR}`;
+            this.#lastCursor = { row, col };
+        } else this.#lastCursor = null;
+        this.#writeToTarget(`${out}${SYNC_END}`);
         this.framesRendered += 1;
-        this.changedRowsTotal += changedRows;
+        this.changedRowsTotal += changed;
     }
     #writeToTarget(payload: string): void {
         this.#target.write(payload);
@@ -211,21 +207,21 @@ export class TerminalScreenSession {
     isPaused = false;
     mouseEnabled = false;
     readonly #stdout: DiffStdoutTarget;
-    readonly #stdin: RawStdin | undefined;
-    readonly #diffStream: DiffStdoutStream | undefined;
+    readonly #stdin?: RawStdin;
+    readonly #diffStream?: DiffStdoutStream;
     #altScreen = false;
     #bracketedPaste = false;
     #kittyKeyboard = false;
     #wasRawMode = false;
 
-    constructor(options?: {
+    constructor(opts?: {
         readonly stdout?: DiffStdoutTarget;
         readonly stdin?: RawStdin;
         readonly diffStream?: DiffStdoutStream;
     }) {
-        this.#stdout = options?.stdout ?? process.stdout;
-        this.#stdin = options?.stdin ?? process.stdin;
-        this.#diffStream = options?.diffStream;
+        this.#stdout = opts?.stdout ?? process.stdout;
+        this.#stdin = opts?.stdin ?? process.stdin;
+        this.#diffStream = opts?.diffStream;
     }
     #seq(entering: boolean): string {
         const layers: readonly (readonly [boolean, string, string])[] = [
@@ -235,24 +231,23 @@ export class TerminalScreenSession {
             [this.mouseEnabled, ENABLE_SGR_MOUSE, DISABLE_SGR_MOUSE],
         ];
         if (entering) return layers.map(([on, seq]) => (on ? seq : "")).join("");
-        const tail = layers
+        return `${layers
             .slice(1)
             .reverse()
             .map(([on, , seq]) => (on ? seq : ""))
-            .join("");
-        return `${tail}${SHOW_CURSOR}${this.#altScreen ? EXIT_ALT_SCREEN : ""}`;
+            .join("")}${SHOW_CURSOR}${this.#altScreen ? EXIT_ALT_SCREEN : ""}`;
     }
-    enter(options?: {
+    enter(opts?: {
         readonly altScreen?: boolean;
         readonly bracketedPaste?: boolean;
         readonly kittyKeyboard?: boolean;
         readonly mouse?: boolean;
     }): void {
         if (this.isEntered) return;
-        this.#altScreen = options?.altScreen ?? true;
-        this.#bracketedPaste = options?.bracketedPaste ?? true;
-        this.#kittyKeyboard = options?.kittyKeyboard ?? true;
-        this.mouseEnabled = options?.mouse ?? false;
+        this.#altScreen = opts?.altScreen ?? true;
+        this.#bracketedPaste = opts?.bracketedPaste ?? true;
+        this.#kittyKeyboard = opts?.kittyKeyboard ?? true;
+        this.mouseEnabled = opts?.mouse ?? false;
         this.isEntered = true;
         this.isPaused = false;
         const seq = this.#seq(true);

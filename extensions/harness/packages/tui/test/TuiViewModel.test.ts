@@ -12,8 +12,8 @@ import {
     createInitialHarnessClientState,
     type HarnessClientState,
 } from "@portable-devshell/harness-client-runtime";
-import * as VM from "../src/ViewModel.js";
-import { NodeWebSocketAdapter, buildAuthHeaders } from "../src/NodeSocketAdapter.js";
+import * as VM from "../src/index.js";
+import { NodeWebSocketAdapter, buildAuthHeaders } from "../src/terminal/NodeSocketAdapter.js";
 import * as Cli from "../src/Cli.js";
 
 const eq: typeof assert.equal = assert.equal;

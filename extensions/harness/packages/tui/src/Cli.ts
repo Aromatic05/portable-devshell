@@ -6,9 +6,9 @@ import { fileURLToPath } from "node:url";
 import React from "react";
 import { render } from "ink";
 import { HarnessClient } from "@portable-devshell/harness-client-runtime";
-import { HarnessTuiApp } from "./App.js";
-import { createNodeWebSocketFactory } from "./NodeSocketAdapter.js";
-import { DiffStdoutStream, TerminalScreenSession } from "./TerminalScreen.js";
+import { HarnessTuiApp } from "./view/App.js";
+import { createNodeWebSocketFactory } from "./terminal/NodeSocketAdapter.js";
+import { DiffStdoutStream, TerminalScreenSession } from "./terminal/TerminalScreen.js";
 
 export const DEFAULT_HARNESS_URL = "http://127.0.0.1:17920";
 export const NO_RUNNING_DAEMON_MESSAGE =
@@ -22,8 +22,7 @@ export interface HarnessTuiCliOptions {
     readonly help: boolean;
 }
 
-const nonEmpty = (v: unknown): string | undefined =>
-    typeof v === "string" && v.trim() ? v.trim() : undefined;
+const nonEmpty = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 const isProcessAlive = (pid: number): boolean => {
     if (!Number.isInteger(pid) || pid <= 0) return false;
     try {
@@ -67,12 +66,12 @@ export function discoverLocalRuntime(dataDir?: string, env: NodeJS.ProcessEnv = 
                 typeof rec.pid === "number" && isProcessAlive(rec.pid)
                     ? nonEmpty(rec.url)
                     : undefined;
-            if (!url) continue;
-            return {
-                url,
-                wsUrl: nonEmpty(rec.wsUrl) ?? deriveWsUrl(url),
-                token: nonEmpty(rec.token) ?? nonEmpty(rec.gatewayToken),
-            };
+            if (url)
+                return {
+                    url,
+                    wsUrl: nonEmpty(rec.wsUrl) ?? deriveWsUrl(url),
+                    token: nonEmpty(rec.token) ?? nonEmpty(rec.gatewayToken),
+                };
         } catch {
             continue;
         }
@@ -80,20 +79,13 @@ export function discoverLocalRuntime(dataDir?: string, env: NodeJS.ProcessEnv = 
     return undefined;
 }
 
-function readOpt(argv: readonly string[], i: number, flag: string) {
-    const eq = argv[i].indexOf("=");
-    if (eq !== -1) return { value: argv[i].slice(eq + 1), next: i };
-    const next = argv[i + 1];
-    if (next === undefined || next.startsWith("-"))
-        throw new Error(`Option ${flag} requires a value.`);
-    return { value: next, next: i + 1 };
-}
-
 function parseCliWithMeta(argv: readonly string[], env: NodeJS.ProcessEnv = process.env) {
     let url = nonEmpty(env.DEVSHELL_HARNESS_URL) ?? DEFAULT_HARNESS_URL;
     let token = nonEmpty(env.DEVSHELL_HARNESS_TOKEN) ?? nonEmpty(env.DEVSHELL_GATEWAY_TOKEN);
-    let hasExplicitUrl = nonEmpty(env.DEVSHELL_HARNESS_URL) !== undefined;
-    let hasExplicitToken = token !== undefined;
+    let [hasExplicitUrl, hasExplicitToken] = [
+        nonEmpty(env.DEVSHELL_HARNESS_URL) !== undefined,
+        token !== undefined,
+    ];
     let thread: string | undefined;
     let [inline, help] = [false, false];
     for (let i = 0; i < argv.length; i += 1) {
@@ -105,11 +97,13 @@ function parseCliWithMeta(argv: readonly string[], env: NodeJS.ProcessEnv = proc
                 (f) => arg === f || arg.startsWith(`${f}=`),
             );
             if (!flag) throw new Error(`Unknown argument: ${arg}`);
-            const p = readOpt(argv, i, flag);
-            i = p.next;
-            if (flag === "--url") [url, hasExplicitUrl] = [p.value, true];
-            else if (flag === "--token") [token, hasExplicitToken] = [p.value, true];
-            else thread = p.value;
+            const eq = arg.indexOf("=");
+            const val = eq !== -1 ? arg.slice(eq + 1) : argv[++i];
+            if (eq === -1 && (val === undefined || val.startsWith("-")))
+                throw new Error(`Option ${flag} requires a value.`);
+            if (flag === "--url") [url, hasExplicitUrl] = [val, true];
+            else if (flag === "--token") [token, hasExplicitToken] = [val, true];
+            else thread = val;
         }
     }
     return {
@@ -134,28 +128,28 @@ export function resolveCliConnection(
         return hasExplicitToken
             ? { ok: true as const, options, discovered: false }
             : { ok: false as const, error: NO_RUNNING_DAEMON_MESSAGE };
-    const tokenOpt = hasExplicitToken ? {} : { token: discovered.token };
     return {
         ok: true as const,
-        options: { ...options, url: discovered.url, ...tokenOpt },
+        options: {
+            ...options,
+            url: discovered.url,
+            ...(hasExplicitToken ? {} : { token: discovered.token }),
+        },
         discovered: true,
     };
 }
 
-export const formatCliUsage = (): string =>
-    [
-        "Usage: devshell-harness-tui [options]",
-        "",
-        "Options:",
-        `  --url <url>        Harness daemon base URL (default: auto-discover runtime.json, $DEVSHELL_HARNESS_URL, or ${DEFAULT_HARNESS_URL})`,
-        "  --token <token>    Loopback/gateway bearer token (default: auto-discover runtime.json or $DEVSHELL_HARNESS_TOKEN)",
-        "  --thread <target>  Initial thread ID or canonical /<sid>/... path",
-        "  --inline           Stay in inline terminal mode without alternate screen",
-        "  -h, --help         Show this help message",
-        "",
-        "Environment:",
-        "  DEVSHELL_HARNESS_DATA_DIR  Directory containing runtime.json (default: ~/.devshell/extensions/harness)",
-    ].join("\n");
+export const formatCliUsage = (): string => `Usage: devshell-harness-tui [options]
+
+Options:
+  --url <url>        Harness daemon base URL (default: auto-discover runtime.json, $DEVSHELL_HARNESS_URL, or ${DEFAULT_HARNESS_URL})
+  --token <token>    Loopback/gateway bearer token (default: auto-discover runtime.json or $DEVSHELL_HARNESS_TOKEN)
+  --thread <target>  Initial thread ID or canonical /<sid>/... path
+  --inline           Stay in inline terminal mode without alternate screen
+  -h, --help         Show this help message
+
+Environment:
+  DEVSHELL_HARNESS_DATA_DIR  Directory containing runtime.json (default: ~/.devshell/extensions/harness)`;
 export const formatCliHelp = formatCliUsage;
 
 export const createDynamicTokenResolver = (
@@ -170,43 +164,37 @@ export async function runHarnessTuiCli(
     env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
     const resolved = resolveCliConnection(argv, env);
-    if (!resolved.ok) {
-        process.stderr.write(`${resolved.error}\n`);
-        process.exitCode = 1;
-        return;
-    }
+    if (!resolved.ok)
+        return void (process.stderr.write(`${resolved.error}\n`), (process.exitCode = 1));
     const { options, discovered } = resolved;
     if (options.help) return void process.stdout.write(`${formatCliUsage()}\n`);
-    if (!process.stdin.isTTY) {
-        process.stderr.write(
+    if (!process.stdin.isTTY)
+        return void (process.stderr.write(
             "devshell-harness-tui requires an interactive TTY (stdin is not a TTY).\n",
-        );
-        process.exitCode = 1;
-        return;
-    }
-    const hasExplicitToken = parseCliWithMeta(argv, env).hasExplicitToken;
+        ),
+        (process.exitCode = 1));
     const getBaseUrl = discovered
         ? () => discoverLocalRuntime(undefined, env)?.url ?? options.url
         : undefined;
     const getToken = createDynamicTokenResolver(
         options,
-        discovered && !hasExplicitToken,
+        discovered && !parseCliWithMeta(argv, env).hasExplicitToken,
         undefined,
         env,
     );
-    const wsFactory = (wsUrl: string) =>
-        createNodeWebSocketFactory({ token: getToken ? getToken() : options.token })(wsUrl);
     const client = new HarnessClient({
         baseUrl: options.url,
         ...(getBaseUrl ? { getBaseUrl } : {}),
         token: options.token,
         ...(getToken ? { getToken } : {}),
         clientKind: "tui",
-        webSocketFactory: wsFactory,
+        webSocketFactory: (wsUrl) =>
+            createNodeWebSocketFactory({ token: getToken ? getToken() : options.token })(wsUrl),
     });
     const inlineMode = Boolean(options.inline);
-    const mode = inlineMode ? "inline" : "alt-screen";
-    const diffStdout = new DiffStdoutStream(process.stdout, { mode });
+    const diffStdout = new DiffStdoutStream(process.stdout, {
+        mode: inlineMode ? "inline" : "alt-screen",
+    });
     const screenSession = new TerminalScreenSession({
         stdout: process.stdout,
         stdin: process.stdin,
@@ -225,9 +213,7 @@ export async function runHarnessTuiCli(
     const safe = (fn: () => void) => {
         try {
             fn();
-        } catch {
-            // ignore teardown errors
-        }
+        } catch {}
     };
     const cleanup = () => {
         if (cleanedUp) return;
@@ -244,34 +230,35 @@ export async function runHarnessTuiCli(
     };
     const onFatal = (error: unknown) => {
         cleanup();
-        const detail = error instanceof Error ? (error.stack ?? error.message) : String(error);
-        process.stderr.write(`devshell-harness-tui fatal error: ${detail}\n`);
+        process.stderr.write(
+            `devshell-harness-tui fatal error: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`,
+        );
         process.exitCode = 1;
     };
-    const signals: readonly NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
     const bind = (m: "on" | "off") => {
-        for (const s of signals) process[m](s, cleanup);
+        for (const s of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process[m](s, cleanup);
         process[m]("uncaughtException", onFatal);
         process[m]("unhandledRejection", onFatal);
     };
     bind("on");
     try {
-        const el = React.createElement(HarnessTuiApp, {
-            client,
-            initialThreadId: options.thread,
-            screenSession,
-            diffStdout,
-            inlineMode,
-            stdin: process.stdin,
-            onQuit: cleanup,
-        });
-        const stdout = diffStdout as unknown as NodeJS.WriteStream;
-        instance = render(el, {
-            stdout,
-            stdin: process.stdin,
-            exitOnCtrlC: false,
-            patchConsole: false,
-        });
+        instance = render(
+            React.createElement(HarnessTuiApp, {
+                client,
+                initialThreadId: options.thread,
+                screenSession,
+                diffStdout,
+                inlineMode,
+                stdin: process.stdin,
+                onQuit: cleanup,
+            }),
+            {
+                stdout: diffStdout as unknown as NodeJS.WriteStream,
+                stdin: process.stdin,
+                exitOnCtrlC: false,
+                patchConsole: false,
+            },
+        );
         await instance.waitUntilExit();
     } finally {
         bind("off");
@@ -279,20 +266,16 @@ export async function runHarnessTuiCli(
     }
 }
 
-const isExecutedDirectly = (): boolean => {
-    const entry = process.argv[1];
-    if (!entry) return false;
-    try {
-        return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(entry));
-    } catch {
-        return false;
+try {
+    if (
+        process.argv[1] &&
+        realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]))
+    ) {
+        void runHarnessTuiCli().catch((err: unknown) => {
+            process.stderr.write(
+                `devshell-harness-tui: ${err instanceof Error ? err.message : String(err)}\n`,
+            );
+            process.exitCode = 1;
+        });
     }
-};
-if (isExecutedDirectly()) {
-    void runHarnessTuiCli().catch((error: unknown) => {
-        process.stderr.write(
-            `devshell-harness-tui: ${error instanceof Error ? error.message : String(error)}\n`,
-        );
-        process.exitCode = 1;
-    });
-}
+} catch {}

@@ -12,8 +12,8 @@ import type {
     TargetSpec,
 } from "@portable-devshell/harness-contracts";
 
+import { compactObj } from "../normalize/JsonUtils.js";
 import type { DriverTurnContext } from "./Driver.js";
-import { compactObj } from "./JsonUtils.js";
 
 export interface BuildDevShellContextOptions {
     readonly executionMode: ExecutionMode;
@@ -93,17 +93,15 @@ export function buildDriverDevShellContext(
 }
 
 function formatMemorySection(memorySnippets?: readonly MemoryRecord[]): string | undefined {
-    if (!memorySnippets?.length) return undefined;
-    const lines: string[] = [];
-    for (const record of memorySnippets) {
-        const content = record.content.trim();
-        if (!content) continue;
-        const title = record.title.trim();
-        const tagLine = record.tags.length > 0 ? ` [${record.tags.join(", ")}]` : "";
-        lines.push(
-            `- [${record.scope}/${record.key}] ${title ? `${title}${tagLine}: ` : ""}${content}`,
-        );
-    }
+    const lines = (memorySnippets ?? [])
+        .map((r) => {
+            const content = r.content.trim();
+            if (!content) return "";
+            const title = r.title.trim();
+            const tags = r.tags.length > 0 ? ` [${r.tags.join(", ")}]` : "";
+            return `- [${r.scope}/${r.key}] ${title ? `${title}${tags}: ` : ""}${content}`;
+        })
+        .filter(Boolean);
     return lines.length > 0 ? `## Relevant Memory\n${lines.join("\n")}` : undefined;
 }
 
@@ -113,7 +111,7 @@ function formatDevShellSection(options: BuildDevShellContextOptions): string | u
     const p = options.mcpToolPrefix ?? "";
     const primaryInstance = options.target.instance.trim();
     const primaryTargetLabel = `${primaryInstance}:${options.target.path}`;
-    const devshellSections: string[] = [];
+    const sections: string[] = [];
 
     if (options.executionMode === "devshell-strict") {
         const lines = [
@@ -124,13 +122,13 @@ function formatDevShellSection(options: BuildDevShellContextOptions): string | u
         if (options.strictKeepWebSearch === true) {
             lines.push("Built-in web search remains available for external lookup.");
         }
-        devshellSections.push(lines.join("\n"));
+        sections.push(lines.join("\n"));
     } else {
-        devshellSections.push(
+        sections.push(
             `Prefer native built-in tools for the primary local workspace (${primaryTargetLabel}); use DevShell MCP tools (\`${p}ds_*\`, \`${p}ui_render\`, \`${p}agent_inspect\`, \`${p}agent_interact\`, \`${p}agent_spawn\`, \`${p}memory\`, \`${p}board\`) for remote DevShell instances, rich UI cards, multi-agent coordination, memory, or cross-machine operations.`,
         );
     }
-    devshellSections.push(
+    sections.push(
         `Proactively use \`${p}ui_render\` alongside concise text whenever presenting structured data, analysis, comparisons, metrics, tables, charts, or progress dashboards so the user gets rich visual UI instead of dense walls of text.`,
     );
 
@@ -153,13 +151,13 @@ function formatDevShellSection(options: BuildDevShellContextOptions): string | u
             (env) =>
                 `- \`${env.instance}\`${env.label ? ` (${env.label})` : ""}${env.workspace ? `: workspace=${env.workspace}` : ""}`,
         );
-        devshellSections.push(`## Attached Environments\n${envLines.join("\n")}\n${omitRule}`);
+        sections.push(`## Attached Environments\n${envLines.join("\n")}\n${omitRule}`);
     } else if (remoteAvailable.length > 0) {
-        devshellSections.push(
+        sections.push(
             `${omitRule}\nAvailable remote DevShell instances (pass as instance=..., or call ${p}ds_instance_list): ${remoteAvailable.join(", ")}`,
         );
     } else {
-        devshellSections.push(omitRule);
+        sections.push(omitRule);
     }
 
     const discoveryLines: string[] = [];
@@ -177,168 +175,116 @@ function formatDevShellSection(options: BuildDevShellContextOptions): string | u
             `Programmatic Tool Calling (PTC): when performing repetitive multi-file or multi-host inspections, batch them into a single ${p}ds_code_eval call instead of issuing many sequential tool calls.`,
         );
     }
-    if (discoveryLines.length > 0) devshellSections.push(discoveryLines.join("\n"));
+    if (discoveryLines.length > 0) sections.push(discoveryLines.join("\n"));
 
-    const raw = devshellSections.join("\n\n");
+    const raw = sections.join("\n\n");
     return options.wrapTag === false ? raw : `<devshell_context>\n${raw}\n</devshell_context>`;
-}
-
-function makePreviewPart(
-    id: string,
-    source: PromptPreviewPart["source"],
-    label: string,
-    content: string,
-    enabled: boolean,
-): PromptPreviewPart {
-    const chars = content.length;
-    return {
-        id,
-        source,
-        label,
-        content,
-        enabled,
-        chars,
-        estimatedTokens: Math.ceil(chars / 4),
-    };
 }
 
 export function composePromptPreviewParts(
     options: ComposePromptPreviewOptions,
 ): ComposedPromptPreview {
-    const sections = options.promptSections;
+    const s = options.promptSections;
     const parts: PromptPreviewPart[] = [];
+    const add = (
+        id: string,
+        source: PromptPreviewPart["source"],
+        label: string,
+        content: string | undefined,
+        enabled = true,
+    ): void => {
+        if (!content) return;
+        parts.push({
+            id,
+            source,
+            label,
+            content,
+            enabled,
+            chars: content.length,
+            estimatedTokens: Math.ceil(content.length / 4),
+        });
+    };
+    const heading = (title: string, raw?: string, suffix = ""): string | undefined => {
+        const t = raw?.trim();
+        return t ? `## ${title}\n${t}${suffix}` : undefined;
+    };
 
-    if (options.baseContent?.trim()) {
-        parts.push(
-            makePreviewPart(
-                "base",
-                "base",
-                options.baseLabel ?? "Base System Prompt",
-                options.baseContent.trim(),
-                true,
-            ),
-        );
-    }
-    if (options.globalPrompt?.trim()) {
-        parts.push(
-            makePreviewPart(
-                "global",
-                "global",
-                "Global Instructions",
-                `## Global Instructions\n${options.globalPrompt.trim()}`,
-                sections?.globalPrompt !== false,
-            ),
-        );
-    }
-    if (options.driverPromptAppendix?.trim()) {
-        parts.push(
-            makePreviewPart(
-                "agent",
-                "agent",
-                "Agent Instructions",
-                `## Agent Instructions\n${options.driverPromptAppendix.trim()}`,
-                true,
-            ),
-        );
-    }
-    if (options.projectInstructions?.trim()) {
-        parts.push(
-            makePreviewPart(
-                "project",
-                "project",
-                "Project Instructions",
-                `## Project Instructions\n${options.projectInstructions.trim()}`,
-                sections?.projectInstructions !== false,
-            ),
-        );
-    }
-    if (options.botSystemPrompt?.trim()) {
-        parts.push(
-            makePreviewPart(
-                "bot",
-                "bot",
-                "Bot Persona",
-                `## Bot Session Persona & Instructions\n${options.botSystemPrompt.trim()}`,
-                true,
-            ),
-        );
-    }
-    if (options.boundChannelSummary?.trim()) {
-        parts.push(
-            makePreviewPart(
-                "channels",
-                "bot",
-                "Bound Channels & Async Event Tools",
-                `## Bound Channels & Async Event Tools\n${options.boundChannelSummary.trim()}\nUse \`event_wait\` to block on background tasks, subagents, callbacks, or channel events; use \`trigger_manage\` (\`list\` / \`upsert\` / \`delete\`) to schedule timers, cron jobs, or callbacks into this session's message queue; use \`channel\` (\`list\` / \`reply\` / \`send\`) to message bound channels.`,
-                true,
-            ),
-        );
-    }
-    if (options.workspaceContent?.trim()) {
-        parts.push(
-            makePreviewPart(
-                "workspace",
-                "workspace",
-                "Workspace Instructions",
-                options.workspaceContent.trim(),
-                sections?.workspaceFiles !== false,
-            ),
-        );
-    }
-    if (options.skillsContent?.trim()) {
-        parts.push(
-            makePreviewPart(
-                "skills",
-                "skills",
-                "Workspace Skills",
-                options.skillsContent.trim(),
-                sections?.skills !== false,
-            ),
-        );
-    }
-    const memorySection = formatMemorySection(options.memorySnippets);
-    if (memorySection) {
-        parts.push(
-            makePreviewPart(
-                "memory",
-                "memory",
-                "Relevant Memory",
-                memorySection,
-                sections?.memory !== false,
-            ),
-        );
-    }
-    const devshellSection = formatDevShellSection(options);
-    if (devshellSection) {
-        parts.push(
-            makePreviewPart(
-                "devshell",
-                "devshell",
-                "DevShell Context",
-                devshellSection,
-                sections?.devshellContext !== false,
-            ),
-        );
-    }
+    add("base", "base", options.baseLabel ?? "Base System Prompt", options.baseContent?.trim());
+    add(
+        "global",
+        "global",
+        "Global Instructions",
+        heading("Global Instructions", options.globalPrompt),
+        s?.globalPrompt !== false,
+    );
+    add(
+        "agent",
+        "agent",
+        "Agent Instructions",
+        heading("Agent Instructions", options.driverPromptAppendix),
+    );
+    add(
+        "project",
+        "project",
+        "Project Instructions",
+        heading("Project Instructions", options.projectInstructions),
+        s?.projectInstructions !== false,
+    );
+    add(
+        "bot",
+        "bot",
+        "Bot Persona",
+        heading("Bot Session Persona & Instructions", options.botSystemPrompt),
+    );
+    add(
+        "channels",
+        "bot",
+        "Bound Channels & Async Event Tools",
+        heading(
+            "Bound Channels & Async Event Tools",
+            options.boundChannelSummary,
+            "\nUse `event_wait` to block on background tasks, subagents, callbacks, or channel events; use `trigger_manage` (`list` / `upsert` / `delete`) to schedule timers, cron jobs, or callbacks into this session's message queue; use `channel` (`list` / `reply` / `send`) to message bound channels.",
+        ),
+    );
+    add(
+        "workspace",
+        "workspace",
+        "Workspace Instructions",
+        options.workspaceContent?.trim(),
+        s?.workspaceFiles !== false,
+    );
+    add("skills", "skills", "Workspace Skills", options.skillsContent?.trim(), s?.skills !== false);
+    add(
+        "memory",
+        "memory",
+        "Relevant Memory",
+        formatMemorySection(options.memorySnippets),
+        s?.memory !== false,
+    );
+    add(
+        "devshell",
+        "devshell",
+        "DevShell Context",
+        formatDevShellSection(options),
+        s?.devshellContext !== false,
+    );
 
     const combined = parts
-        .filter((part) => part.enabled)
-        .map((part) => part.content)
+        .filter((p) => p.enabled)
+        .map((p) => p.content)
         .join("\n\n");
-    const totalChars = combined.length;
     return {
         parts,
         combined,
-        totalChars,
-        totalEstimatedTokens: Math.ceil(totalChars / 4),
+        totalChars: combined.length,
+        totalEstimatedTokens: Math.ceil(combined.length / 4),
     };
 }
 
 export function buildDevShellContextBlock(
     options: BuildDevShellContextOptions,
 ): string | undefined {
-    const { combined } = composePromptPreviewParts(options);
-    return combined.length > 0 ? combined : undefined;
+    return composePromptPreviewParts(options).combined || undefined;
 }
 
 export const WORKSPACE_INSTRUCTION_FILENAMES = ["AGENTS.md", "CLAUDE.md"] as const;
@@ -360,9 +306,9 @@ export interface DiscoverWorkspaceInstructionsOptions {
 async function readTrimmedWorkspaceFile(fullPath: string): Promise<string | undefined> {
     try {
         const st = await stat(fullPath);
-        if (!st.isFile() || st.size <= 0) return undefined;
-        const raw = (await readFile(fullPath, "utf8")).trim();
-        return raw || undefined;
+        return st.isFile() && st.size > 0
+            ? (await readFile(fullPath, "utf8")).trim() || undefined
+            : undefined;
     } catch {
         return undefined;
     }

@@ -43,13 +43,11 @@ export function stripAmbientCredentials(
 ): Record<string, string> {
     const allowed = new Set<string>(allowedKeys ?? []);
     const sanitized: Record<string, string> = {};
-
     for (const [key, value] of Object.entries(baseEnv)) {
-        if (value === undefined) continue;
-        if (AMBIENT_CREDENTIAL_SET.has(key) && !allowed.has(key)) continue;
-        sanitized[key] = value;
+        if (value !== undefined && (!AMBIENT_CREDENTIAL_SET.has(key) || allowed.has(key))) {
+            sanitized[key] = value;
+        }
     }
-
     return sanitized;
 }
 
@@ -59,10 +57,8 @@ export function buildChildEnv(
     extraEnv?: Readonly<Record<string, string | undefined>>,
 ): Record<string, string> {
     const env = stripAmbientCredentials(baseEnv, allowedKeys);
-    if (extraEnv) {
-        for (const [key, value] of Object.entries(extraEnv)) {
-            if (value !== undefined) env[key] = value;
-        }
+    for (const [key, value] of Object.entries(extraEnv ?? {})) {
+        if (value !== undefined) env[key] = value;
     }
     return env;
 }

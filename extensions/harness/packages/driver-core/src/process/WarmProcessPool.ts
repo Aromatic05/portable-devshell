@@ -28,15 +28,12 @@ export abstract class BaseWarmCliHandle implements WarmProcessHandle {
     get stderrBuffer(): string {
         return this.stderrRing.text();
     }
-
     protected flushStderr(): string {
         return this.stderrRing.flush();
     }
-
     resetStderr(): void {
         this.stderrRing.reset();
     }
-
     protected formatExit(
         label: string,
         code: number | null,
@@ -44,15 +41,12 @@ export abstract class BaseWarmCliHandle implements WarmProcessHandle {
     ): string {
         return formatChildExit(label, this.flushStderr(), code, signal);
     }
-
     isAlive(): boolean {
         return !this.closed && !this.exited && isChildProcessAlive(this.child);
     }
-
     protected terminateIfRunning(): void {
         if (!this.exited) terminateChildProcess(this.child, this.abortGraceMs);
     }
-
     abstract close(): Promise<void> | void;
 }
 
@@ -70,21 +64,21 @@ interface PoolEntry<THandle extends WarmProcessHandle> {
 const DEFAULT_IDLE_TTL_MS = 5 * 60_000;
 const DEFAULT_MAX_SIZE = 16;
 
-function isHandleAlive(handle: WarmProcessHandle): boolean {
+const isHandleAlive = (handle: WarmProcessHandle): boolean => {
     try {
         return handle.isAlive();
     } catch {
         return false;
     }
-}
+};
 
-async function safeCloseHandle(handle: WarmProcessHandle): Promise<void> {
+const safeCloseHandle = async (handle: WarmProcessHandle): Promise<void> => {
     try {
         await handle.close();
     } catch {
         // Best-effort cleanup of stale/idle handles must never throw to callers.
     }
-}
+};
 
 export class WarmProcessPool<THandle extends WarmProcessHandle = WarmProcessHandle> {
     readonly #idleTtlMs: number;
@@ -107,14 +101,17 @@ export class WarmProcessPool<THandle extends WarmProcessHandle = WarmProcessHand
         return this.#entries.size;
     }
 
-    take(key: string, fingerprint: string): THandle | undefined {
+    #pop(key: string): PoolEntry<THandle> | undefined {
         const entry = this.#entries.get(key);
-        if (entry === undefined) {
-            return undefined;
-        }
+        if (!entry) return undefined;
         clearTimeout(entry.timer);
         this.#entries.delete(key);
+        return entry;
+    }
 
+    take(key: string, fingerprint: string): THandle | undefined {
+        const entry = this.#pop(key);
+        if (!entry) return undefined;
         if (this.#disposed || entry.fingerprint !== fingerprint || !isHandleAlive(entry.handle)) {
             void safeCloseHandle(entry.handle);
             return undefined;
@@ -127,57 +124,39 @@ export class WarmProcessPool<THandle extends WarmProcessHandle = WarmProcessHand
             void safeCloseHandle(handle);
             return;
         }
-
-        const existing = this.#entries.get(key);
-        if (existing !== undefined) {
-            clearTimeout(existing.timer);
-            this.#entries.delete(key);
-            if (existing.handle !== handle) {
-                void safeCloseHandle(existing.handle);
-            }
-        }
+        const existing = this.#pop(key);
+        if (existing && existing.handle !== handle) void safeCloseHandle(existing.handle);
 
         const entry: PoolEntry<THandle> = {
             fingerprint,
             handle,
             timer: setTimeout(() => {
-                const current = this.#entries.get(key);
-                if (current !== entry) return;
+                if (this.#entries.get(key) !== entry) return;
                 this.#entries.delete(key);
-                void safeCloseHandle(current.handle);
+                void safeCloseHandle(handle);
             }, this.#idleTtlMs),
         };
         entry.timer.unref?.();
-
         this.#entries.set(key, entry);
 
         while (this.#entries.size > this.#maxSize) {
-            const oldest = this.#entries.entries().next().value;
-            if (oldest === undefined) break;
-            const [oldestKey, oldestEntry] = oldest;
-            clearTimeout(oldestEntry.timer);
-            this.#entries.delete(oldestKey);
-            void safeCloseHandle(oldestEntry.handle);
+            const oldestKey = this.#entries.keys().next().value;
+            if (oldestKey === undefined) break;
+            const evicted = this.#pop(oldestKey);
+            if (evicted) void safeCloseHandle(evicted.handle);
         }
     }
 
     async evict(key: string): Promise<void> {
-        const entry = this.#entries.get(key);
-        if (entry === undefined) {
-            return;
-        }
-        clearTimeout(entry.timer);
-        this.#entries.delete(key);
-        await safeCloseHandle(entry.handle);
+        const entry = this.#pop(key);
+        if (entry) await safeCloseHandle(entry.handle);
     }
 
     async disposeAll(): Promise<void> {
         this.#disposed = true;
         const snapshot = [...this.#entries.values()];
         this.#entries.clear();
-        for (const entry of snapshot) {
-            clearTimeout(entry.timer);
-        }
+        for (const entry of snapshot) clearTimeout(entry.timer);
         await Promise.allSettled(snapshot.map((entry) => safeCloseHandle(entry.handle)));
     }
 }

@@ -33,9 +33,7 @@ export function inferEffortFromModelId(id: string): ReasoningEffort | undefined 
     const lower = id.toLowerCase();
     for (let i = REASONING_EFFORT_ORDER.length - 1; i >= 0; i -= 1) {
         const level = REASONING_EFFORT_ORDER[i];
-        if (lower.endsWith(`-${level}`) || lower.includes(`(${level})`)) {
-            return level;
-        }
+        if (lower.endsWith(`-${level}`) || lower.includes(`(${level})`)) return level;
     }
     return undefined;
 }
@@ -49,28 +47,26 @@ export function stripEffortSuffix(id: string): { stem: string; effort?: Reasonin
 
 export function inferModelContextWindow(modelId: string): number {
     const lower = modelId.trim().toLowerCase();
-    if (lower.startsWith("gemini-")) return 1_000_000;
-    if (lower.startsWith("gpt-")) return 400_000;
-    return 200_000;
+    return lower.startsWith("gemini-") ? 1_000_000 : lower.startsWith("gpt-") ? 400_000 : 200_000;
 }
 
 export function foldEffortSuffixedModels(
     entries: readonly RawModelEntry[],
     options: FoldModelOptions = {},
 ): ModelDescriptor[] {
-    interface ModelGroup {
-        readonly stem: string;
-        baseLabel?: string;
-        description?: string;
-        contextWindow?: number;
-        supportsVision?: boolean;
-        readonly efforts: Set<ReasoningEffort>;
-        readonly rawEntries: RawModelEntry[];
-        isDefault: boolean;
-    }
-
-    const groups: ModelGroup[] = [];
-    const byStem = new Map<string, ModelGroup>();
+    const byStem = new Map<
+        string,
+        {
+            stem: string;
+            baseLabel?: string;
+            description?: string;
+            contextWindow?: number;
+            supportsVision?: boolean;
+            efforts: Set<ReasoningEffort>;
+            rawEntries: RawModelEntry[];
+            isDefault: boolean;
+        }
+    >();
 
     for (const entry of entries) {
         const { stem, effort } = stripEffortSuffix(entry.id);
@@ -90,7 +86,6 @@ export function foldEffortSuffixedModels(
                 isDefault: entry.isDefault === true,
             };
             byStem.set(stem, group);
-            groups.push(group);
         } else {
             group.baseLabel ??= strippedLabel;
             group.description ??= entry.description;
@@ -105,7 +100,7 @@ export function foldEffortSuffixedModels(
     const resolveCtx = options.inferContextWindow ?? inferModelContextWindow;
     const descriptors: ModelDescriptor[] = [];
 
-    for (const group of groups) {
+    for (const group of byStem.values()) {
         const orderedEfforts = REASONING_EFFORT_ORDER.filter((lvl) => group.efforts.has(lvl));
         if (group.rawEntries.length >= 2 && orderedEfforts.length > 0) {
             const defaultEffort: ReasoningEffort = orderedEfforts.includes("high")
@@ -127,7 +122,6 @@ export function foldEffortSuffixedModels(
             });
             continue;
         }
-
         const single = group.rawEntries[0];
         if (!single) continue;
         const inferred = inferEffortFromModelId(single.id);
@@ -159,12 +153,7 @@ export function collectReasoningLevels(
     descriptors: readonly ModelDescriptor[],
     fallback: readonly ReasoningEffort[] = [],
 ): ReasoningEffort[] {
-    const found = new Set<ReasoningEffort>();
-    for (const descriptor of descriptors) {
-        for (const level of descriptor.reasoningLevels ?? []) {
-            found.add(level);
-        }
-    }
+    const found = new Set(descriptors.flatMap((d) => d.reasoningLevels ?? []));
     const ordered = REASONING_EFFORT_ORDER.filter((lvl) => found.has(lvl));
     return ordered.length > 0 ? ordered : [...fallback];
 }
@@ -175,11 +164,8 @@ export function resolveModelLabel(
     fallback = "Default",
 ): string {
     const trimmed = modelId?.trim();
-    if (trimmed) {
-        const matched = models?.find((m) => m.id === trimmed);
-        return matched?.label?.trim() || trimmed;
-    }
-    if (models && models.length > 0) {
+    if (trimmed) return models?.find((m) => m.id === trimmed)?.label?.trim() || trimmed;
+    if (models?.length) {
         const chosen = models.find((m) => m.isDefault === true) ?? models[0];
         return chosen.label?.trim() || chosen.id;
     }

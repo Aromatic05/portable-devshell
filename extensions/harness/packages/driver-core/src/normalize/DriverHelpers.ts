@@ -7,7 +7,7 @@ import type {
     UserQuestionOption,
 } from "@portable-devshell/harness-contracts";
 
-import type { DriverMcpInjection, DriverUserInputResponse } from "./Driver.js";
+import type { DriverMcpInjection, DriverUserInputResponse } from "../contract/Driver.js";
 import { asOptionalString, compactObj, isRecord, pickString } from "./JsonUtils.js";
 
 export const MAX_ATTACHMENT_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -51,8 +51,7 @@ export function parseImageDataUrl(
     dataUrl: string | undefined,
 ): { mimeType: string; base64Data: string } | undefined {
     const m = dataUrl ? DATA_URL_RE.exec(dataUrl.trim()) : null;
-    if (!m?.[1] || !m[2]) return undefined;
-    return { mimeType: m[1], base64Data: m[2].replace(/\s+/gu, "") };
+    return m?.[1] && m[2] ? { mimeType: m[1], base64Data: m[2].replace(/\s+/gu, "") } : undefined;
 }
 
 export function formatAttachmentRef(att: AttachmentRecord | AttachmentRef): string {
@@ -63,21 +62,32 @@ export function formatAttachmentRef(att: AttachmentRecord | AttachmentRef): stri
     return details.length > 0 ? `${att.name} (${details.join(", ")})` : att.name;
 }
 
+function resolveAttachmentImageMeta(att: AttachmentRecord | AttachmentRef): {
+    inline?: LoadedImageBlock;
+    file?: { mimeType: string; path: string };
+} {
+    const parsed = parseImageDataUrl(att.previewDataUrl);
+    if (parsed?.mimeType.toLowerCase().startsWith("image/")) {
+        return { inline: { ...parsed, name: att.name } };
+    }
+    const mimeType = att.mimeType?.trim();
+    return mimeType?.toLowerCase().startsWith("image/") && att.path
+        ? { file: { mimeType, path: att.path } }
+        : {};
+}
+
 export async function loadAttachmentImageBase64(
     att: AttachmentRecord | AttachmentRef,
 ): Promise<LoadedImageBlock | undefined> {
-    const parsed = parseImageDataUrl(att.previewDataUrl);
-    if (parsed && parsed.mimeType.toLowerCase().startsWith("image/")) {
-        return { ...parsed, name: att.name };
-    }
-    const mime = att.mimeType?.trim();
-    if (!mime?.toLowerCase().startsWith("image/") || !att.path) return undefined;
+    const { inline, file } = resolveAttachmentImageMeta(att);
+    if (inline) return inline;
+    if (!file) return undefined;
     try {
-        const st = await stat(att.path);
+        const st = await stat(file.path);
         if (st.isFile() && st.size > 0 && st.size <= MAX_ATTACHMENT_IMAGE_BYTES) {
             return {
-                mimeType: mime,
-                base64Data: (await readFile(att.path)).toString("base64"),
+                mimeType: file.mimeType,
+                base64Data: (await readFile(file.path)).toString("base64"),
                 name: att.name,
             };
         }
@@ -90,18 +100,15 @@ export async function loadAttachmentImageBase64(
 export function loadAttachmentImageBase64Sync(
     att: AttachmentRecord | AttachmentRef,
 ): LoadedImageBlock | undefined {
-    const parsed = parseImageDataUrl(att.previewDataUrl);
-    if (parsed && parsed.mimeType.toLowerCase().startsWith("image/")) {
-        return { ...parsed, name: att.name };
-    }
-    const mime = att.mimeType?.trim();
-    if (!mime?.toLowerCase().startsWith("image/") || !att.path) return undefined;
+    const { inline, file } = resolveAttachmentImageMeta(att);
+    if (inline) return inline;
+    if (!file) return undefined;
     try {
-        const st = statSync(att.path);
+        const st = statSync(file.path);
         if (st.isFile() && st.size > 0 && st.size <= MAX_ATTACHMENT_IMAGE_BYTES) {
             return {
-                mimeType: mime,
-                base64Data: readFileSync(att.path).toString("base64"),
+                mimeType: file.mimeType,
+                base64Data: readFileSync(file.path).toString("base64"),
                 name: att.name,
             };
         }
@@ -146,15 +153,16 @@ export function normalizeElicitationOptions(
         const label = pickString(item, "label");
         if (!label) continue;
         const rawId = asOptionalString(item.id);
-        let id: string | undefined;
-        if (opts?.idFallbackToLabel === false) {
-            id = rawId;
-        } else if (opts?.dedupeWithIndex) {
-            id = rawId && !idToLabel.has(rawId) ? rawId : label;
-            if (idToLabel.has(id)) id = `${label}#${i + 1}`;
-        } else {
-            id = rawId ?? label;
-        }
+        let id =
+            opts?.idFallbackToLabel === false
+                ? rawId
+                : opts?.dedupeWithIndex
+                  ? rawId && !idToLabel.has(rawId)
+                      ? rawId
+                      : idToLabel.has(label)
+                        ? `${label}#${i + 1}`
+                        : label
+                  : (rawId ?? label);
         if (!id || idToLabel.has(id)) continue;
         idToLabel.set(id, label);
         options.push({
@@ -170,12 +178,14 @@ export function formatSelectedUserInput(
     response: DriverUserInputResponse,
     idToLabel: ReadonlyMap<string, string>,
 ): { selectedLabels: string[]; freeText: string } {
-    const selectedLabels = [
-        ...new Set(
-            (response.selectedOptionIds ?? [])
-                .map((id) => (idToLabel.get(id) ?? id).trim())
-                .filter(Boolean),
-        ),
-    ];
-    return { selectedLabels, freeText: response.answer?.trim() ?? "" };
+    return {
+        selectedLabels: [
+            ...new Set(
+                (response.selectedOptionIds ?? [])
+                    .map((id) => (idToLabel.get(id) ?? id).trim())
+                    .filter(Boolean),
+            ),
+        ],
+        freeText: response.answer?.trim() ?? "",
+    };
 }

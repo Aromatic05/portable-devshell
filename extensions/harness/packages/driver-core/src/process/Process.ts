@@ -2,8 +2,8 @@ import { spawn, type SpawnOptions } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 
-import type { DriverHealthStatus } from "./Driver.js";
-import { compactObj, formatErrorMessage } from "./JsonUtils.js";
+import type { DriverHealthStatus } from "../contract/Driver.js";
+import { compactObj, formatErrorMessage } from "../normalize/JsonUtils.js";
 
 type ExitListener = (code: number | null, signal: NodeJS.Signals | null) => void;
 
@@ -74,11 +74,12 @@ export function formatChildExit(
     code: number | null,
     signal: NodeJS.Signals | null,
 ): string {
-    const trimmed = stderr.trim();
-    if (trimmed) return trimmed;
-    return signal
-        ? `${label} terminated by signal ${signal}`
-        : `${label} exited with code ${code ?? -1}`;
+    return (
+        stderr.trim() ||
+        (signal
+            ? `${label} terminated by signal ${signal}`
+            : `${label} exited with code ${code ?? -1}`)
+    );
 }
 
 function sendTerminationSignal(
@@ -247,6 +248,7 @@ export interface RunCliCaptureOptions {
     stdoutCap?: number;
     stderrCap?: number;
     cwd?: string;
+    stdinText?: string;
 }
 
 export interface CliCaptureResult {
@@ -278,16 +280,11 @@ export async function runCliCapture(
             aborted: true,
         };
     }
-    const stdoutCap = options.stdoutCap ?? 65_536;
-    const stderrCap = options.stderrCap ?? 16_384;
-
     return new Promise<CliCaptureResult>((resolve) => {
         let settled = false;
-        let stdout = "";
-        let stderr = "";
-        const stdoutDec = new StringDecoder("utf8");
-        const stderrDec = new StringDecoder("utf8");
         let child: ManagedChildProcess;
+        let outRing: StderrRing | undefined;
+        let errRing: StderrRing | undefined;
 
         const finish = (res: CliCaptureResult): void => {
             if (settled) return;
@@ -298,10 +295,17 @@ export async function runCliCapture(
         };
         const stop = (error: string, flags: { aborted?: boolean; timedOut?: boolean }): void => {
             terminateChildProcess(child, options.graceMs ?? 2_000);
-            finish({ ok: false, code: null, signal: null, stdout, stderr, error, ...flags });
+            finish({
+                ok: false,
+                code: null,
+                signal: null,
+                stdout: outRing?.text() ?? "",
+                stderr: errRing?.text() ?? "",
+                error,
+                ...flags,
+            });
         };
         const onAbort = (): void => stop("Aborted", { aborted: true });
-
         const timer = setTimeout(
             () => stop(`Timed out after ${options.timeoutMs}ms`, { timedOut: true }),
             options.timeoutMs,
@@ -310,7 +314,7 @@ export async function runCliCapture(
 
         try {
             child = spawner(command, args, {
-                stdio: ["ignore", "pipe", "pipe"],
+                stdio: [options.stdinText !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
                 env,
                 ...compactObj({ cwd: options.cwd }),
             });
@@ -325,29 +329,40 @@ export async function runCliCapture(
             });
             return;
         }
+        if (options.stdinText !== undefined && child.stdin) {
+            child.stdin.on("error", () => {});
+            try {
+                if (!child.stdin.destroyed && child.stdin.writable) {
+                    child.stdin.write(options.stdinText);
+                    child.stdin.end();
+                }
+            } catch (error) {
+                stop(formatErrorMessage(error), {});
+                return;
+            }
+        }
 
+        outRing = createStderrRing(child.stdout, options.stdoutCap ?? 65_536);
+        errRing = createStderrRing(child.stderr, options.stderrCap ?? 16_384);
         options.signal?.addEventListener("abort", onAbort, { once: true });
         if (options.signal?.aborted) {
             onAbort();
             return;
         }
 
-        child.stdout?.on("data", (chunk: Buffer | string) => {
-            if (stdout.length < stdoutCap) {
-                stdout += typeof chunk === "string" ? chunk : stdoutDec.write(chunk);
-            }
-        });
-        child.stderr?.on("data", (chunk: Buffer | string) => {
-            if (stderr.length < stderrCap) {
-                stderr += typeof chunk === "string" ? chunk : stderrDec.write(chunk);
-            }
-        });
         child.once("error", (error) =>
-            finish({ ok: false, code: null, signal: null, stdout, stderr, error: error.message }),
+            finish({
+                ok: false,
+                code: null,
+                signal: null,
+                stdout: outRing?.text() ?? "",
+                stderr: errRing?.text() ?? "",
+                error: error.message,
+            }),
         );
         child.once("close", (code, signal) => {
-            if (stdout.length < stdoutCap) stdout += stdoutDec.end();
-            if (stderr.length < stderrCap) stderr += stderrDec.end();
+            const stdout = outRing?.flush() ?? "";
+            const stderr = errRing?.flush() ?? "";
             const ok = code === 0;
             const error = ok
                 ? undefined
@@ -383,17 +398,20 @@ export async function probeCliBinary(
         stderrCap: 4096,
     });
     if (cap.ok) {
-        const versionLine = (cap.stdout.trim() || cap.stderr.trim()).split(/\r?\n/u)[0]?.trim();
+        const version =
+            (cap.stdout.trim() || cap.stderr.trim()).split(/\r?\n/u)[0]?.trim() || undefined;
         return {
             available: true,
-            version: versionLine || undefined,
+            version,
             models: options.models ? [...options.models] : undefined,
         };
     }
-    const detail = cap.aborted
-        ? "Probe aborted"
-        : cap.timedOut
-          ? `Probe timed out after ${options.timeoutMs}ms`
-          : (cap.error ?? "Probe failed");
-    return { available: false, detail };
+    return {
+        available: false,
+        detail: cap.aborted
+            ? "Probe aborted"
+            : cap.timedOut
+              ? `Probe timed out after ${options.timeoutMs}ms`
+              : (cap.error ?? "Probe failed"),
+    };
 }

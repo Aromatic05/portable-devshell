@@ -1,12 +1,10 @@
 import type { JsonObject, JsonValue } from "@portable-devshell/harness-contracts";
 
-export function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
 
-export function asString(value: unknown): string | undefined {
-    return typeof value === "string" ? value : undefined;
-}
+export const asString = (value: unknown): string | undefined =>
+    typeof value === "string" ? value : undefined;
 
 export function asOptionalString(value: unknown): string | undefined {
     if (typeof value !== "string") return undefined;
@@ -14,18 +12,16 @@ export function asOptionalString(value: unknown): string | undefined {
     return trimmed.length > 0 ? trimmed : undefined;
 }
 
-export function asNumber(value: unknown): number | undefined {
-    return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
+export const asNumber = (value: unknown): number | undefined =>
+    typeof value === "number" && Number.isFinite(value) ? value : undefined;
 
-export function asBoolean(value: unknown): boolean | undefined {
-    return typeof value === "boolean" ? value : undefined;
-}
+export const asBoolean = (value: unknown): boolean | undefined =>
+    typeof value === "boolean" ? value : undefined;
 
-export function asStringArray(value: unknown): string[] | undefined {
-    if (!Array.isArray(value)) return undefined;
-    return value.filter((item): item is string => typeof item === "string");
-}
+export const asStringArray = (value: unknown): string[] | undefined =>
+    Array.isArray(value)
+        ? value.filter((item): item is string => typeof item === "string")
+        : undefined;
 
 export function toJsonValue(value: unknown): JsonValue {
     if (
@@ -36,9 +32,7 @@ export function toJsonValue(value: unknown): JsonValue {
     ) {
         return value;
     }
-    if (Array.isArray(value)) {
-        return value.map((item) => toJsonValue(item));
-    }
+    if (Array.isArray(value)) return value.map(toJsonValue);
     if (isRecord(value)) {
         const result: JsonObject = {};
         for (const [key, entry] of Object.entries(value)) {
@@ -91,7 +85,6 @@ export function setBoundedMapEntry<K, V>(
 ): K | undefined {
     map.delete(key);
     map.set(key, value);
-    if (map.size <= maxSize) return undefined;
     let evicted: K | undefined;
     while (map.size > maxSize) {
         const oldest = map.keys().next().value;
@@ -116,11 +109,9 @@ export class SingleFlightMap<K, V> {
         this.#inflight.set(key, promise);
         return promise;
     }
-
     has(key: K): boolean {
         return this.#inflight.has(key);
     }
-
     values(): IterableIterator<Promise<V>> {
         return this.#inflight.values();
     }
@@ -149,12 +140,10 @@ export class KeyedLockMap<K> {
             if (this.#chains.get(key) === tail) this.#chains.delete(key);
         }
     }
-
     values(): IterableIterator<Promise<void>> {
         return this.#chains.values();
     }
 }
 
-export function formatErrorMessage(err: unknown): string {
-    return err instanceof Error ? err.message : String(err);
-}
+export const formatErrorMessage = (err: unknown): string =>
+    err instanceof Error ? err.message : String(err);

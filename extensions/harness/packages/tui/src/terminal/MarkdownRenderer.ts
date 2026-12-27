@@ -1,5 +1,5 @@
 import stringWidth from "string-width";
-import { splitComposerGraphemes } from "./ComposerState.js";
+import { splitComposerGraphemes } from "../interaction/ComposerState.js";
 
 const ESC = "\x1b";
 const RESET = `${ESC}[0m`;
@@ -34,10 +34,8 @@ function tokenizeAnsi(text: string): Tok[] {
     if (last < text.length) pushPlain(text.slice(last));
     return out;
 }
-const updSgr = (active: string[], sgr: string) => {
-    if (sgr === RESET || sgr === `${ESC}[m`) active.length = 0;
-    else active.push(sgr);
-};
+const updSgr = (active: string[], sgr: string) =>
+    sgr === RESET || sgr === `${ESC}[m` ? (active.length = 0) : active.push(sgr);
 const isWs = (t: Tok) => !t.a && /^\s+$/u.test(t.v);
 const trimEndWs = (ts: Tok[]) => {
     while (ts.length && isWs(ts[ts.length - 1])) ts.pop();
@@ -389,27 +387,17 @@ export function renderMarkdownLines(
     return rendered;
 }
 
-const DIFF_RULES: readonly (readonly [string, string])[] = [
-    ["diff --git ", "1;2"],
-    ["+++ ", "1;2"],
-    ["--- ", "1;2"],
-    ["index ", "2"],
-    ["new file mode", "2"],
-    ["deleted file mode", "2"],
-    ["rename from ", "2"],
-    ["rename to ", "2"],
-    ["@@", "36"],
-    ["+", "32"],
-    ["-", "31"],
-];
+const DIFF_RULES =
+    "diff --git :1;2|+++ :1;2|--- :1;2|index :2|new file mode:2|deleted file mode:2|rename from :2|rename to :2|@@:36|+:32|-:31"
+        .split("|")
+        .map((e) => e.split(":") as [string, string]);
 export function renderUnifiedDiffLines(
     patch: string,
     width: number,
     options?: { readonly ansi?: boolean },
 ): readonly string[] {
     if (!patch) return [];
-    const safeW = Math.max(1, Math.floor(width));
-    const ansi = useColor(options?.ansi);
+    const [safeW, ansi] = [Math.max(1, Math.floor(width)), useColor(options?.ansi)];
     return patch
         .replace(/\r\n?/gu, "\n")
         .split("\n")
