@@ -86,8 +86,9 @@ class WebControlBridge(
     private val onRequestRescan: () -> Unit,
     private val onOpenLocalArch: () -> Unit,
     private val onBridgeReady: (generation: Int) -> Unit = {},
+    private val postToMain: ((() -> Unit) -> Unit)? = null,
 ) {
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val json = Json { ignoreUnknownKeys = true }
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -270,7 +271,7 @@ class WebControlBridge(
     }
 
     fun clearWebCookies() {
-        mainHandler.post {
+        postOnMain {
             val cm = CookieManager.getInstance()
             cm.removeAllCookies(null)
             cm.flush()
@@ -311,12 +312,21 @@ class WebControlBridge(
         return expected == actual
     }
 
+    private fun postOnMain(block: () -> Unit) {
+        val customPoster = postToMain
+        if (customPoster != null) {
+            customPoster(block)
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
     private fun evalJs(script: String) {
-        mainHandler.post {
-            val wv = webView ?: return@post
-            val expected = boundOrigin ?: return@post
+        postOnMain {
+            val wv = webView ?: return@postOnMain
+            val expected = boundOrigin ?: return@postOnMain
             val liveOrigin = MobilePairUri.extractOrigin(wv.url)
-            if (liveOrigin != expected) return@post
+            if (liveOrigin != expected) return@postOnMain
             wv.evaluateJavascript(script, null)
         }
     }
@@ -335,7 +345,7 @@ class WebControlBridge(
         @JavascriptInterface
         fun onBridgeReady(generation: Int) {
             if (!isTrustedOrigin()) return
-            mainHandler.post { onBridgeReady(generation) }
+            postOnMain { this@WebControlBridge.onBridgeReady(generation) }
         }
 
         @JavascriptInterface
@@ -390,7 +400,7 @@ class WebControlBridge(
         @JavascriptInterface
         fun onOpenNativeTerminal(instance: String, workspace: String, terminalId: String) {
             if (!isTrustedOrigin()) return
-            mainHandler.post {
+            postOnMain {
                 onOpenNativeTerminalRequest(
                     instance,
                     workspace.ifBlank { "/" },
@@ -423,19 +433,19 @@ class WebControlBridge(
         @JavascriptInterface
         fun onRequestUnbind() {
             if (!isTrustedOrigin()) return
-            mainHandler.post { this@WebControlBridge.onRequestUnbind() }
+            postOnMain { this@WebControlBridge.onRequestUnbind() }
         }
 
         @JavascriptInterface
         fun onRequestRescan() {
             if (!isTrustedOrigin()) return
-            mainHandler.post { this@WebControlBridge.onRequestRescan() }
+            postOnMain { this@WebControlBridge.onRequestRescan() }
         }
 
         @JavascriptInterface
         fun onOpenLocalArch() {
             if (!isTrustedOrigin()) return
-            mainHandler.post { this@WebControlBridge.onOpenLocalArch() }
+            postOnMain { this@WebControlBridge.onOpenLocalArch() }
         }
     }
 }
