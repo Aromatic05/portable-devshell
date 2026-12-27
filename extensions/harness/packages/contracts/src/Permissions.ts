@@ -174,6 +174,91 @@ export interface ShellCommandAnalysis {
     readonly segments: readonly string[];
     readonly hasDangerousSubstitution: boolean;
 }
+const ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/u;
+const isShellBoundary = (ch: string | undefined): boolean =>
+    ch === undefined || /[\s;|&]/u.test(ch);
+function matchBenignRedirection(command: string, idx: number): number {
+    // Allow fd duplication 2>&1 and 1>&2 (preceding char is '2' or '1', current char is '>')
+    const prev = idx > 0 ? command[idx - 1] : undefined;
+    const prevPrev = idx > 1 ? command[idx - 2] : undefined;
+    const prevIsStandaloneFd = (prev === "1" || prev === "2") && isShellBoundary(prevPrev);
+    if (prevIsStandaloneFd && command[idx] === ">" && command[idx + 1] === "&") {
+        const targetFd = command[idx + 2];
+        if (
+            ((prev === "2" && targetFd === "1") || (prev === "1" && targetFd === "2")) &&
+            isShellBoundary(command[idx + 3])
+        ) {
+            return idx + 3;
+        }
+    }
+    // Allow redirecting to /dev/null: >, >>, >|, &>, &>>, 1>, 2>, etc.
+    let j = idx;
+    if (command[j] === "&" && command[j + 1] === ">") j += 2;
+    else if (command[j] === ">") j += 1;
+    else return -1;
+    if (command[j] === ">" || command[j] === "|") j += 1;
+    while (j < command.length && (command[j] === " " || command[j] === "\t")) j += 1;
+    if (command.startsWith("/dev/null", j) && isShellBoundary(command[j + 9])) {
+        return j + 9;
+    }
+    return -1;
+}
+function hasDynamicCommandToken(segment: string): boolean {
+    // Tokenize leading words of a segment (respecting quotes/escapes) to find the command token
+    // after any leading VAR=value env assignments, and flag unquoted or double-quoted '$'.
+    let i = 0;
+    const len = segment.length;
+    while (i < len) {
+        while (i < len && /\s/u.test(segment[i]!)) i += 1;
+        if (i >= len) break;
+        let inSingle = false;
+        let inDouble = false;
+        let escaped = false;
+        let hasDollar = false;
+        const start = i;
+        while (i < len) {
+            const ch = segment[i]!;
+            if (escaped) {
+                escaped = false;
+                i += 1;
+                continue;
+            }
+            if (inSingle) {
+                if (ch === "'") inSingle = false;
+                i += 1;
+                continue;
+            }
+            if (ch === "\\") {
+                escaped = true;
+                i += 1;
+                continue;
+            }
+            if (inDouble) {
+                if (ch === '"') inDouble = false;
+                else if (ch === "$") hasDollar = true;
+                i += 1;
+                continue;
+            }
+            if (ch === "'") {
+                inSingle = true;
+                i += 1;
+                continue;
+            }
+            if (ch === '"') {
+                inDouble = true;
+                i += 1;
+                continue;
+            }
+            if (/\s/u.test(ch)) break;
+            if (ch === "$") hasDollar = true;
+            i += 1;
+        }
+        const token = segment.slice(start, i);
+        if (ENV_ASSIGNMENT_RE.test(token)) continue;
+        return hasDollar;
+    }
+    return false;
+}
 export function analyzeShellCommand(command: string): ShellCommandAnalysis {
     const segments: string[] = [];
     let hasDangerousSubstitution = false;
@@ -184,8 +269,12 @@ export function analyzeShellCommand(command: string): ShellCommandAnalysis {
     const flush = (requireNonEmpty: boolean): void => {
         const trimmed = cur.trim();
         cur = "";
-        if (trimmed) segments.push(trimmed);
-        else if (requireNonEmpty) hasDangerousSubstitution = true;
+        if (trimmed) {
+            if (hasDynamicCommandToken(trimmed)) hasDangerousSubstitution = true;
+            segments.push(trimmed);
+        } else if (requireNonEmpty) {
+            hasDangerousSubstitution = true;
+        }
     };
     for (let i = 0; i < command.length; i += 1) {
         const ch = command[i]!;
@@ -232,12 +321,30 @@ export function analyzeShellCommand(command: string): ShellCommandAnalysis {
             cur += ch;
             continue;
         }
-        if (ch === "(" || ch === ")") {
+        if (ch === "(" || ch === ")" || ch === "{" || ch === "}") {
             hasDangerousSubstitution = true;
             cur += ch;
             continue;
         }
-        if ((ch === "<" || ch === ">") && next === "(") {
+        if (ch === "#" && (i === 0 || isShellBoundary(command[i - 1]))) {
+            hasDangerousSubstitution = true;
+            cur += ch;
+            continue;
+        }
+        if (ch === "<") {
+            if (next === "(" || next === "<" || next === ">") {
+                hasDangerousSubstitution = true;
+            }
+            cur += ch;
+            continue;
+        }
+        if (ch === ">") {
+            const benignEnd = matchBenignRedirection(command, i);
+            if (benignEnd !== -1) {
+                cur += command.slice(i, benignEnd);
+                i = benignEnd - 1;
+                continue;
+            }
             hasDangerousSubstitution = true;
             cur += ch;
             continue;
@@ -257,8 +364,19 @@ export function analyzeShellCommand(command: string): ShellCommandAnalysis {
             continue;
         }
         if (ch === "&") {
+            if (next === ">") {
+                const benignEnd = matchBenignRedirection(command, i);
+                if (benignEnd !== -1) {
+                    cur += command.slice(i, benignEnd);
+                    i = benignEnd - 1;
+                    continue;
+                }
+                hasDangerousSubstitution = true;
+                cur += ch;
+                continue;
+            }
             const prev = i > 0 ? command[i - 1] : "";
-            if (prev === ">" || prev === "<" || next === ">") {
+            if (prev === "<") {
                 cur += ch;
                 continue;
             }
@@ -269,8 +387,13 @@ export function analyzeShellCommand(command: string): ShellCommandAnalysis {
     }
     if (inSingle || inDouble || escaped) hasDangerousSubstitution = true;
     const tail = cur.trim();
-    if (tail) segments.push(tail);
-    else if (segments.length > 0 && /(?:&&|\|\||\||\|&|(?<![<>])&)\s*$/u.test(command.trimEnd())) {
+    if (tail) {
+        if (hasDynamicCommandToken(tail)) hasDangerousSubstitution = true;
+        segments.push(tail);
+    } else if (
+        segments.length > 0 &&
+        /(?:&&|\|\||\||\|&|(?<![<>])&)\s*$/u.test(command.trimEnd())
+    ) {
         hasDangerousSubstitution = true;
     }
     return { segments, hasDangerousSubstitution };
