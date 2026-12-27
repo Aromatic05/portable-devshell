@@ -170,13 +170,41 @@ export async function removeWorktreeOp(
     }
     await rm(resolved, { recursive: true, force: true }).catch(() => undefined);
 }
+async function writeWorkingTreeSnapshot(
+    host: WorktreeCheckpointHost,
+    repoPath: string,
+    env: NodeJS.ProcessEnv,
+): Promise<{ head?: string; tree: string }> {
+    const head = await host
+        .git(repoPath, ["rev-parse", "--verify", "HEAD"], env)
+        .then((r) => r.stdout.trim() || undefined)
+        .catch(() => undefined);
+    if (head) await host.git(repoPath, ["read-tree", head], env);
+    await host.git(repoPath, ["add", "-A"], env);
+    const tree = (await host.git(repoPath, ["write-tree"], env)).stdout.trim();
+    return { ...(head ? { head } : {}), tree };
+}
+export async function captureTreeSnapshotOp(
+    host: WorktreeCheckpointHost,
+    repoPath: string,
+): Promise<string | undefined> {
+    if (host.remote || !(await host.isGitRepo(repoPath))) return undefined;
+    return await withTempIndex(
+        "devshell-harness-git-",
+        { GIT_OPTIONAL_LOCKS: "0" },
+        async (env) => {
+            const { tree } = await writeWorkingTreeSnapshot(host, repoPath, env);
+            return tree || undefined;
+        },
+    ).catch(() => undefined);
+}
 export async function captureCheckpointOp(
     host: WorktreeCheckpointHost,
     repoPath: string,
     threadId: string,
     turnId: string,
 ): Promise<string | undefined> {
-    if (!(await host.isGitRepo(repoPath))) return undefined;
+    if (host.remote || !(await host.isGitRepo(repoPath))) return undefined;
     const [safeThread, safeTurn] = [sanitizeRefSegment(threadId), sanitizeRefSegment(turnId)];
     const checkpointRef = `${CHECKPOINT_REF_PREFIX}${safeThread}/${safeTurn}`;
     return await withTempIndex(
@@ -189,13 +217,7 @@ export async function captureCheckpointOp(
                 process.env.GIT_COMMITTER_EMAIL ?? "harness@portable-devshell.local",
         },
         async (env) => {
-            const head = await host
-                .git(repoPath, ["rev-parse", "--verify", "HEAD"], env)
-                .then((r) => r.stdout.trim() || undefined)
-                .catch(() => undefined);
-            if (head) await host.git(repoPath, ["read-tree", head], env);
-            await host.git(repoPath, ["add", "-A"], env);
-            const tree = (await host.git(repoPath, ["write-tree"], env)).stdout.trim();
+            const { head, tree } = await writeWorkingTreeSnapshot(host, repoPath, env);
             const commit = (
                 await host.git(
                     repoPath,

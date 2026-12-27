@@ -67,6 +67,8 @@ export class VcsService {
         allowedWorktreesRoot?: string,
     ): Promise<void> =>
         WC.removeWorktreeOp(this.#host(), repoPath, worktreePath, branchName, allowedWorktreesRoot);
+    captureTreeSnapshot = (repoPath: string): Promise<string | undefined> =>
+        WC.captureTreeSnapshotOp(this.#host(), repoPath);
     captureCheckpoint = (
         repoPath: string,
         threadId: string,
@@ -368,6 +370,54 @@ export class VcsService {
                 files.push(await this.#buildUntrackedDiff(repoPath, e.filePath));
             }
         return files;
+    }
+    async getDiffBetweenRefs(
+        repoPath: string,
+        fromRef: string,
+        toRef: string,
+        options?: { readonly includePatch?: boolean; readonly ignoreWhitespace?: boolean },
+    ): Promise<C.DiffFileRecord[]> {
+        const safeFrom = G.validateGitRefName("fromRef", fromRef);
+        const safeTo = G.validateGitRefName("toRef", toRef);
+        const ignoreWs = options?.ignoreWhitespace === true;
+        const includePatch = options?.includePatch !== false;
+        const wsArgs = ignoreWs ? ["-w"] : [];
+        if (this.#remote || !(await this.isGitRepo(repoPath))) return [];
+        const roEnv: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
+        const gitSafe = (args: readonly string[]) =>
+            this.#git(repoPath, args, roEnv).catch(() => ({ stdout: "", stderr: "" }));
+        const [fromTree, toTree] = await Promise.all([
+            gitSafe(["rev-parse", "--verify", `${safeFrom}^{tree}`]).then((r) => r.stdout.trim()),
+            gitSafe(["rev-parse", "--verify", `${safeTo}^{tree}`]).then((r) => r.stdout.trim()),
+        ]);
+        if (!fromTree || !toTree || fromTree === toTree) return [];
+        const range = [fromTree, toTree];
+        const [diffRes, numRes, nsRes] = await Promise.all([
+            includePatch
+                ? gitSafe([...G.HARDENED_DIFF_PREFIX, ...wsArgs, ...range])
+                : Promise.resolve({ stdout: "", stderr: "" }),
+            gitSafe([
+                "-c",
+                "core.quotepath=false",
+                "diff",
+                "--find-renames",
+                "--numstat",
+                "-z",
+                ...wsArgs,
+                ...range,
+            ]),
+            gitSafe([
+                "-c",
+                "core.quotepath=false",
+                "diff",
+                "--find-renames",
+                "--name-status",
+                "-z",
+                ...wsArgs,
+                ...range,
+            ]),
+        ]);
+        return G.parseGitDiffPatches(diffRes.stdout, numRes.stdout, nsRes.stdout).map(G.maskBinary);
     }
     async stageChanges(repoPath: string, paths?: readonly string[]): Promise<C.VcsMutationResult> {
         await this.#requireRepo(repoPath);

@@ -501,6 +501,12 @@ export class TurnExecutor {
                 driverPromptConfig: drvCfg.promptConfig,
                 mcpBridge,
             }) as Core.DriverTurnContext;
+            const isWorktree = Boolean(latestThread.target.worktree?.path);
+            let preTurnTree: string | undefined;
+            if (isWorktree && loc.isLocalHost && workPath) {
+                await rt.effects.drain("vcs", threadId).catch(() => undefined);
+                preTurnTree = await rt.vcs.captureTreeSnapshot(workPath).catch(() => undefined);
+            }
             const result = await driver.runTurn(drvCfg, turnContext);
             st.flushAllProgress();
             if (st.pendingMeta.length) await Promise.allSettled(st.pendingMeta);
@@ -565,7 +571,13 @@ export class TurnExecutor {
                 Proj.emitUsageUpdated(rt, threadId, scope, finalUsage, cw);
             if (finalState === "completed") {
                 if (workPath)
-                    this.#schedulePostTurnVcs(latestThread, turnId, workPath, loc.isLocalHost);
+                    this.#schedulePostTurnVcs(
+                        latestThread,
+                        turnId,
+                        workPath,
+                        loc.isLocalHost,
+                        preTurnTree,
+                    );
                 this.#schedulePostTurnLifecycle(threadId, cw, st.nativeTitleUpdated);
             }
             if (finalState === "completed" || finalState === "failed")
@@ -648,12 +660,15 @@ export class TurnExecutor {
         turnId: string,
         workPath: string,
         isLocalHost: boolean,
+        preTurnTree?: string,
     ): void {
         const rt = this.#rt;
+        const isWorktree = Boolean(thread.target.worktree?.path);
         void rt.effects
             .enqueue("vcs", thread.id, async () => {
                 let checkpointRef: string | undefined;
-                let diff: C.DiffFileRecord[];
+                let workspaceDiff: C.DiffFileRecord[];
+                let turnDiff: C.DiffFileRecord[] = [];
                 if (isLocalHost) {
                     checkpointRef = await rt.vcs.captureCheckpoint(workPath, thread.id, turnId);
                     if (checkpointRef)
@@ -666,17 +681,26 @@ export class TurnExecutor {
                             },
                             threadScope(thread),
                         );
-                    diff = await rt.vcs.getWorkingDiff(workPath);
-                } else diff = await this.#ws.getThreadDiff(thread.id).catch(() => []);
-                rt.emitDiff(thread, diff);
-                if (diff.length)
+                    workspaceDiff = await rt.vcs.getWorkingDiff(workPath);
+                    if (isWorktree && preTurnTree && checkpointRef) {
+                        turnDiff = await rt.vcs
+                            .getDiffBetweenRefs(workPath, preTurnTree, checkpointRef, {
+                                includePatch: false,
+                            })
+                            .catch(() => []);
+                    }
+                } else {
+                    workspaceDiff = await this.#ws.getThreadDiff(thread.id).catch(() => []);
+                }
+                rt.emitDiff(thread, workspaceDiff);
+                if (isWorktree && turnDiff.length)
                     rt.emitItem(
                         thread,
                         compactObj({
                             kind: "diff_summary",
                             id: `diff:${turnId}`,
                             turnId,
-                            files: diff.map(({ path, additions, deletions }) => ({
+                            files: turnDiff.map(({ path, additions, deletions }) => ({
                                 path,
                                 additions,
                                 deletions,

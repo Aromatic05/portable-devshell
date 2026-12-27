@@ -2302,4 +2302,206 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
         for (const bad of ["ext::sh -c id", "file:///etc/passwd"])
             throws(() => validateGitCloneUrl(bad));
     });
+
+    it("14. Plan A diff_summary attribution: incremental worktree diff, read-only suppression, local-mode opt-out & edge cases", async (t) => {
+        let onTurnAction: ((workPath: string) => Promise<void>) | undefined;
+        const driver = createMockDriver("native", {
+            onRunTurn: async (_inst, ctx) => {
+                const wp = ctx.thread.target.worktree?.path ?? ctx.thread.target.path;
+                if (onTurnAction) await onTurnAction(wp);
+                ctx.emit({ type: "assistant_delta", itemId: `asst:${ctx.turnId}`, delta: "done" });
+                return { status: "completed", assistantText: "done" };
+            },
+        });
+        const control = createFakeControlClient({
+            connected: true,
+            instances: [
+                { name: "local", ready: true, kind: "local", homeDirectory: tmpdir() },
+                { name: "remote-1", ready: true, kind: "ssh", homeDirectory: "/home/r1" },
+            ],
+            toolHandler: async (req) => {
+                if (req.toolName === "ds_bash_run") {
+                    const cmd = String((req.input as { command?: string }).command ?? "");
+                    if (cmd.includes("diff"))
+                        return {
+                            isError: false,
+                            text: [
+                                "diff --git a/dirty.txt b/dirty.txt",
+                                "index 1111111..2222222 100644",
+                                "--- a/dirty.txt",
+                                "+++ b/dirty.txt",
+                                "@@ -1 +1,2 @@",
+                                " line1",
+                                "+preexisting-remote-dirty",
+                                "",
+                            ].join("\n"),
+                        };
+                }
+                return { isError: false, text: "" };
+            },
+        });
+        const h = await createDaemonHarness(t, {
+            drivers: [driver],
+            orchestrator: { vcs: new VcsService(), controlClient: control },
+        });
+        const { orch, store } = h;
+        store.updateGlobalSettings({
+            autoTitleEnabled: false,
+            suggestedNextPromptEnabled: false,
+        });
+        const repoDir = join(h.tempDir, "plan-a-repo");
+        await initGitRepo(repoDir, {
+            "preexisting.txt": "base\n",
+            "shared.txt": "line1\n",
+            "target.txt": "a\n",
+        });
+        const projId = await h.mkProj("PlanA", repoDir);
+        const diffItemsForTurn = (tid: string, turnId: string) =>
+            store.listItems(tid).filter((i) => i.kind === "diff_summary" && i.turnId === turnId);
+
+        // 1. Isolated worktree: incremental per-turn diff ignores untouched pre-existing dirty files
+        const { threadId: wtId } = await h.mkThread(projId, { worktree: true });
+        const wtPath = h.th(wtId)!.target.worktree!.path;
+        await mkFiles(wtPath, {
+            "preexisting.txt": "base\ndirty-before-turn\n",
+            "preexisting-untracked.txt": "untouched-untracked\n",
+            "shared.txt": "line1\ndirty-before-turn\n",
+        });
+        onTurnAction = async (wp) => {
+            await mkFiles(wp, {
+                "target.txt": "a\nb\nc\n",
+                "shared.txt": "line1\ndirty-before-turn\nadded-in-turn\n",
+                "turn1-new.txt": "fresh-file\n",
+            });
+        };
+        const { turnId: wtT1 } = await h.send(wtId, "Modify files in isolated worktree");
+        await orch.effects.drain();
+        ok(store.getTurn(wtT1)?.checkpointRef?.startsWith("refs/harness/checkpoints/"));
+        const t1Summaries = diffItemsForTurn(wtId, wtT1);
+        eq(t1Summaries.length, 1);
+        const t1Item = t1Summaries[0]!;
+        ok(t1Item.kind === "diff_summary");
+        eq(t1Item.checkpointRef, store.getTurn(wtT1)?.checkpointRef);
+        const t1ByPath = new Map(t1Item.files.map((f) => [f.path, f]));
+        deq([...t1ByPath.keys()].sort(), ["shared.txt", "target.txt", "turn1-new.txt"]);
+        deq(t1ByPath.get("shared.txt"), { path: "shared.txt", additions: 1, deletions: 0 });
+        deq(t1ByPath.get("target.txt"), { path: "target.txt", additions: 2, deletions: 0 });
+        deq(t1ByPath.get("turn1-new.txt"), { path: "turn1-new.txt", additions: 1, deletions: 0 });
+        // Live Changes panel diff still includes pre-existing dirty files
+        const liveWtPaths = (await orch.getThreadDiff(wtId)).map((f) => f.path);
+        ok(liveWtPaths.includes("preexisting.txt"));
+        ok(liveWtPaths.includes("preexisting-untracked.txt"));
+
+        // 2. Isolated worktree read-only turn (with pre-existing dirty files): emits NO diff_summary
+        onTurnAction = undefined;
+        const { turnId: wtT2 } = await h.send(wtId, "Read-only inspection turn");
+        await orch.effects.drain();
+        ok(store.getTurn(wtT2)?.checkpointRef?.startsWith("refs/harness/checkpoints/"));
+        eq(diffItemsForTurn(wtId, wtT2).length, 0);
+
+        // 3. Isolated worktree turn that commits its changes during the turn still attributes incremental diff
+        onTurnAction = async (wp) => {
+            await writeFile(join(wp, "committed.txt"), "hello\nworld\n", "utf8");
+            await runGit(wp, ["add", "committed.txt"]);
+            await runGit(wp, ["commit", "--no-verify", "-m", "feat: commit in turn"]);
+        };
+        const { turnId: wtT3 } = await h.send(wtId, "Edit and commit inside worktree");
+        await orch.effects.drain();
+        const t3Summaries = diffItemsForTurn(wtId, wtT3);
+        eq(t3Summaries.length, 1);
+        ok(t3Summaries[0]?.kind === "diff_summary");
+        deq(t3Summaries[0].files, [{ path: "committed.txt", additions: 2, deletions: 0 }]);
+
+        // 4. Clean isolated worktree read-only turn: emits NO diff_summary
+        const { threadId: cleanWtId } = await h.mkThread(projId, { worktree: true });
+        onTurnAction = undefined;
+        const { turnId: cleanWtT1 } = await h.send(cleanWtId, "Clean read-only turn");
+        await orch.effects.drain();
+        ok(store.getTurn(cleanWtT1)?.checkpointRef?.startsWith("refs/harness/checkpoints/"));
+        eq(diffItemsForTurn(cleanWtId, cleanWtT1).length, 0);
+
+        // 5. Shared local copy mode: dirty repo + edits do NOT emit diff_summary, but preserve checkpoint & live diff
+        const { threadId: localId } = await h.mkThread(projId, { worktree: false });
+        await writeFile(join(repoDir, "preexisting.txt"), "base\nlocal-dirty\n", "utf8");
+        onTurnAction = async (wp) => {
+            await writeFile(join(wp, "target.txt"), "a\nlocal-edit\n", "utf8");
+        };
+        const wLocalDiff = h.watch("diff.updated");
+        const { turnId: localT1 } = await h.send(localId, "Edit in shared local copy");
+        await orch.effects.drain();
+        ok(store.getTurn(localT1)?.checkpointRef?.startsWith("refs/harness/checkpoints/"));
+        eq(store.listItems(localId).filter((i) => i.kind === "diff_summary").length, 0);
+        ok(
+            wLocalDiff.list.some(
+                (env) =>
+                    env.event.type === "diff.updated" &&
+                    env.event.threadId === localId &&
+                    env.event.files.length >= 2,
+            ),
+        );
+        wLocalDiff.unsub();
+
+        // 6. Non-git directory & remote worktree edge cases: no crash, no false-positive diff_summary
+        const nonGitDir = join(h.tempDir, "non-git");
+        await mkFiles(nonGitDir, { "notes.txt": "plain\n" });
+        const nonGitProj = await h.mkProj("NonGit", nonGitDir);
+        const { threadId: nonGitId } = await h.mkThread(nonGitProj, { worktree: false });
+        onTurnAction = undefined;
+        const { turnId: nonGitT1 } = await h.send(nonGitId, "Hello non-git");
+        await orch.effects.drain();
+        eq(store.getTurn(nonGitT1)?.state, "completed");
+        eq(diffItemsForTurn(nonGitId, nonGitT1).length, 0);
+
+        const remoteProj = await h.mkProj("RemoteProj", "/home/r1/repo", {
+            target: { instance: "remote-1", path: "/home/r1/repo" },
+        });
+        const { threadId: remoteWtId } = await h.mkThread(remoteProj, {
+            target: {
+                instance: "remote-1",
+                path: "/home/r1/repo",
+                worktree: { branch: "harness/remote/wt", path: "/home/r1/wt" },
+            },
+        });
+        const wRemoteDiff = h.watch("diff.updated");
+        const { turnId: remoteT1 } = await h.send(remoteWtId, "Remote worktree read-only");
+        await orch.effects.drain();
+        eq(store.getTurn(remoteT1)?.state, "completed");
+        eq(diffItemsForTurn(remoteWtId, remoteT1).length, 0);
+        ok(
+            wRemoteDiff.list.some(
+                (env) =>
+                    env.event.type === "diff.updated" &&
+                    env.event.threadId === remoteWtId &&
+                    env.event.files.some((f) => f.path === "dirty.txt"),
+            ),
+        );
+        wRemoteDiff.unsub();
+
+        // 7. VcsService captureTreeSnapshot + getDiffBetweenRefs (binary, delete, rename, patch, validation)
+        const vcs = new VcsService();
+        const snap0 = await vcs.captureTreeSnapshot(wtPath);
+        ok(Boolean(snap0));
+        deq(await vcs.getDiffBetweenRefs(wtPath, snap0!, snap0!), []);
+        await writeFile(join(wtPath, "pic.png"), "png-bytes", "utf8");
+        await rm(join(wtPath, "turn1-new.txt"));
+        const snap1 = await vcs.captureTreeSnapshot(wtPath);
+        ok(Boolean(snap1) && snap1 !== snap0);
+        const vcsDiff = new Map(
+            (await vcs.getDiffBetweenRefs(wtPath, snap0!, snap1!)).map((f) => [f.path, f]),
+        );
+        deq(
+            [
+                vcsDiff.get("pic.png")?.status,
+                vcsDiff.get("pic.png")?.additions,
+                vcsDiff.get("pic.png")?.patch,
+            ],
+            ["added", 0, "Binary file"],
+        );
+        deq(
+            [vcsDiff.get("turn1-new.txt")?.status, vcsDiff.get("turn1-new.txt")?.deletions],
+            ["deleted", 1],
+        );
+        ok(vcsDiff.get("turn1-new.txt")?.patch.includes("-fresh-file"));
+        await rejects(() => vcs.getDiffBetweenRefs(wtPath, "--bad", snap1!));
+    });
 });
