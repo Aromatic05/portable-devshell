@@ -220,6 +220,32 @@
 }
 .project-settings-hero {
     padding: 12px;
+    overflow: hidden;
+    max-width: 100%;
+}
+.project-settings-hero-sub {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    min-width: 0;
+}
+.model-quick-chip {
+    max-width: 100%;
+    overflow: hidden;
+}
+.model-quick-chip-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+}
+.settings-scope-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+.settings-mobile-search-btn {
+    display: none;
 }
 :where(.settings-nav-item, .settings-nav-back-btn) {
     padding: 6px 9px;
@@ -663,6 +689,135 @@
     }
 }
 @media (max-width: 640px) {
+    .ui-dialog.settings-dialog {
+        position: fixed;
+        inset: 0;
+        width: 100vw;
+        max-width: 100vw;
+        height: 100dvh;
+        max-height: 100dvh;
+        border-radius: 0;
+        border: 0;
+    }
+    .settings-layout {
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+        width: 100%;
+    }
+    .settings-content {
+        display: contents;
+    }
+    .settings-scope-bar {
+        order: 1;
+        padding: max(10px, env(safe-area-inset-top, 0px)) 12px 10px;
+        gap: 8px;
+        flex-wrap: nowrap;
+    }
+    .settings-scope-sentence {
+        flex: 1;
+        min-width: 0;
+        flex-wrap: nowrap;
+        gap: 6px;
+        overflow: hidden;
+    }
+    .settings-scope-filler {
+        display: none;
+    }
+    .settings-scope-pill {
+        flex: 0 1 auto;
+        min-width: 0;
+        max-width: 132px;
+    }
+    .settings-mobile-search-btn {
+        display: inline-flex;
+    }
+    .settings-nav,
+    .settings-nav--compact-open {
+        order: 2;
+        position: static;
+        inset: auto;
+        width: 100%;
+        z-index: auto;
+        padding: 8px 12px;
+        border-right: 0;
+        border-bottom: 1px solid var(--border-hairline);
+        box-shadow: none;
+        overflow: visible;
+        flex-shrink: 0;
+    }
+    .settings-nav:not(.settings-nav--compact-open) .settings-nav-compact-search-btn,
+    .settings-nav-compact-search-btn {
+        display: none;
+    }
+    .settings-nav--compact-open .settings-nav-search-box {
+        display: flex;
+    }
+    .settings-nav--compact-open .settings-search-results {
+        max-height: 45dvh;
+        overflow-y: auto;
+    }
+    .settings-nav:not(.settings-nav--compact-open) .settings-nav-item-label,
+    .settings-nav:not(.settings-nav--compact-open) .settings-nav-item-count {
+        position: static;
+        width: auto;
+        height: auto;
+        padding: 0;
+        margin: 0;
+        overflow: visible;
+        clip: auto;
+        white-space: nowrap;
+    }
+    .settings-nav:not(.settings-nav--compact-open) .settings-nav-group-label,
+    .settings-nav-group-label {
+        display: none;
+    }
+    .settings-nav-groups {
+        flex-direction: row;
+        align-items: center;
+        gap: 6px;
+        overflow-x: auto;
+        scrollbar-width: none;
+        -webkit-overflow-scrolling: touch;
+    }
+    .settings-nav-groups::-webkit-scrollbar {
+        display: none;
+    }
+    .settings-nav-group {
+        display: contents;
+    }
+    .settings-nav:not(.settings-nav--compact-open) .settings-nav-item,
+    .settings-nav-item,
+    .settings-nav-back-btn {
+        width: auto;
+        flex-shrink: 0;
+        justify-content: flex-start;
+        padding: 6px 12px;
+        min-height: 32px;
+        border-radius: 999px;
+        border: 1px solid var(--border-subtle);
+        background: var(--bg-card);
+        font-size: 12px;
+    }
+    .settings-nav-item--active {
+        border-color: var(--accent-blue);
+        background: var(--accent-blue-soft);
+        color: var(--text-primary);
+    }
+    .settings-nav-item-label {
+        flex: 0 0 auto;
+    }
+    .settings-content-body {
+        order: 3;
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        padding: 14px 12px calc(24px + env(safe-area-inset-bottom, 0px));
+    }
+    .settings-card {
+        max-width: 100%;
+        min-width: 0;
+    }
     :is(.settings-row, .settings-form-actions, .attached-env-row) {
         flex-direction: column;
         align-items: stretch;
@@ -763,8 +918,9 @@
 }
 @media (max-width: 640px) {
     .settings-scope-picker {
+        flex: 1 1 auto;
         min-width: 0;
-        max-width: 100%;
+        max-width: 190px;
     }
 }
 

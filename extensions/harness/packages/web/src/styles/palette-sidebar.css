@@ -826,8 +826,48 @@
     }
 }
 @media (max-width: 640px) {
-    .sidebar-nav-btn {
+    .sidebar {
+        height: 100dvh;
+        max-height: 100dvh;
+        width: min(320px, 88vw);
+        padding-top: env(safe-area-inset-top, 0px);
+    }
+    .sidebar-header {
+        min-height: 48px;
+        padding: 0 12px;
+    }
+    .sidebar-search-input {
+        height: 36px;
+        font-size: 13.5px;
+    }
+    .project-group-header {
         min-height: 36px;
+        padding: 4px 6px;
+    }
+    .project-group-name {
+        font-size: 12.5px;
+    }
+    .thread-row {
+        min-height: 44px;
+        padding: 8px 10px;
+    }
+    .thread-row-title {
+        font-size: 13.5px;
+        line-height: 1.35;
+    }
+    .thread-row-line2 {
+        font-size: 11.5px;
+    }
+    .subagent-row {
+        min-height: 38px;
+        padding: 6px 8px;
+    }
+    .sidebar-nav-btn {
+        min-height: 40px;
+        font-size: 13px;
+    }
+    .sidebar-settled-bar {
+        min-height: 44px;
     }
     .sidebar-projects-add-btn {
         min-height: 28px;

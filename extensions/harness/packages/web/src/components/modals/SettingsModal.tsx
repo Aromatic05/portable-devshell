@@ -782,13 +782,23 @@ function SettingsLeftRail(p: {
     activeItemId: string;
     searchEntries: readonly SearchEntry[];
     backAction?: { label: string; onClick: () => void };
+    mobileSearchOpen?: boolean;
+    onMobileSearchOpenChange?: (open: boolean) => void;
     onSelectNavItem: (id: string) => void;
     onSelectSearchEntry: (entry: SearchEntry) => void;
 }) {
     const { t } = useI18n();
     const [query, setQuery] = useState("");
     const [activeIdx, setActiveIdx] = useState(0);
-    const [compactOpen, setCompactOpen] = useState(false);
+    const [compactOpenState, setCompactOpenState] = useState(false);
+    const compactOpen = p.mobileSearchOpen ?? compactOpenState;
+    const setCompactOpen = useCallback(
+        (next: boolean) => {
+            setCompactOpenState(next);
+            p.onMobileSearchOpenChange?.(next);
+        },
+        [p.onMobileSearchOpenChange],
+    );
     const inputRef = useRef<HTMLInputElement | null>(null);
     const resRefs = useRef(new Map<number, HTMLButtonElement | null>());
     const hovRef = useRef<number | null>(null);
@@ -811,10 +821,17 @@ function SettingsLeftRail(p: {
     useEffect(() => {
         if (!p.open) {
             setQuery("");
-            setCompactOpen(false);
+            setCompactOpenState(false);
             setActiveIdx(0);
         }
     }, [p.open]);
+    useEffect(() => {
+        if (p.mobileSearchOpen) focusSearch(false);
+        else if (p.mobileSearchOpen === false) {
+            setQuery("");
+            setActiveIdx(0);
+        }
+    }, [p.mobileSearchOpen, focusSearch]);
 
     const isSearching = query.trim().length > 0;
     const results = useMemo(() => {
@@ -2943,6 +2960,7 @@ export function SettingsModal(p: SettingsModalProps) {
     const [provDirty, setProvDirty] = useState(false);
     const [provListErr, setProvListErr] = useState<string | undefined>();
     const [pendingAction, setPendingAction] = useState<(() => void) | undefined>();
+    const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
     const [nowMs, setNowMs] = useState(() => Date.now());
     const wasOpen = useRef(false);
 
@@ -2967,6 +2985,7 @@ export function SettingsModal(p: SettingsModalProps) {
             setProvDirty(false);
             setProvListErr(undefined);
             setPendingAction(undefined);
+            setMobileSearchOpen(false);
             setNowMs(Date.now());
         }
     }, [open, initialTab, initialProjectId, initialProjectSection]);
@@ -3356,6 +3375,8 @@ export function SettingsModal(p: SettingsModalProps) {
                     navGroups={isProjScoped ? projectNavGroups : globalNavGroups}
                     activeItemId={isProjScoped ? activeProjSec : activeTab}
                     searchEntries={searchEntries}
+                    mobileSearchOpen={mobileSearchOpen}
+                    onMobileSearchOpenChange={setMobileSearchOpen}
                     backAction={
                         isProjScoped
                             ? {
@@ -3386,7 +3407,9 @@ export function SettingsModal(p: SettingsModalProps) {
                 <div className="settings-content">
                     <div className="settings-scope-bar">
                         <div className="settings-scope-sentence">
-                            <span>{t("Applying settings for")}</span>
+                            <span className="settings-scope-filler">
+                                {t("Applying settings for")}
+                            </span>
                             {scopeOpts.length > 1 ? (
                                 <PopoverMenu
                                     ariaLabel={t("Settings project scope")}
@@ -3408,7 +3431,7 @@ export function SettingsModal(p: SettingsModalProps) {
                                     </span>
                                 </span>
                             )}
-                            <span>{t("on")}</span>
+                            <span className="settings-scope-filler">{t("on")}</span>
                             <button
                                 type="button"
                                 className="settings-scope-pill settings-scope-pill--interactive"
@@ -3431,13 +3454,26 @@ export function SettingsModal(p: SettingsModalProps) {
                                 </span>
                             </button>
                         </div>
-                        <IconBtn
-                            label={t("Close settings")}
-                            title={t("Close (Esc)")}
-                            onClick={p.onClose}
-                        >
-                            <Ic.XIcon size={15} />
-                        </IconBtn>
+                        <div className="settings-scope-actions">
+                            <IconBtn
+                                label={t("Toggle settings search")}
+                                title={t("Search settings (/)")}
+                                className="settings-mobile-search-btn"
+                                testId="settings-mobile-search-btn"
+                                variant={mobileSearchOpen ? "secondary" : "ghost"}
+                                aria-pressed={mobileSearchOpen}
+                                onClick={() => setMobileSearchOpen((v) => !v)}
+                            >
+                                <Ic.SearchIcon size={15} />
+                            </IconBtn>
+                            <IconBtn
+                                label={t("Close settings")}
+                                title={t("Close (Esc)")}
+                                onClick={p.onClose}
+                            >
+                                <Ic.XIcon size={15} />
+                            </IconBtn>
+                        </div>
                     </div>
                     <div className="settings-content-body">{renderBody()}</div>
                 </div>

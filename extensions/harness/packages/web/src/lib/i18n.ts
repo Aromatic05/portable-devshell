@@ -1579,4 +1579,10 @@ const ZH: Record<string, string> = {
     "Architecture & Context": "项目背景与架构约定",
     "Coding & Verification Rules": "编码与验证规范",
     "Environment & Workflow": "环境与协作说明",
+    "Workspace activity": "工作区动态",
+    "More options": "更多操作",
+    "Composer options": "输入选项",
+    "Model & Thinking": "模型与思考",
+    "Environment & Branch": "环境与分支",
+    "Toggle settings search": "切换设置搜索",
 };

@@ -135,6 +135,18 @@ interface StagedAttachment {
     pending?: boolean;
 }
 
+const MOBILE_APPROVAL_OPTS: readonly [C.ApprovalProfile, string, ReactNode][] = [
+    ["plan", "Plan", <Ic.FileIcon key="p" size={13} />],
+    ["supervised", "Supervised", <Ic.ShieldIcon key="s" size={13} />],
+    ["workspace-auto", "Workspace", <Ic.FolderIcon key="w" size={13} />],
+    ["full-auto", "Full Auto", <Ic.SparklesIcon key="f" size={13} />],
+];
+const MOBILE_EXEC_OPTS: readonly [C.ExecutionMode, string, ReactNode][] = [
+    ["devshell-strict", "Full DevShell", <Ic.LockIcon key="s" size={13} />],
+    ["local-hybrid", "Hybrid", <Ic.TerminalIcon key="h" size={13} />],
+    ["devshell-disabled", "Off", <Ic.XIcon key="o" size={13} />],
+];
+
 const EMPTY_FILES: readonly string[] = [];
 const COMPRESS_MIN_BYTES = 1_500_000;
 const COMPRESS_MAX_EDGE = 2560;
@@ -285,6 +297,7 @@ export function ChatComposer(p: ChatComposerProps) {
     const [caretPos, setCaretPos] = useState(() => loadThreadDraft(draftKey).length);
     const [modelOpen, setModelOpen] = useState(false);
     const [permOpen, setPermOpen] = useState(false);
+    const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
     const [dismissedAt, setDismissedAt] = useState<number | undefined>();
     const [trigIdx, setTrigIdx] = useState(0);
     const [atts, setAtts] = useState<StagedAttachment[]>(() => loadAtts(draftKey));
@@ -300,7 +313,7 @@ export function ChatComposer(p: ChatComposerProps) {
         }
     });
     const [narrow, setNarrow] = useState(() =>
-        typeof window !== "undefined" ? window.innerWidth <= 520 : false,
+        typeof window !== "undefined" ? window.innerWidth <= 640 : false,
     );
 
     const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -326,7 +339,7 @@ export function ChatComposer(p: ChatComposerProps) {
 
     useEffect(() => {
         if (typeof window === "undefined") return undefined;
-        const onResize = () => setNarrow(window.innerWidth <= 520);
+        const onResize = () => setNarrow(window.innerWidth <= 640);
         const onKey = (down: boolean) => (e: globalThis.KeyboardEvent) => {
             if (e.key === "Shift") shiftHeldRef.current = down;
         };
@@ -394,6 +407,7 @@ export function ChatComposer(p: ChatComposerProps) {
             setUploading((uploadsByKey.current.get(draftKey) ?? 0) > 0);
             setUploadErr(undefined);
             setDismissedAt(undefined);
+            setMobileSheetOpen(false);
             histIdx.current = null;
         }
     }, [draftKey]);
@@ -425,8 +439,10 @@ export function ChatComposer(p: ChatComposerProps) {
             return;
         }
         el.style.height = "auto";
-        el.style.height = `${Math.min(200, Math.max(48, el.scrollHeight))}px`;
-    }, [draft]);
+        const minH = narrow ? 28 : 48;
+        const maxH = narrow ? 120 : 200;
+        el.style.height = `${Math.min(maxH, Math.max(minH, el.scrollHeight))}px`;
+    }, [draft, narrow]);
 
     const activeDriver = useMemo(
         () => drivers.find((d) => d.config.id === selectedDriverId) ?? drivers[0],
@@ -446,7 +462,20 @@ export function ChatComposer(p: ChatComposerProps) {
             onModelPickerOpenChange?.(false);
         }
         if (activeTrigger && permOpen) setPermOpen(false);
-    }, [activeTrigger, modelOpen, permOpen, onModelPickerOpenChange]);
+        if (activeTrigger && mobileSheetOpen) setMobileSheetOpen(false);
+    }, [activeTrigger, modelOpen, permOpen, mobileSheetOpen, onModelPickerOpenChange]);
+    useEffect(() => {
+        if (!mobileSheetOpen) return undefined;
+        const onKey = (e: globalThis.KeyboardEvent) => {
+            if (!e.isComposing && e.keyCode !== 229 && e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setMobileSheetOpen(false);
+            }
+        };
+        window.addEventListener("keydown", onKey, true);
+        return () => window.removeEventListener("keydown", onKey, true);
+    }, [mobileSheetOpen]);
 
     const atActive = activeTrigger?.kind === "@" && Boolean(onSearchWorkspaceFiles) && !composing;
     const { data: queriedFiles, loading: filesLoading } = useDebouncedQuery(
@@ -970,6 +999,17 @@ export function ChatComposer(p: ChatComposerProps) {
     const altKeyHint = gs.sendShortcut === "mod-enter" ? "⌘/Ctrl+Alt+Enter" : "Alt+Enter";
     const isCustomPerms =
         approvalProfile !== gs.defaultApprovalProfile || executionMode !== gs.defaultExecutionMode;
+    const supportsStrictMode = activeDriver?.capabilities.disableBuiltinTools === true;
+    const hasMobileIndicator =
+        atts.length > 0 ||
+        isCustomPerms ||
+        hasStash ||
+        Boolean(reasoningEffort && reasoningEffort !== "none");
+    const stashLabel = draft.trim()
+        ? hasStash
+            ? t("Swap with stashed draft")
+            : t("Stash draft")
+        : t("Restore stashed draft");
 
     const handleDrag =
         (kind: "enter" | "over" | "leave" | "drop") => (e: DragEvent<HTMLDivElement>) => {
@@ -1148,215 +1188,457 @@ export function ChatComposer(p: ChatComposerProps) {
                     </div>
                 )}
 
-                <textarea
-                    ref={taRef}
-                    className="composer-textarea"
-                    aria-label={t("Message prompt")}
-                    aria-controls={activeTrigger ? listboxId : undefined}
-                    aria-activedescendant={
-                        activeTrigger && triggerItems.length
-                            ? `${listboxId}-opt-${clampedIdx}`
-                            : undefined
-                    }
-                    placeholder={
-                        disabled
-                            ? t("This session has ended")
-                            : activeSuggestion
-                              ? t("{suggestion}  (Tab to accept)", { suggestion: activeSuggestion })
-                              : narrow
-                                ? t("Ask anything... (/, $, @)")
-                                : t("Ask anything... Type / commands, $ skills, or @ files")
-                    }
-                    value={draft}
-                    disabled={disabled}
-                    onChange={(e) => {
-                        histIdx.current = null;
-                        setDraft(e.target.value);
-                        setCaretPos(e.target.selectionStart ?? e.target.value.length);
-                        setDismissedAt(undefined);
-                    }}
-                    onSelect={(e) =>
-                        setCaretPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length)
-                    }
-                    onKeyDown={onKeyDown}
-                    onPaste={(e: ClipboardEvent<HTMLTextAreaElement>) => {
-                        if (!onUploadAttachment || disabled) return;
-                        const files = Array.from(e.clipboardData.items ?? [])
-                            .filter((i) => i.kind === "file")
-                            .map((i) => i.getAsFile())
-                            .filter((f): f is File => f !== null);
-                        if (files.length) {
-                            e.preventDefault();
-                            void uploadFiles(files);
-                            return;
+                <div className="composer-main-row">
+                    <button
+                        type="button"
+                        className={`composer-mobile-plus-btn${mobileSheetOpen ? " composer-mobile-plus-btn--open" : ""}`}
+                        data-testid="composer-mobile-options-btn"
+                        aria-label={t("Composer options")}
+                        aria-expanded={mobileSheetOpen}
+                        disabled={disabled}
+                        onClick={() =>
+                            setMobileSheetOpen((prev) => {
+                                const next = !prev;
+                                if (next) {
+                                    if (modelOpen) {
+                                        setModelOpen(false);
+                                        onModelPickerOpenChange?.(false);
+                                    }
+                                    setPermOpen(false);
+                                    if (activeTrigger) setDismissedAt(activeTrigger.start);
+                                }
+                                return next;
+                            })
                         }
-                        if (!shiftHeldRef.current) {
-                            const text = e.clipboardData.getData?.("text/plain") ?? "";
-                            if (text && new Blob([text]).size >= LARGE_PASTE_BYTES) {
-                                e.preventDefault();
-                                void uploadFiles([
-                                    new File([text], "pasted-text.txt", { type: "text/plain" }),
-                                ]);
-                            }
-                        }
-                    }}
-                    onCompositionStart={() => setComposing(true)}
-                    onCompositionEnd={() => setComposing(false)}
-                    rows={1}
-                />
-
-                <div className="composer-inner-bar">
-                    <div className="composer-inner-left">
-                        {leftActionLabel && onLeftAction && (
-                            <button
-                                type="button"
-                                className="composer-icon-btn"
-                                aria-label={leftActionLabel}
-                                title={leftActionLabel}
-                                disabled={disabled}
-                                onClick={onLeftAction}
-                            >
-                                <Ic.PlusIcon size={15} />
-                            </button>
+                    >
+                        <Ic.PlusIcon size={17} />
+                        {hasMobileIndicator && (
+                            <span className="composer-mobile-plus-dot" aria-hidden="true" />
                         )}
-                        {onUploadAttachment && (
-                            <>
-                                <input
-                                    ref={fileRef}
-                                    type="file"
-                                    multiple
-                                    style={{ display: "none" }}
-                                    onChange={(e: ChangeEvent<HTMLInputElement>) => {
-                                        if (e.target.files?.length) {
-                                            void uploadFiles(e.target.files);
-                                            e.target.value = "";
-                                        }
-                                    }}
-                                />
+                    </button>
+                    <textarea
+                        ref={taRef}
+                        className="composer-textarea"
+                        aria-label={t("Message prompt")}
+                        aria-controls={activeTrigger ? listboxId : undefined}
+                        aria-activedescendant={
+                            activeTrigger && triggerItems.length
+                                ? `${listboxId}-opt-${clampedIdx}`
+                                : undefined
+                        }
+                        placeholder={
+                            disabled
+                                ? t("This session has ended")
+                                : activeSuggestion
+                                  ? t("{suggestion}  (Tab to accept)", {
+                                        suggestion: activeSuggestion,
+                                    })
+                                  : narrow
+                                    ? t("Ask anything... (/, $, @)")
+                                    : t("Ask anything... Type / commands, $ skills, or @ files")
+                        }
+                        value={draft}
+                        disabled={disabled}
+                        onChange={(e) => {
+                            histIdx.current = null;
+                            setDraft(e.target.value);
+                            setCaretPos(e.target.selectionStart ?? e.target.value.length);
+                            setDismissedAt(undefined);
+                        }}
+                        onSelect={(e) =>
+                            setCaretPos(
+                                e.currentTarget.selectionStart ?? e.currentTarget.value.length,
+                            )
+                        }
+                        onKeyDown={onKeyDown}
+                        onPaste={(e: ClipboardEvent<HTMLTextAreaElement>) => {
+                            if (!onUploadAttachment || disabled) return;
+                            const files = Array.from(e.clipboardData.items ?? [])
+                                .filter((i) => i.kind === "file")
+                                .map((i) => i.getAsFile())
+                                .filter((f): f is File => f !== null);
+                            if (files.length) {
+                                e.preventDefault();
+                                void uploadFiles(files);
+                                return;
+                            }
+                            if (!shiftHeldRef.current) {
+                                const text = e.clipboardData.getData?.("text/plain") ?? "";
+                                if (text && new Blob([text]).size >= LARGE_PASTE_BYTES) {
+                                    e.preventDefault();
+                                    void uploadFiles([
+                                        new File([text], "pasted-text.txt", { type: "text/plain" }),
+                                    ]);
+                                }
+                            }
+                        }}
+                        onCompositionStart={() => setComposing(true)}
+                        onCompositionEnd={() => setComposing(false)}
+                        rows={1}
+                    />
+
+                    <div className="composer-inner-bar">
+                        <div className="composer-inner-left">
+                            {leftActionLabel && onLeftAction && (
                                 <button
                                     type="button"
                                     className="composer-icon-btn"
-                                    aria-label={t("Attach file")}
-                                    title={uploading ? t("Uploading...") : t("Attach file")}
+                                    aria-label={leftActionLabel}
+                                    title={leftActionLabel}
                                     disabled={disabled}
-                                    onClick={() => fileRef.current?.click()}
+                                    onClick={onLeftAction}
                                 >
-                                    <Ic.PaperclipIcon size={14} />
+                                    <Ic.PlusIcon size={15} />
                                 </button>
-                            </>
-                        )}
-                        {(draft.trim() || hasStash) &&
-                            (() => {
-                                const lbl = draft.trim()
-                                    ? hasStash
-                                        ? t("Swap with stashed draft")
-                                        : t("Stash draft")
-                                    : t("Restore stashed draft");
-                                return (
+                            )}
+                            {onUploadAttachment && (
+                                <>
+                                    <input
+                                        ref={fileRef}
+                                        type="file"
+                                        multiple
+                                        style={{ display: "none" }}
+                                        onChange={(e: ChangeEvent<HTMLInputElement>) => {
+                                            if (e.target.files?.length) {
+                                                void uploadFiles(e.target.files);
+                                                e.target.value = "";
+                                            }
+                                        }}
+                                    />
                                     <button
                                         type="button"
-                                        className={`composer-icon-btn${hasStash ? " composer-icon-btn--accent" : ""}`}
-                                        data-testid="composer-stash-btn"
-                                        aria-label={lbl}
-                                        title={lbl}
+                                        className="composer-icon-btn"
+                                        aria-label={t("Attach file")}
+                                        title={uploading ? t("Uploading...") : t("Attach file")}
                                         disabled={disabled}
-                                        onClick={toggleStash}
+                                        onClick={() => fileRef.current?.click()}
                                     >
-                                        <Ic.ArchiveIcon size={13} />
+                                        <Ic.PaperclipIcon size={14} />
                                     </button>
-                                );
-                            })()}
-                        <button
-                            type="button"
-                            className={`composer-model-pill${modelOpen ? " composer-model-pill--open" : ""}`}
-                            data-model-picker-trigger="true"
-                            aria-label={t("Select model and thinking level")}
-                            aria-expanded={modelOpen}
-                            disabled={disabled}
-                            onClick={() =>
-                                setModelOpen((prev) => {
-                                    const next = !prev;
-                                    if (next) {
-                                        setPermOpen(false);
-                                        if (activeTrigger) setDismissedAt(activeTrigger.start);
-                                    }
-                                    onModelPickerOpenChange?.(next);
-                                    return next;
-                                })
-                            }
-                        >
-                            {activeDriver && (
-                                <Ic.ProviderGlyph
-                                    driver={activeDriver.config.driver}
-                                    hint={`${activeDriver.config.name} ${activeDriver.config.command ?? ""}`}
-                                    accountTag={activeDriver.config.accountTag}
-                                    size={14}
-                                />
+                                </>
                             )}
-                            <span className="composer-model-label">
-                                {Fmt.resolveFriendlyModelLabel(activeDriver, selectedModel)}
-                            </span>
-                            {reasoningEffort && reasoningEffort !== "none" && (
-                                <span className="composer-effort-tag">
-                                    {Fmt.formatReasoningEffortLabel(reasoningEffort)}
-                                </span>
+                            {(draft.trim() || hasStash) && (
+                                <button
+                                    type="button"
+                                    className={`composer-icon-btn${hasStash ? " composer-icon-btn--accent" : ""}`}
+                                    data-testid="composer-stash-btn"
+                                    aria-label={stashLabel}
+                                    title={stashLabel}
+                                    disabled={disabled}
+                                    onClick={toggleStash}
+                                >
+                                    <Ic.ArchiveIcon size={13} />
+                                </button>
                             )}
-                            <Ic.ChevronDownIcon
-                                size={12}
-                                className={`chevron-rot chevron-rot--down${modelOpen ? " chevron-rot--flip" : ""}`}
-                            />
-                        </button>
-                    </div>
-                    <div className="composer-inner-right">
-                        {isRunning && draft.trim() && (
-                            <span className="composer-steer-hint">
-                                {primaryRunMode === "steer"
-                                    ? t("{send} to steer · {alt} to queue", {
-                                          send: sendKeyHint,
-                                          alt: altKeyHint,
-                                      })
-                                    : canSteer
-                                      ? t("{send} to queue · {alt} to steer", {
-                                            send: sendKeyHint,
-                                            alt: altKeyHint,
-                                        })
-                                      : t("{send} to queue", { send: sendKeyHint })}
-                            </span>
-                        )}
-                        {isRunning && (
                             <button
                                 type="button"
-                                className="composer-circle-btn composer-circle-btn--stop"
-                                aria-label={t("Stop active run")}
-                                title={t("Stop active run")}
-                                onClick={onAbort}
+                                className={`composer-model-pill${modelOpen ? " composer-model-pill--open" : ""}`}
+                                data-model-picker-trigger="true"
+                                aria-label={t("Select model and thinking level")}
+                                aria-expanded={modelOpen}
+                                disabled={disabled}
+                                onClick={() =>
+                                    setModelOpen((prev) => {
+                                        const next = !prev;
+                                        if (next) {
+                                            setPermOpen(false);
+                                            if (activeTrigger) setDismissedAt(activeTrigger.start);
+                                        }
+                                        onModelPickerOpenChange?.(next);
+                                        return next;
+                                    })
+                                }
                             >
-                                <Ic.StopIcon size={12} />
+                                {activeDriver && (
+                                    <Ic.ProviderGlyph
+                                        driver={activeDriver.config.driver}
+                                        hint={`${activeDriver.config.name} ${activeDriver.config.command ?? ""}`}
+                                        accountTag={activeDriver.config.accountTag}
+                                        size={14}
+                                    />
+                                )}
+                                <span className="composer-model-label">
+                                    {Fmt.resolveFriendlyModelLabel(activeDriver, selectedModel)}
+                                </span>
+                                {reasoningEffort && reasoningEffort !== "none" && (
+                                    <span className="composer-effort-tag">
+                                        {Fmt.formatReasoningEffortLabel(reasoningEffort)}
+                                    </span>
+                                )}
+                                <Ic.ChevronDownIcon
+                                    size={12}
+                                    className={`chevron-rot chevron-rot--down${modelOpen ? " chevron-rot--flip" : ""}`}
+                                />
                             </button>
-                        )}
-                        <button
-                            type="button"
-                            className="composer-circle-btn composer-circle-btn--send"
-                            aria-label={
-                                isRunning && primaryRunMode === "steer"
-                                    ? t("Steer run")
-                                    : t("Send message")
-                            }
-                            title={
-                                isRunning && primaryRunMode === "steer"
-                                    ? t("Steer active run ({key})", { key: sendKeyHint })
-                                    : isRunning
-                                      ? t("Queue follow-up ({key})", { key: sendKeyHint })
-                                      : t("Send message ({key})", { key: sendKeyHint })
-                            }
-                            disabled={!canSubmit}
-                            onClick={() => submit(isRunning ? primaryRunMode : "followUp")}
-                        >
-                            <Ic.ArrowUpIcon size={15} />
-                        </button>
+                        </div>
+                        <div className="composer-inner-right">
+                            {isRunning && draft.trim() && (
+                                <span className="composer-steer-hint">
+                                    {primaryRunMode === "steer"
+                                        ? t("{send} to steer · {alt} to queue", {
+                                              send: sendKeyHint,
+                                              alt: altKeyHint,
+                                          })
+                                        : canSteer
+                                          ? t("{send} to queue · {alt} to steer", {
+                                                send: sendKeyHint,
+                                                alt: altKeyHint,
+                                            })
+                                          : t("{send} to queue", { send: sendKeyHint })}
+                                </span>
+                            )}
+                            {isRunning && (
+                                <button
+                                    type="button"
+                                    className="composer-circle-btn composer-circle-btn--stop"
+                                    aria-label={t("Stop active run")}
+                                    title={t("Stop active run")}
+                                    onClick={onAbort}
+                                >
+                                    <Ic.StopIcon size={12} />
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                className="composer-circle-btn composer-circle-btn--send"
+                                aria-label={
+                                    isRunning && primaryRunMode === "steer"
+                                        ? t("Steer run")
+                                        : t("Send message")
+                                }
+                                title={
+                                    isRunning && primaryRunMode === "steer"
+                                        ? t("Steer active run ({key})", { key: sendKeyHint })
+                                        : isRunning
+                                          ? t("Queue follow-up ({key})", { key: sendKeyHint })
+                                          : t("Send message ({key})", { key: sendKeyHint })
+                                }
+                                disabled={!canSubmit}
+                                onClick={() => submit(isRunning ? primaryRunMode : "followUp")}
+                            >
+                                <Ic.ArrowUpIcon size={15} />
+                            </button>
+                        </div>
                     </div>
                 </div>
             </div>
+
+            {mobileSheetOpen && (
+                <>
+                    <div
+                        className="composer-mobile-sheet-backdrop"
+                        data-testid="composer-mobile-sheet-backdrop"
+                        aria-hidden="true"
+                        onClick={() => setMobileSheetOpen(false)}
+                    />
+                    <div
+                        className="composer-mobile-sheet"
+                        role="dialog"
+                        aria-label={t("Composer options")}
+                        data-testid="composer-mobile-sheet"
+                    >
+                        <div className="composer-mobile-sheet-handle" aria-hidden="true" />
+                        <div className="composer-mobile-sheet-head">
+                            <span className="composer-mobile-sheet-title">
+                                {t("Composer options")}
+                            </span>
+                            <button
+                                type="button"
+                                className="composer-mobile-sheet-close"
+                                aria-label={t("Close")}
+                                onClick={() => setMobileSheetOpen(false)}
+                            >
+                                <Ic.XIcon size={15} />
+                            </button>
+                        </div>
+
+                        {(onUploadAttachment ||
+                            draft.trim() ||
+                            hasStash ||
+                            (leftActionLabel && onLeftAction)) && (
+                            <div className="composer-mobile-sheet-section">
+                                <div className="composer-mobile-sheet-quick">
+                                    {onUploadAttachment && (
+                                        <button
+                                            type="button"
+                                            className="composer-mobile-quick-btn"
+                                            data-testid="mobile-sheet-attach-btn"
+                                            disabled={disabled}
+                                            onClick={() => {
+                                                setMobileSheetOpen(false);
+                                                fileRef.current?.click();
+                                            }}
+                                        >
+                                            <Ic.PaperclipIcon size={15} />
+                                            <span>{t("Attach file")}</span>
+                                        </button>
+                                    )}
+                                    {(draft.trim() || hasStash) && (
+                                        <button
+                                            type="button"
+                                            className={`composer-mobile-quick-btn${hasStash ? " composer-mobile-quick-btn--accent" : ""}`}
+                                            data-testid="mobile-sheet-stash-btn"
+                                            disabled={disabled}
+                                            onClick={() => {
+                                                toggleStash();
+                                                setMobileSheetOpen(false);
+                                            }}
+                                        >
+                                            <Ic.ArchiveIcon size={15} />
+                                            <span>{stashLabel}</span>
+                                        </button>
+                                    )}
+                                    {leftActionLabel && onLeftAction && (
+                                        <button
+                                            type="button"
+                                            className="composer-mobile-quick-btn"
+                                            data-testid="mobile-sheet-left-action-btn"
+                                            disabled={disabled}
+                                            onClick={() => {
+                                                setMobileSheetOpen(false);
+                                                onLeftAction();
+                                            }}
+                                        >
+                                            <Ic.FolderPlusIcon size={15} />
+                                            <span>{leftActionLabel}</span>
+                                        </button>
+                                    )}
+                                </div>
+                            </div>
+                        )}
+
+                        <div className="composer-mobile-sheet-section">
+                            <div className="composer-mobile-sheet-label">
+                                {t("Model & Thinking")}
+                            </div>
+                            <button
+                                type="button"
+                                className="composer-mobile-model-row"
+                                data-model-picker-trigger="true"
+                                data-testid="mobile-sheet-model-btn"
+                                disabled={disabled}
+                                onClick={() => {
+                                    setMobileSheetOpen(false);
+                                    setPermOpen(false);
+                                    setModelOpen(true);
+                                    onModelPickerOpenChange?.(true);
+                                }}
+                            >
+                                <span className="composer-mobile-model-row-left">
+                                    {activeDriver && (
+                                        <Ic.ProviderGlyph
+                                            driver={activeDriver.config.driver}
+                                            hint={`${activeDriver.config.name} ${activeDriver.config.command ?? ""}`}
+                                            accountTag={activeDriver.config.accountTag}
+                                            size={16}
+                                        />
+                                    )}
+                                    <span className="composer-mobile-model-name">
+                                        {Fmt.resolveFriendlyModelLabel(activeDriver, selectedModel)}
+                                    </span>
+                                    {reasoningEffort && reasoningEffort !== "none" && (
+                                        <span className="composer-effort-tag">
+                                            {Fmt.formatReasoningEffortLabel(reasoningEffort)}
+                                        </span>
+                                    )}
+                                </span>
+                                <Ic.ChevronRightIcon size={14} />
+                            </button>
+                        </div>
+
+                        <div className="composer-mobile-sheet-section">
+                            <div className="composer-mobile-sheet-label">
+                                {t("Environment & Branch")}
+                            </div>
+                            <div className="composer-mobile-sheet-env">
+                                {branchSlot ?? (
+                                    <div className="composer-env-meta" dir="ltr">
+                                        {worktreeBranch ? (
+                                            <Ic.GitBranchIcon size={13} />
+                                        ) : (
+                                            <Ic.FolderIcon size={13} />
+                                        )}
+                                        <span>{instanceName}</span>
+                                        <span className="meta-dot">·</span>
+                                        <span>{worktreeBranch ?? t("Local copy")}</span>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+
+                        <div
+                            className="composer-mobile-sheet-section"
+                            data-testid="mobile-sheet-permissions"
+                        >
+                            <div className="composer-mobile-sheet-label">{t("Permissions")}</div>
+                            <div
+                                className="composer-perm-segmented composer-perm-segmented--4"
+                                role="radiogroup"
+                                aria-label={t("Approval profile")}
+                            >
+                                {MOBILE_APPROVAL_OPTS.map(([val, label, icon]) => {
+                                    const sel = approvalProfile === val;
+                                    return (
+                                        <button
+                                            key={val}
+                                            type="button"
+                                            role="radio"
+                                            aria-checked={sel}
+                                            className={`composer-perm-seg-btn${sel ? " composer-perm-seg-btn--active" : ""}`}
+                                            onClick={() => onChangeApprovalProfile(val)}
+                                        >
+                                            <span className="composer-perm-seg-icon">{icon}</span>
+                                            <span className="composer-perm-seg-label">
+                                                {t(label)}
+                                            </span>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                            <div className="composer-mobile-sheet-label">{t("DevShell Tools")}</div>
+                            <div
+                                className="composer-perm-segmented composer-perm-segmented--3"
+                                role="radiogroup"
+                                aria-label={t("DevShell tools mode")}
+                            >
+                                {MOBILE_EXEC_OPTS.map(([val, label, icon]) => {
+                                    const sel = executionMode === val;
+                                    const dis = val === "devshell-strict" && !supportsStrictMode;
+                                    return (
+                                        <button
+                                            key={val}
+                                            type="button"
+                                            role="radio"
+                                            aria-checked={sel}
+                                            disabled={dis}
+                                            className={`composer-perm-seg-btn${sel ? " composer-perm-seg-btn--active" : ""}${dis ? " composer-perm-seg-btn--disabled" : ""}`}
+                                            onClick={() => !dis && onChangeExecutionMode(val)}
+                                        >
+                                            <span className="composer-perm-seg-icon">{icon}</span>
+                                            <span className="composer-perm-seg-label">
+                                                {t(label)}
+                                            </span>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                            {isRemoteWorkspace && executionMode === "devshell-disabled" && (
+                                <div className="composer-perm-warning" role="status">
+                                    <Ic.ShieldAlertIcon
+                                        size={13}
+                                        className="composer-perm-warning-icon"
+                                    />
+                                    <span>
+                                        {t(
+                                            "Remote workspace: DevShell off disables remote file/shell access.",
+                                        )}
+                                    </span>
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                </>
+            )}
 
             <div className="composer-below-row">
                 <div className="composer-below-left">

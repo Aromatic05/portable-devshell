@@ -201,6 +201,7 @@ SearchIcon=15:c:11,11,7.2|M20 20L16.2 16.2
 PlusIcon=15:M12 5V19M5 12H19
 SunIcon=15:c:12,12,4|M12 2.5V4.5M12 19.5V21.5M4.93 4.93L6.34 6.34M17.66 17.66L19.07 19.07M2.5 12H4.5M19.5 12H21.5M4.93 19.07L6.34 17.66M17.66 6.34L19.07 4.93
 MoonIcon=15:M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z
+ChevronLeftIcon=15:M15 6L9 12L15 18
 ChevronRightIcon=14:M9 6L15 12L9 18
 ChevronDownIcon=14:M6 9L12 15L18 9
 ChevronUpIcon=14:M6 15L12 9L18 15
@@ -229,6 +230,8 @@ FilterIcon=15:M3.5 5H20.5L14 12.5V18.5L10 20.5V12.5L3.5 5Z
 GlobeIcon=16:c:12,12,9|M3.5 12H20.5M12 3C14.8 5.8 14.8 18.2 12 21M12 3C9.2 5.8 9.2 18.2 12 21
 SmartphoneIcon=15:r:6,2.8,12,18.4,2.4|M11 18H13
 MoreHorizontalIcon=14:c:5.5,12,1.4,currentColor|c:12,12,1.4,currentColor|c:18.5,12,1.4,currentColor
+MoreVerticalIcon=15:c:12,5.5,1.4,currentColor|c:12,12,1.4,currentColor|c:12,18.5,1.4,currentColor
+LayersIcon=15:M12 3L3 8L12 13L21 8L12 3Z|M3 13L12 18L21 13|M3 17.5L12 22.5L21 17.5
 PinIcon=13:M8.5 3.5H15.5L14.2 9.5L17 12.5V14H12.5V20.5H11.5V14H7V12.5L9.8 9.5L8.5 3.5Z
 PaperclipIcon=15:M21 11.5L11.8 20.7A5.5 5.5 0 0 1 4 12.9L13.2 3.7A3.6 3.6 0 0 1 18.3 8.8L9.1 18A1.8 1.8 0 0 1 6.5 15.5L15 7
 CommandIcon=15:M9 9H6.5A2.5 2.5 0 1 1 9 6.5V17.5A2.5 2.5 0 1 1 6.5 15H17.5A2.5 2.5 0 1 1 15 17.5V6.5A2.5 2.5 0 1 1 17.5 9H9Z
@@ -274,6 +277,7 @@ export const {
     PlusIcon,
     SunIcon,
     MoonIcon,
+    ChevronLeftIcon,
     ChevronRightIcon,
     ChevronDownIcon,
     ChevronUpIcon,
@@ -302,6 +306,8 @@ export const {
     GlobeIcon,
     SmartphoneIcon,
     MoreHorizontalIcon,
+    MoreVerticalIcon,
+    LayersIcon,
     PinIcon,
     PaperclipIcon,
     CommandIcon,

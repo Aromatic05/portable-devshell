@@ -398,6 +398,8 @@ export function ChatView(p: ChatViewProps) {
     const [handoffPickerOpen, setHandoffPickerOpen] = useState(false);
     const [handoffFilter, setHandoffFilter] = useState("");
     const handoffPickerRef = useRef<HTMLDivElement | null>(null);
+    const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+    const mobileMenuRef = useRef<HTMLDivElement | null>(null);
 
     const stageRef = useRef<HTMLDivElement | null>(null);
     const transcriptRef = useRef<HTMLDivElement | null>(null);
@@ -553,7 +555,28 @@ export function ChatView(p: ChatViewProps) {
         setActiveTurnKey(undefined);
         setHandoffPickerOpen(false);
         setHandoffFilter("");
+        setMobileMenuOpen(false);
     }, [activeId]);
+    useEffect(() => {
+        if (!mobileMenuOpen) return undefined;
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key === "Escape") {
+                e.stopPropagation();
+                setMobileMenuOpen(false);
+            }
+        };
+        const onDown = (e: MouseEvent) => {
+            if (mobileMenuRef.current && !mobileMenuRef.current.contains(e.target as Node)) {
+                setMobileMenuOpen(false);
+            }
+        };
+        document.addEventListener("keydown", onKey, true);
+        document.addEventListener("mousedown", onDown);
+        return () => {
+            document.removeEventListener("keydown", onKey, true);
+            document.removeEventListener("mousedown", onDown);
+        };
+    }, [mobileMenuOpen]);
     useEffect(() => {
         if (!handoffPickerOpen) return undefined;
         const onKey = (e: KeyboardEvent) => {
@@ -975,10 +998,11 @@ export function ChatView(p: ChatViewProps) {
         <>
             <IconBtn
                 label={t("Open sidebar")}
-                className="mobile-only"
+                className="mobile-only topbar-sidebar-btn"
                 onClick={onToggleMobileSidebar}
             >
-                <Ic.MenuIcon size={16} />
+                <Ic.MenuIcon size={16} className="topbar-menu-icon" />
+                <Ic.ChevronLeftIcon size={17} className="topbar-back-icon" />
             </IconBtn>
             {sidebarCollapsed && (
                 <IconBtn
@@ -1237,6 +1261,44 @@ export function ChatView(p: ChatViewProps) {
     const pendingToHint = activeDriver
         ? `${activeDriver.config.name} ${activeDriver.config.command ?? ""}`
         : activeThread.driverInstanceId;
+    const inboxPendingCount = pendingApprovals.length + pendingQuestions.length;
+    const hasInboxAttention =
+        inboxPendingCount > 0 ||
+        allThreads.some(
+            (th) => th.lifecycle !== "archived" && (th.runState === "failed" || th.unread === true),
+        );
+    const sheetActivityCount = diffFiles.length + threadApprovals.length + threadQuestions.length;
+    const [mobileStatusLabel, mobileStatusDot]: [string, string | undefined] =
+        connectionState === "connecting"
+            ? [t("Connecting..."), "status-dot status-dot--waiting"]
+            : connectionState === "reconnecting"
+              ? [t("Reconnecting..."), "status-dot status-dot--waiting"]
+              : connectionState === "auth_failed"
+                ? [t("Auth required"), "status-dot status-dot--failed"]
+                : connectionState !== "connected"
+                  ? [t("Offline"), "status-dot status-dot--failed"]
+                  : isRunning
+                    ? [t("Running..."), "status-dot status-dot--running"]
+                    : threadApprovals.length > 0
+                      ? [
+                            t("{count} pending", { count: threadApprovals.length }),
+                            "status-dot status-dot--waiting",
+                        ]
+                      : [activeThread.target.instance, undefined];
+    const mobileSubInner = (
+        <>
+            <span className="topbar-mobile-sub-proj">{projName}</span>
+            {mobileStatusLabel && (
+                <>
+                    <span className="meta-dot" aria-hidden="true">
+                        ·
+                    </span>
+                    {mobileStatusDot && <span className={mobileStatusDot} aria-hidden="true" />}
+                    <span className="topbar-mobile-sub-status">{mobileStatusLabel}</span>
+                </>
+            )}
+        </>
+    );
 
     return (
         <main className="chat-workspace">
@@ -1254,15 +1316,38 @@ export function ChatView(p: ChatViewProps) {
                             <span className="topbar-project-name">{projName}</span>
                         </button>
                     ) : (
-                        <Monogram name={projName} />
+                        <span className="topbar-project-monogram-solo">
+                            <Monogram name={projName} />
+                        </span>
                     )}
                     <div className="topbar-title-group" title={activeThread.path}>
                         <span className="topbar-sep" aria-hidden="true">
                             /
                         </span>
-                        <span className="topbar-thread-title" dir="auto">
-                            {activeThread.title}
-                        </span>
+                        <div className="topbar-title-stack">
+                            <span className="topbar-thread-title" dir="auto">
+                                {activeThread.title}
+                            </span>
+                            {activeProject ? (
+                                <button
+                                    type="button"
+                                    className="topbar-mobile-sub"
+                                    data-testid="topbar-mobile-sub"
+                                    title={t("Open Project Settings for {name}", {
+                                        name: projName,
+                                    })}
+                                    onClick={() =>
+                                        onOpenProjectSettings(activeProject.id, "general")
+                                    }
+                                >
+                                    {mobileSubInner}
+                                </button>
+                            ) : (
+                                <span className="topbar-mobile-sub" data-testid="topbar-mobile-sub">
+                                    {mobileSubInner}
+                                </span>
+                            )}
+                        </div>
                     </div>
                     <button
                         type="button"
@@ -1286,6 +1371,7 @@ export function ChatView(p: ChatViewProps) {
                     {isRunning && (
                         <Btn
                             variant="danger"
+                            className="topbar-stop-btn"
                             aria-label={t("Stop run")}
                             icon={<Ic.StopIcon size={11} />}
                             onClick={() => onAbortThread(activeThread.id)}
@@ -1307,6 +1393,7 @@ export function ChatView(p: ChatViewProps) {
                     <IconBtn
                         label={t("Command palette")}
                         title={t("Command palette (⌘K)")}
+                        className="topbar-desktop-action"
                         onClick={onOpenCommandPalette}
                     >
                         <Ic.CommandIcon size={15} />
@@ -1350,6 +1437,168 @@ export function ChatView(p: ChatViewProps) {
                                 <span className="topbar-diff-dot" aria-hidden="true" />
                             )}
                         </IconBtn>
+                    </div>
+                    <div className="topbar-mobile-actions">
+                        <button
+                            type="button"
+                            className={`topbar-mobile-sheet-pill${sheetOpen ? " topbar-mobile-sheet-pill--active" : ""}`}
+                            data-testid="mobile-sheet-pill"
+                            aria-label={t("Workspace activity")}
+                            aria-pressed={sheetOpen}
+                            onClick={onToggleSheet}
+                        >
+                            <Ic.LayersIcon size={15} />
+                            {sheetActivityCount > 0 && (
+                                <span className="topbar-mobile-sheet-count tabular-nums">
+                                    {sheetActivityCount > 99 ? "99+" : sheetActivityCount}
+                                </span>
+                            )}
+                        </button>
+                        <div ref={mobileMenuRef} className="topbar-mobile-more-wrap">
+                            <button
+                                type="button"
+                                className={`topbar-mobile-more-btn${mobileMenuOpen ? " topbar-mobile-more-btn--open" : ""}`}
+                                data-testid="mobile-header-more-btn"
+                                aria-label={t("More options")}
+                                aria-expanded={mobileMenuOpen}
+                                aria-haspopup="menu"
+                                onClick={() => setMobileMenuOpen((prev) => !prev)}
+                            >
+                                <Ic.MoreVerticalIcon size={16} />
+                                {hasInboxAttention && (
+                                    <span
+                                        className={`topbar-mobile-attention-dot${inboxPendingCount > 0 ? " topbar-mobile-attention-dot--pending" : ""}`}
+                                        aria-hidden="true"
+                                    />
+                                )}
+                            </button>
+                            {mobileMenuOpen && (
+                                <div
+                                    className="topbar-mobile-menu"
+                                    role="menu"
+                                    aria-label={t("More options")}
+                                    data-testid="mobile-header-menu"
+                                >
+                                    <button
+                                        type="button"
+                                        role="menuitem"
+                                        className="topbar-mobile-menu-item"
+                                        onClick={() => {
+                                            setMobileMenuOpen(false);
+                                            onInboxChange(!inboxOpen);
+                                        }}
+                                    >
+                                        <Ic.ShieldAlertIcon size={14} />
+                                        <span className="topbar-mobile-menu-label">
+                                            {t("Inbox")}
+                                        </span>
+                                        {inboxPendingCount > 0 && (
+                                            <span className="topbar-mobile-menu-badge tabular-nums">
+                                                {inboxPendingCount}
+                                            </span>
+                                        )}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        role="menuitem"
+                                        className={`topbar-mobile-menu-item${detailsOpen ? " topbar-mobile-menu-item--active" : ""}`}
+                                        onClick={() => {
+                                            setMobileMenuOpen(false);
+                                            if (!detailsOpen) setInboxOpen(false);
+                                            onToggleDetails();
+                                        }}
+                                    >
+                                        <Ic.ListDetailsIcon size={14} />
+                                        <span className="topbar-mobile-menu-label">
+                                            {t("Thread details")}
+                                        </span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        role="menuitem"
+                                        className={`topbar-mobile-menu-item${terminalOpen ? " topbar-mobile-menu-item--active" : ""}`}
+                                        onClick={() => {
+                                            setMobileMenuOpen(false);
+                                            onToggleTerminal();
+                                        }}
+                                    >
+                                        <Ic.PanelBottomIcon size={14} />
+                                        <span className="topbar-mobile-menu-label">
+                                            {t("Terminal drawer")}
+                                        </span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        role="menuitem"
+                                        className="topbar-mobile-menu-item"
+                                        onClick={() => {
+                                            setMobileMenuOpen(false);
+                                            onOpenCommandPalette();
+                                        }}
+                                    >
+                                        <Ic.CommandIcon size={14} />
+                                        <span className="topbar-mobile-menu-label">
+                                            {t("Command palette")}
+                                        </span>
+                                    </button>
+                                    <div className="topbar-mobile-menu-divider" />
+                                    <button
+                                        type="button"
+                                        role="menuitem"
+                                        className="topbar-mobile-menu-item"
+                                        onClick={() => {
+                                            onCopyPath(activeThread.path);
+                                            markCopiedPath(activeThread.path);
+                                            setMobileMenuOpen(false);
+                                        }}
+                                    >
+                                        {copiedPath ? (
+                                            <Ic.CheckIcon size={14} />
+                                        ) : (
+                                            <Ic.CopyIcon size={14} />
+                                        )}
+                                        <span className="topbar-mobile-menu-label">
+                                            {copiedPath ? t("Copied") : t("Copy Path")}
+                                        </span>
+                                    </button>
+                                    {activeProject && (
+                                        <button
+                                            type="button"
+                                            role="menuitem"
+                                            className="topbar-mobile-menu-item"
+                                            onClick={() => {
+                                                setMobileMenuOpen(false);
+                                                onOpenProjectSettings(activeProject.id, "general");
+                                            }}
+                                        >
+                                            <Ic.SettingsIcon size={14} />
+                                            <span className="topbar-mobile-menu-label">
+                                                {t("Project Settings")}
+                                            </span>
+                                        </button>
+                                    )}
+                                    {isRunning && (
+                                        <>
+                                            <div className="topbar-mobile-menu-divider" />
+                                            <button
+                                                type="button"
+                                                role="menuitem"
+                                                className="topbar-mobile-menu-item topbar-mobile-menu-item--danger"
+                                                onClick={() => {
+                                                    setMobileMenuOpen(false);
+                                                    onAbortThread(activeThread.id);
+                                                }}
+                                            >
+                                                <Ic.StopIcon size={13} />
+                                                <span className="topbar-mobile-menu-label">
+                                                    {t("Stop run")}
+                                                </span>
+                                            </button>
+                                        </>
+                                    )}
+                                </div>
+                            )}
+                        </div>
                     </div>
                 </div>
             </header>

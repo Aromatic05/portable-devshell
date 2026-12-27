@@ -929,7 +929,7 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
                                 className={`model-quick-chip${gen.defaultModel === m.id ? " model-quick-chip--active" : ""}`}
                                 onClick={() => editGen({ defaultModel: m.id })}
                             >
-                                <span>{m.label ?? m.id}</span>
+                                <span className="model-quick-chip-label">{m.label ?? m.id}</span>
                                 {m.contextWindow !== undefined && (
                                     <span className="tabular-nums">
                                         {Fmt.formatCompactNumber(m.contextWindow)}
@@ -987,7 +987,11 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
                 <Monogram name={name} lg />
                 <div className="project-settings-hero-copy">
                     <div className="project-settings-hero-name">{name}</div>
-                    <div className="project-settings-hero-sub mono" dir="ltr">
+                    <div
+                        className="project-settings-hero-sub mono"
+                        dir="ltr"
+                        title={`${gen.instance}:${gen.path}`}
+                    >
                         {gen.instance}:{gen.path}
                     </div>
                 </div>
