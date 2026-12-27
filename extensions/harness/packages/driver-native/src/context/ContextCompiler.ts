@@ -288,12 +288,25 @@ function groupHistory(
         const blocks: CompiledReasoningBlock[] = [];
         let reasoning: string | undefined;
         let gKey = getMeta(it)?.groupKey;
+        const seenBlocks = new Set<string>();
         const addMeta = (m?: AssistantStepReplayMetadata, join = true) => {
-            if (m?.thinkingBlocks) blocks.push(...m.thinkingBlocks);
+            if (m?.thinkingBlocks) {
+                const addedKeys: string[] = [];
+                for (const b of m.thinkingBlocks) {
+                    const key = JSON.stringify(b);
+                    if (!seenBlocks.has(key)) {
+                        addedKeys.push(key);
+                        blocks.push(b);
+                    }
+                }
+                for (const key of addedKeys) seenBlocks.add(key);
+            }
             if (m?.reasoningContent)
                 reasoning =
                     reasoning && join
-                        ? `${reasoning}\n${m.reasoningContent}`
+                        ? reasoning === m.reasoningContent
+                            ? reasoning
+                            : `${reasoning}\n${m.reasoningContent}`
                         : (reasoning ?? m.reasoningContent);
         };
         if (it.kind === "thinking") {
@@ -330,7 +343,7 @@ function groupHistory(
             if (c.kind !== "tool_call" || c.turnId !== it.turnId || !sameGrp(gKey, cm?.groupKey))
                 break;
             gKey ??= cm?.groupKey;
-            if (it.kind !== "thinking") addMeta(cm, false);
+            addMeta(cm, false);
             tools.push(c);
             i += 1;
         }

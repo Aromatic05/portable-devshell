@@ -71,6 +71,7 @@ export interface ModelStreamRequest {
     threadId?: string;
     maxTokens?: number;
     promptCacheTtl?: "5m" | "1h";
+    idleTimeoutMs?: number;
     signal: AbortSignal;
 }
 export interface ModelChannel {

@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import {
     FinishReason,
     GoogleGenAI,
@@ -12,6 +14,7 @@ import type * as C from "@portable-devshell/harness-contracts";
 import * as Core from "@portable-devshell/harness-driver-core";
 
 import * as E from "../ModelErrors.js";
+import { withStreamIdleTimeout } from "./StreamIdle.js";
 import {
     ABORT_MSG,
     blkChunk,
@@ -132,6 +135,8 @@ function buildGeminiRequest(
                     text: m.content,
                     ...(textSig ? { thoughtSignature: textSig } : {}),
                 });
+            } else if (textSig) {
+                parts.push({ text: "", thoughtSignature: textSig });
             }
             for (const c of m.toolCalls ?? []) {
                 callIdToName.set(c.id, c.name);
@@ -267,9 +272,14 @@ export class GoogleGeminiChannel implements ModelChannel {
     async *stream(req: ModelStreamRequest): AsyncIterable<ModelStreamChunk> {
         if (req.signal.aborted) throw E.createAbortError(req.signal, ABORT_MSG);
         const { contents, config } = buildGeminiRequest(req, this.cfg.thinkingBudgetTokens);
+        const idleCtrl = new AbortController();
+        const streamSignal = AbortSignal.any([req.signal, idleCtrl.signal]);
         let streamStarted = false;
         try {
-            const sdkStream = await this.openStreamWithRetry(req, contents, config);
+            const sdkStream = await this.openStreamWithRetry(req, contents, {
+                ...config,
+                abortSignal: streamSignal,
+            });
             streamStarted = true;
             let thoughtText = "";
             let thoughtSig = "";
@@ -290,12 +300,22 @@ export class GoogleGeminiChannel implements ModelChannel {
                 return chunk;
             };
 
-            for await (const resp of sdkStream) {
+            const guardedStream = withStreamIdleTimeout(
+                sdkStream,
+                req.idleTimeoutMs ?? this.cfg.idleTimeoutMs,
+                req.signal,
+                idleCtrl,
+            );
+            for await (const resp of guardedStream) {
                 if (req.signal.aborted) throw E.createAbortError(req.signal, ABORT_MSG);
                 if (resp.usageMetadata) lastUsage = resp.usageMetadata;
                 const cand = resp.candidates?.[0];
                 for (const part of cand?.content?.parts ?? []) {
                     if (part.thought) {
+                        if (thoughtSig && (part.text || part.thoughtSignature)) {
+                            const tb = flushThought();
+                            if (tb) yield tb;
+                        }
                         if (part.text) {
                             thoughtText += part.text;
                             yield thkChunk(part.text);
@@ -304,7 +324,9 @@ export class GoogleGeminiChannel implements ModelChannel {
                     } else if (part.functionCall) {
                         const tb = flushThought();
                         if (tb) yield tb;
-                        const callId = part.functionCall.id || `gemini_call_${++callSeq}`;
+                        const callId =
+                            part.functionCall.id ||
+                            `gemini_call_${randomUUID().slice(0, 8)}_${++callSeq}`;
                         if (part.thoughtSignature) {
                             yield blkChunk({
                                 type: "thinking",
@@ -335,6 +357,15 @@ export class GoogleGeminiChannel implements ModelChannel {
                                 providerData: { provider: "google-gemini", kind: "text" },
                             });
                         }
+                    } else if (part.thoughtSignature) {
+                        const tb = flushThought();
+                        if (tb) yield tb;
+                        yield blkChunk({
+                            type: "thinking",
+                            thinking: "",
+                            signature: part.thoughtSignature,
+                            providerData: { provider: "google-gemini", kind: "text" },
+                        });
                     }
                 }
                 const finish = cand?.finishReason;
@@ -360,6 +391,13 @@ export class GoogleGeminiChannel implements ModelChannel {
             }
             yield DONE_CHUNK;
         } catch (err: unknown) {
+            if (
+                idleCtrl.signal.aborted &&
+                !req.signal.aborted &&
+                idleCtrl.signal.reason instanceof E.ModelProviderError
+            ) {
+                throw idleCtrl.signal.reason;
+            }
             throw E.classifySdkError("Google Gemini API", err, {
                 signal: req.signal,
                 streamStarted,

@@ -10,6 +10,7 @@ import {
     markStrictModeDisabled,
     toStrictToolSchema,
 } from "../loop/StrictSchema.js";
+import { withStreamIdleTimeout } from "./StreamIdle.js";
 import {
     ABORT_MSG,
     blkChunk,
@@ -245,10 +246,12 @@ export class AnthropicMessagesChannel implements ModelChannel {
                 { useStrictTools: !disableStrict },
             );
             let streamStarted = false;
+            const idleCtrl = new AbortController();
+            const streamSignal = AbortSignal.any([req.signal, idleCtrl.signal]);
             try {
                 const sdkStream = await this.client.messages.create(
                     payload as unknown as Anthropic.Messages.MessageCreateParamsStreaming,
-                    { signal: req.signal },
+                    { signal: streamSignal },
                 );
                 streamStarted = true;
                 if (strictFallbackAttempted) markStrictModeDisabled(strictKey);
@@ -272,7 +275,13 @@ export class AnthropicMessagesChannel implements ModelChannel {
                         cacheRead,
                         cacheCreate,
                     );
-                for await (const raw of sdkStream) {
+                const guardedStream = withStreamIdleTimeout(
+                    sdkStream,
+                    req.idleTimeoutMs ?? this.cfg.idleTimeoutMs,
+                    req.signal,
+                    idleCtrl,
+                );
+                for await (const raw of guardedStream) {
                     const p = raw as unknown as Record<string, unknown>;
                     const ev = asString(p.type) ?? "";
                     const idx = asNumber(p.index) ?? 0;
@@ -363,6 +372,13 @@ export class AnthropicMessagesChannel implements ModelChannel {
                     );
                 return;
             } catch (err: unknown) {
+                if (
+                    idleCtrl.signal.aborted &&
+                    !req.signal.aborted &&
+                    idleCtrl.signal.reason instanceof E.ModelProviderError
+                ) {
+                    throw idleCtrl.signal.reason;
+                }
                 const classified = E.classifySdkError("Anthropic Messages API", err, {
                     signal: req.signal,
                     streamStarted,

@@ -3,6 +3,7 @@ export * from "./NativeDriver.js";
 export * from "./channel/AnthropicChannel.js";
 export * from "./channel/GoogleGeminiChannel.js";
 export * from "./channel/OpenAiChannel.js";
+export * from "./channel/StreamIdle.js";
 export type {
     CompiledContentPart,
     CompiledImagePart,

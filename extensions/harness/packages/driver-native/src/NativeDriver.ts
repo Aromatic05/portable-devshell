@@ -350,13 +350,38 @@ export class NativeDriver implements Core.EngineDriver {
         if (cachedMeta) {
             for (const [k, v] of cachedMeta) t.meta.set(k, v);
         }
+        const asstIdxByTurn = new Map<string, number>();
+        const thinkIdxByTurn = new Map<string, number>();
         for (const item of ctx.history) {
-            if ((item.kind === "thinking" || item.kind === "tool_call") && item.replayMeta) {
-                const hydrated = deserializeReplayMetadata(item.replayMeta);
-                if (hydrated) t.meta.set(item.id, hydrated);
-            } else if (item.kind === "tool_call" && cachedMeta && !t.meta.has(item.id)) {
-                const byCallId = cachedMeta.get(`toolCall:${item.callId}`);
-                if (byCallId) t.meta.set(item.id, byCallId);
+            if (item.kind === "assistant_message") {
+                const asstIdx = asstIdxByTurn.get(item.turnId) ?? 0;
+                asstIdxByTurn.set(item.turnId, asstIdx + 1);
+                if (cachedMeta && !t.meta.has(item.id)) {
+                    const byTurnAsst = cachedMeta.get(`asst:${item.turnId}:${asstIdx}`);
+                    if (byTurnAsst) t.meta.set(item.id, byTurnAsst);
+                }
+                continue;
+            }
+            if (item.kind === "thinking") {
+                const thinkIdx = item.text.length > 0 ? (thinkIdxByTurn.get(item.turnId) ?? 0) : -1;
+                if (thinkIdx >= 0) thinkIdxByTurn.set(item.turnId, thinkIdx + 1);
+                if (item.replayMeta) {
+                    const hydrated = deserializeReplayMetadata(item.replayMeta);
+                    if (hydrated) t.meta.set(item.id, hydrated);
+                } else if (thinkIdx >= 0 && cachedMeta && !t.meta.has(item.id)) {
+                    const byTurnThink = cachedMeta.get(`think:${item.turnId}:${thinkIdx}`);
+                    if (byTurnThink) t.meta.set(item.id, byTurnThink);
+                }
+                continue;
+            }
+            if (item.kind === "tool_call") {
+                if (item.replayMeta) {
+                    const hydrated = deserializeReplayMetadata(item.replayMeta);
+                    if (hydrated) t.meta.set(item.id, hydrated);
+                } else if (cachedMeta && !t.meta.has(item.id)) {
+                    const byCallId = cachedMeta.get(`toolCall:${item.callId}`);
+                    if (byCallId) t.meta.set(item.id, byCallId);
+                }
             }
         }
         let finalText = "";
@@ -540,7 +565,13 @@ export class NativeDriver implements Core.EngineDriver {
                 if (out.asstText) {
                     finalText = out.asstText;
                     addStep(t, { kind: "assistant_message", id: out.asstId, text: out.asstText });
-                    t.meta.set(out.asstId, { groupKey });
+                    t.meta.set(out.asstId, {
+                        groupKey,
+                        ...Core.compactObj({
+                            thinkingBlocks: out.thinkBlocks.length ? out.thinkBlocks : undefined,
+                            reasoningContent: out.thinkText || undefined,
+                        }),
+                    });
                 }
                 if (!out.calls.length) {
                     if (t.steerQueue.length) continue;
@@ -556,7 +587,13 @@ export class NativeDriver implements Core.EngineDriver {
                                 },
                       )
                     : out.calls;
-                const loop = await runStepTools(t, calls, groupKey);
+                const loop = await runStepTools(
+                    t,
+                    calls,
+                    groupKey,
+                    out.thinkBlocks,
+                    out.thinkText || undefined,
+                );
                 if (loop.aborted) return finish("aborted");
                 if (loop.shouldRefresh && !t.toolMap.has("tool_call") && ctx.toolExecutor)
                     await loadTools();
@@ -595,10 +632,22 @@ export class NativeDriver implements Core.EngineDriver {
             }
             if (t.meta.size) {
                 const persisted = new Map(t.meta);
+                const asstIdxByTurn = new Map<string, number>();
+                const thinkIdxByTurn = new Map<string, number>();
                 for (const item of t.history) {
                     if (item.kind === "tool_call") {
                         const m = t.meta.get(item.id);
                         if (m) persisted.set(`toolCall:${item.callId}`, m);
+                    } else if (item.kind === "assistant_message") {
+                        const idx = asstIdxByTurn.get(item.turnId) ?? 0;
+                        asstIdxByTurn.set(item.turnId, idx + 1);
+                        const m = t.meta.get(item.id);
+                        if (m) persisted.set(`asst:${item.turnId}:${idx}`, m);
+                    } else if (item.kind === "thinking" && item.text.length > 0) {
+                        const idx = thinkIdxByTurn.get(item.turnId) ?? 0;
+                        thinkIdxByTurn.set(item.turnId, idx + 1);
+                        const m = t.meta.get(item.id);
+                        if (m) persisted.set(`think:${item.turnId}:${idx}`, m);
                     }
                 }
                 Core.setBoundedMapEntry(this.threadReplayMeta, ctx.thread.id, persisted, 128);

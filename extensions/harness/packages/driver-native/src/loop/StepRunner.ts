@@ -443,7 +443,13 @@ async function runTool(t: TurnState, call: PendingCall): Promise<ToolOutcome> {
             : done("failed", { errorText: Core.formatErrorMessage(err) });
     }
 }
-export async function runStepTools(t: TurnState, calls: readonly PendingCall[], groupKey: string) {
+export async function runStepTools(
+    t: TurnState,
+    calls: readonly PendingCall[],
+    groupKey: string,
+    stepThinkingBlocks?: readonly CompiledReasoningBlock[],
+    stepReasoningContent?: string,
+) {
     const { emit, turnId } = t.ctx;
     let shouldRefresh = false;
     let doomMsg: string | undefined;
@@ -469,9 +475,22 @@ export async function runStepTools(t: TurnState, calls: readonly PendingCall[], 
                 : undefined;
         if (steps !== undefined) emit({ type: "plan_updated", steps });
         const id = `${turnId}:tool:${o.call.id}`;
+        const callBlocks = stepThinkingBlocks?.filter(
+            (b) =>
+                !(
+                    b.type === "thinking" &&
+                    b.providerData?.provider === "google-gemini" &&
+                    b.providerData?.kind === "functionCall" &&
+                    b.providerData?.callId !== o.call.id
+                ),
+        );
         const meta: AssistantStepReplayMetadata = {
             groupKey,
-            ...Core.compactObj({ toolCallItemId: o.call.itemId }),
+            ...Core.compactObj({
+                toolCallItemId: o.call.itemId,
+                thinkingBlocks: callBlocks?.length ? callBlocks : undefined,
+                reasoningContent: stepReasoningContent || undefined,
+            }),
         };
         const replayMeta = serializeReplayMetadata(meta);
         addStep(t, {

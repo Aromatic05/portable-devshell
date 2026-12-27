@@ -10,6 +10,7 @@ import {
     markStrictModeDisabled,
     toStrictToolSchema,
 } from "../loop/StrictSchema.js";
+import { withStreamIdleTimeout } from "./StreamIdle.js";
 import {
     ABORT_MSG,
     blkChunk,
@@ -279,16 +280,32 @@ export class OpenAiResponsesChannel implements ModelChannel {
                 useStrictTools: !disableStrict,
             });
             let streamStarted = false;
+            const idleCtrl = new AbortController();
+            const streamSignal = AbortSignal.any([req.signal, idleCtrl.signal]);
             try {
                 const sdkStream = await this.client.responses.create(
                     body as unknown as OpenAI.Responses.ResponseCreateParamsStreaming,
-                    { signal: req.signal },
+                    { signal: streamSignal },
                 );
                 streamStarted = true;
                 if (strictFallbackAttempted) markStrictModeDisabled(strictKey);
-                yield* this.consumeResponsesStream(sdkStream);
+                yield* this.consumeResponsesStream(
+                    withStreamIdleTimeout(
+                        sdkStream,
+                        req.idleTimeoutMs ?? this.cfg.idleTimeoutMs,
+                        req.signal,
+                        idleCtrl,
+                    ),
+                );
                 break;
             } catch (err: unknown) {
+                if (
+                    idleCtrl.signal.aborted &&
+                    !req.signal.aborted &&
+                    idleCtrl.signal.reason instanceof E.ModelProviderError
+                ) {
+                    throw idleCtrl.signal.reason;
+                }
                 if (req.signal.aborted || E.isAbortError(err))
                     throw E.createAbortError(req.signal, ABORT_MSG);
                 if (
@@ -485,10 +502,12 @@ export class OpenAiResponsesChannel implements ModelChannel {
                 useStrictTools: !disableStrict,
             });
             let streamStarted = false;
+            const idleCtrl = new AbortController();
+            const streamSignal = AbortSignal.any([req.signal, idleCtrl.signal]);
             try {
                 const sdkStream = await this.client.chat.completions.create(
                     body as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming,
-                    { signal: req.signal },
+                    { signal: streamSignal },
                 );
                 streamStarted = true;
                 if (strictFallbackAttempted) markStrictModeDisabled(strictKey);
@@ -516,7 +535,13 @@ export class OpenAiResponsesChannel implements ModelChannel {
                                 }),
                             ];
                         });
-                for await (const raw of sdkStream) {
+                const guardedStream = withStreamIdleTimeout(
+                    sdkStream,
+                    req.idleTimeoutMs ?? this.cfg.idleTimeoutMs,
+                    req.signal,
+                    idleCtrl,
+                );
+                for await (const raw of guardedStream) {
                     sawAnyChunk = true;
                     const p = raw as unknown as Record<string, unknown>;
                     const choice = Array.isArray(p.choices) ? asRecord(p.choices[0]) : undefined;
@@ -576,7 +601,11 @@ export class OpenAiResponsesChannel implements ModelChannel {
                             asNumber(asRecord(u.prompt_tokens_details)?.cached_tokens),
                         );
                 }
-                if (sawAnyChunk && !sawTerminal)
+                if (!sawAnyChunk)
+                    throw new E.StreamInterruptedError(
+                        "OpenAI Chat Completions stream ended with empty response",
+                    );
+                if (!sawTerminal)
                     throw new E.StreamInterruptedError(
                         "OpenAI Chat Completions stream ended before finish_reason or [DONE]",
                     );
@@ -584,6 +613,13 @@ export class OpenAiResponsesChannel implements ModelChannel {
                 yield DONE_CHUNK;
                 return;
             } catch (err: unknown) {
+                if (
+                    idleCtrl.signal.aborted &&
+                    !req.signal.aborted &&
+                    idleCtrl.signal.reason instanceof E.ModelProviderError
+                ) {
+                    throw idleCtrl.signal.reason;
+                }
                 const classified = E.classifySdkError("OpenAI Chat Completions API", err, {
                     signal: req.signal,
                     streamStarted,

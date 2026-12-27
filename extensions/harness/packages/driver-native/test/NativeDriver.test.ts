@@ -92,6 +92,7 @@ import {
     mkTool,
     names,
     nMsg,
+    NOW,
     oaiAddFn,
     oaiDone,
     oaiFn,
@@ -996,8 +997,13 @@ test("AnthropicMessagesChannel: SSE parsing, cache_control, thinking budget_toke
         image_url: "data:image/png;base64,aGVsbG8=",
     });
     const chatUser = (
-        (await cap((f) => mkOai(f, { mode: "chat" }), "gpt-5.4", sseRes([chatSse("[DONE]")])))
-            .messages as CMsg[]
+        (
+            await cap(
+                (f) => mkOai(f, { mode: "chat" }),
+                "gpt-5.4",
+                sseRes([chatD({ content: "ok" }, "stop"), chatSse("[DONE]")]),
+            )
+        ).messages as CMsg[]
     ).find((m) => m.role === "user");
     eq(chatUser?.content?.[0]?.type, "text");
     deq(chatUser?.content?.[1], {
@@ -3569,4 +3575,604 @@ test("Channels: OpenAI (Responses + Chat) and Anthropic send strict: true with 4
     ok(cachedChunks.some((c) => c.type === "text_delta" && c.delta === "Cached after success"));
     eq(failedRetryBodies.length, 5);
     eq((failedRetryBodies[4]!.tools as Array<Record<string, unknown>>)[0]?.strict, undefined);
+});
+
+test("Reliability P1-4: Gemini multi-step tool calls without provider IDs generate unique IDs and preserve all thoughtSignatures", async () => {
+    const payloads: JsonObject[] = [];
+    const responses = [
+        () =>
+            gemSse([
+                gemCand(
+                    [
+                        {
+                            functionCall: {
+                                name: "ds_file_read",
+                                args: { path: "a.ts" },
+                            },
+                            thoughtSignature: "sig_step1_a",
+                        },
+                    ],
+                    "STOP",
+                ),
+            ]),
+        () =>
+            gemSse([
+                gemCand(
+                    [
+                        {
+                            functionCall: {
+                                name: "ds_file_read",
+                                args: { path: "b.ts" },
+                            },
+                            thoughtSignature: "sig_step2_b",
+                        },
+                    ],
+                    "STOP",
+                ),
+            ]),
+        () => gemTextSse("Read both a.ts and b.ts."),
+    ];
+    const drv = seqDriver({ GEMINI_API_KEY: "gem-key" }, responses, payloads, { maxRetries: 0 });
+    const inst = mkInst({
+        apiProtocol: "google-gemini",
+        apiBaseUrl: "https://gemini.example.test",
+        model: "gemini-2.5-pro",
+    });
+    const run = await runTurn(
+        drv,
+        {
+            thread: mkThread("t-gem-p1-4", { model: "gemini-2.5-pro" }),
+            toolExecutor: mkExec([readTool], async (_name, input) => ({
+                output: `contents of ${String((input as JsonObject).path)}`,
+            })),
+        },
+        inst,
+    );
+    deq(
+        [run.res.status, run.res.assistantText, payloads.length],
+        ["completed", "Read both a.ts and b.ts.", 3],
+    );
+
+    const starts = evOf(run.events, "tool_start");
+    eq(starts.length, 2);
+    const [call1Id, call2Id] = starts.map((e) => e.callId);
+    ok(call1Id && call2Id);
+    ok(call1Id !== call2Id, `Expected distinct call IDs, got duplicate: ${call1Id}`);
+    match(call1Id, /^gemini_call_[0-9a-f]{8}_1$/u);
+    match(call2Id, /^gemini_call_[0-9a-f]{8}_1$/u);
+
+    const step3Contents = payloads[2]!.contents as Array<{
+        role: string;
+        parts: Array<Record<string, unknown>>;
+    }>;
+    const modelTurns = step3Contents.filter((c) => c.role === "model");
+    eq(modelTurns.length, 2);
+    deq(modelTurns[0]!.parts, [
+        {
+            functionCall: { id: call1Id, name: "ds_file_read", args: { path: "a.ts" } },
+            thoughtSignature: "sig_step1_a",
+        },
+    ]);
+    deq(modelTurns[1]!.parts, [
+        {
+            functionCall: { id: call2Id, name: "ds_file_read", args: { path: "b.ts" } },
+            thoughtSignature: "sig_step2_b",
+        },
+    ]);
+    const fnResps = step3Contents
+        .filter((c) => c.role === "user")
+        .flatMap((c) => c.parts)
+        .filter((p) => "functionResponse" in p)
+        .map((p) => p.functionResponse);
+    deq(fnResps, [
+        { id: call1Id, name: "ds_file_read", response: { output: "contents of a.ts" } },
+        { id: call2Id, name: "ds_file_read", response: { output: "contents of b.ts" } },
+    ]);
+});
+
+test("Reliability P2-2: SDK streaming channels enforce idleTimeoutMs across OpenAI Responses/Chat, Anthropic, Gemini, and NativeDriver", async () => {
+    const mkStalledSse = (firstChunk: string, stallMs: number, signal?: AbortSignal): Response => {
+        const enc = new TextEncoder();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        return new Response(
+            new ReadableStream<Uint8Array>({
+                start(controller) {
+                    controller.enqueue(enc.encode(firstChunk));
+                    const onAbort = () => {
+                        if (timer) clearTimeout(timer);
+                        try {
+                            controller.error(signal?.reason ?? new Error("aborted"));
+                        } catch {
+                            // Stream already closed.
+                        }
+                    };
+                    if (signal?.aborted) {
+                        onAbort();
+                        return;
+                    }
+                    signal?.addEventListener("abort", onAbort, { once: true });
+                    timer = setTimeout(() => {
+                        signal?.removeEventListener("abort", onAbort);
+                        try {
+                            controller.close();
+                        } catch {
+                            // Stream already errored.
+                        }
+                    }, stallMs);
+                    timer.unref?.();
+                },
+                cancel() {
+                    if (timer) clearTimeout(timer);
+                },
+            }),
+            { status: 200, headers: { "content-type": "text/event-stream" } },
+        );
+    };
+
+    const cases: Array<{
+        name: string;
+        model: string;
+        firstChunk: string;
+        makeChannel: (fetchImpl: FetchLike) => ModelChannel;
+    }> = [
+        {
+            name: "openai-responses",
+            model: "gpt-5.4",
+            firstChunk: evObj("response.output_text.delta", { delta: "chunk-1" }),
+            makeChannel: (fetchImpl) => mkOai(fetchImpl, { maxRetries: 0, idleTimeoutMs: 25 }),
+        },
+        {
+            name: "openai-chat",
+            model: "gpt-5.4",
+            firstChunk: chatD({ content: "chunk-1" }),
+            makeChannel: (fetchImpl) =>
+                mkOai(fetchImpl, { mode: "chat", maxRetries: 0, idleTimeoutMs: 25 }),
+        },
+        {
+            name: "anthropic-messages",
+            model: "claude-sonnet-4-6",
+            firstChunk: evObj("content_block_delta", {
+                index: 0,
+                delta: { type: "text_delta", text: "chunk-1" },
+            }),
+            makeChannel: (fetchImpl) => mkAnt(fetchImpl, { maxRetries: 0, idleTimeoutMs: 25 }),
+        },
+        {
+            name: "google-gemini",
+            model: "gemini-2.5-pro",
+            firstChunk: `data: ${JSON.stringify(gemCand([{ text: "chunk-1" }]))}\n\n`,
+            makeChannel: (fetchImpl) => mkGem(fetchImpl, { maxRetries: 0, idleTimeoutMs: 25 }),
+        },
+    ];
+
+    for (const c of cases) {
+        let seenSignal: AbortSignal | undefined;
+        const ch = c.makeChannel(async (_input, init) => {
+            seenSignal = init?.signal ?? undefined;
+            return mkStalledSse(c.firstChunk, 200, seenSignal);
+        });
+        const t0 = Date.now();
+        await assert.rejects(
+            () => drain(ch, { model: c.model }),
+            (err: unknown) =>
+                err instanceof StreamInterruptedError &&
+                err instanceof ModelProviderError &&
+                err.retryable === true &&
+                /timed out after 25ms/iu.test(err.message),
+            `Expected idle timeout on ${c.name}`,
+        );
+        const elapsed = Date.now() - t0;
+        ok(elapsed < 160, `${c.name} should abort before 200ms stall finished (took ${elapsed}ms)`);
+        eq(seenSignal?.aborted, true, `${c.name} should abort underlying fetch signal on timeout`);
+    }
+
+    // NativeDriver propagates idleTimeoutMs into SDK channels (fail when maxRetries: 0, recover when maxRetries: 1)
+    let drvAttempts = 0;
+    const drvFail = new NativeDriver({
+        env: { OPENAI_API_KEY: "sk-oai" },
+        maxRetries: 0,
+        idleTimeoutMs: 25,
+        fetchImpl: async (_input, init) => {
+            drvAttempts += 1;
+            return mkStalledSse(
+                evObj("response.output_text.delta", { delta: "stalled" }),
+                200,
+                init?.signal ?? undefined,
+            );
+        },
+    });
+    const failRun = await runTurn(
+        drvFail,
+        { thread: mkThread("t-idle-fail", { model: "gpt-5.4" }) },
+        {
+            apiProtocol: "openai-responses",
+            apiBaseUrl: "https://api.example.test/v1",
+            model: "gpt-5.4",
+        },
+    );
+    eq(drvAttempts, 1);
+    eq(failRun.res.status, "failed");
+    match(failRun.res.error ?? "", /timed out after 25ms/iu);
+
+    let recoverAttempts = 0;
+    const drvRecover = new NativeDriver({
+        env: { GEMINI_API_KEY: "gem-key" },
+        maxRetries: 1,
+        retryBaseDelayMs: 5,
+        idleTimeoutMs: 25,
+        fetchImpl: async (_input, init) => {
+            recoverAttempts += 1;
+            if (recoverAttempts === 1) {
+                return mkStalledSse(
+                    `data: ${JSON.stringify(gemCand([{ text: "stalled" }]))}\n\n`,
+                    200,
+                    init?.signal ?? undefined,
+                );
+            }
+            return gemTextSse("Recovered after idle timeout.");
+        },
+    });
+    const recRun = await runTurn(
+        drvRecover,
+        { thread: mkThread("t-idle-recover", { model: "gemini-2.5-pro" }) },
+        {
+            apiProtocol: "google-gemini",
+            apiBaseUrl: "https://gemini.example.test",
+            model: "gemini-2.5-pro",
+        },
+    );
+    eq(recoverAttempts, 2);
+    deq(
+        [recRun.res.status, recRun.res.assistantText],
+        ["completed", "Recovered after idle timeout."],
+    );
+});
+
+test("Reliability P2-3: OpenAI Chat Completions HTTP 200 empty 0-chunk stream throws retryable ModelProviderError", async () => {
+    for (const [label, resFactory] of [
+        [
+            "empty body",
+            () =>
+                new Response("", {
+                    status: 200,
+                    headers: { "content-type": "text/event-stream" },
+                }),
+        ],
+        ["DONE-only without chunks", () => sseRes([chatSse("[DONE]")])],
+    ] as const) {
+        const ch = mkOai(async () => resFactory(), { mode: "chat", maxRetries: 0 });
+        await assert.rejects(
+            () => drain(ch, { model: "gpt-5.4" }),
+            (err: unknown) =>
+                err instanceof ModelProviderError &&
+                err instanceof StreamInterruptedError &&
+                err.retryable === true &&
+                isRetryableModelError(err) &&
+                /empty response/iu.test(err.message),
+            `Expected empty stream error for ${label}`,
+        );
+    }
+
+    // NativeDriver fails with maxRetries: 0 (does NOT return completed empty text)
+    const chatInst = {
+        apiProtocol: "openai-chat" as const,
+        apiBaseUrl: "https://chat.example.test/v1",
+        model: "gpt-5.4",
+    };
+    const drvFail = seqDriver(
+        { OPENAI_API_KEY: "sk-chat" },
+        [
+            () =>
+                new Response("", {
+                    status: 200,
+                    headers: { "content-type": "text/event-stream" },
+                }),
+        ],
+        [],
+        { maxRetries: 0 },
+    );
+    const failed = await runTurn(
+        drvFail,
+        { thread: mkThread("t-chat-empty-fail", { model: "gpt-5.4" }) },
+        chatInst,
+    );
+    eq(failed.res.status, "failed");
+    match(failed.res.error ?? "", /empty response/iu);
+
+    // NativeDriver retries and recovers cleanly when maxRetries >= 1
+    const drvRecover = seqDriver(
+        { OPENAI_API_KEY: "sk-chat" },
+        [
+            () =>
+                new Response("", {
+                    status: 200,
+                    headers: { "content-type": "text/event-stream" },
+                }),
+            () =>
+                sseRes([
+                    chatD({ content: "Recovered from empty chat stream." }, "stop"),
+                    chatSse("[DONE]"),
+                ]),
+        ],
+        [],
+        { maxRetries: 1, retryBaseDelayMs: 2 },
+    );
+    const recovered = await runTurn(
+        drvRecover,
+        { thread: mkThread("t-chat-empty-recover", { model: "gpt-5.4" }) },
+        chatInst,
+    );
+    deq(
+        [recovered.res.status, recovered.res.assistantText],
+        ["completed", "Recovered from empty chat stream."],
+    );
+});
+
+test("Reliability P2-4: Gemini thoughtSignature persists across turns (daemon-projected & replayMeta) and stays isolated from Anthropic/OpenAI", async () => {
+    const payloads: JsonObject[] = [];
+    const responses = [
+        // Turn 1 Step 0: functionCall with thoughtSignature and NO visible thought text
+        () =>
+            gemSse([
+                gemCand(
+                    [
+                        {
+                            functionCall: {
+                                name: "ds_file_read",
+                                args: { path: "src/x.ts" },
+                            },
+                            thoughtSignature: "sig_fn_turn1",
+                        },
+                    ],
+                    "STOP",
+                ),
+            ]),
+        // Turn 1 Step 1: final text with thoughtSignature and NO visible thought text
+        () =>
+            gemSse([
+                gemCand(
+                    [
+                        {
+                            text: "src/x.ts exports 42.",
+                            thoughtSignature: "sig_text_turn1",
+                        },
+                    ],
+                    "STOP",
+                ),
+            ]),
+        // Turn 2 Step 0: follow-up turn
+        () => gemTextSse("Turn 2 answered with preserved signatures."),
+    ];
+    const gemInst = mkInst({
+        apiProtocol: "google-gemini",
+        apiBaseUrl: "https://gemini.example.test",
+        model: "gemini-2.5-pro",
+    });
+    const drv = seqDriver({ GEMINI_API_KEY: "gem-key" }, responses, payloads, { maxRetries: 0 });
+    const tid = "t-gem-p2-4";
+    const thread = mkThread(tid, { model: "gemini-2.5-pro" });
+    const exec = mkExec([readTool], async () => ({ output: "export const x = 42;" }));
+
+    const turn1 = await runTurn(
+        drv,
+        { thread, turnId: "turn-1", inputText: "Inspect src/x.ts", toolExecutor: exec },
+        gemInst,
+    );
+    deq([turn1.res.status, turn1.res.assistantText], ["completed", "src/x.ts exports 42."]);
+    eq(evOf(turn1.events, "thinking_delta").length, 0);
+    const turn1ToolStart = evOf(turn1.events, "tool_start")[0]!;
+    const turn1AsstDelta = evOf(turn1.events, "assistant_delta")[0]!;
+
+    // Reconstruct Turn 2 history exactly as Daemon's DriverEventProjector persists it (no ThinkingStepItem, no replayMeta, tool ID = tool:turnId:callId)
+    const turn2History: StepItem[] = [
+        uMsg(1, "Inspect src/x.ts", "turn-1", tid),
+        {
+            kind: "tool_call",
+            id: `tool:turn-1:${turn1ToolStart.callId}`,
+            threadId: tid,
+            turnId: "turn-1",
+            seq: 2,
+            createdAt: NOW,
+            callId: turn1ToolStart.callId,
+            toolName: "ds_file_read",
+            source: "bridge",
+            input: { path: "src/x.ts" },
+            status: "completed",
+            output: "export const x = 42;",
+        },
+        {
+            kind: "assistant_message",
+            id: turn1AsstDelta.itemId,
+            threadId: tid,
+            turnId: "turn-1",
+            seq: 3,
+            createdAt: NOW,
+            text: "src/x.ts exports 42.",
+        },
+    ];
+
+    const turn2 = await runTurn(
+        drv,
+        {
+            thread,
+            turnId: "turn-2",
+            inputText: "What did x.ts export?",
+            history: turn2History,
+            toolExecutor: exec,
+        },
+        gemInst,
+    );
+    deq(
+        [turn2.res.status, turn2.res.assistantText, payloads.length],
+        ["completed", "Turn 2 answered with preserved signatures.", 3],
+    );
+
+    const turn2Contents = payloads[2]!.contents as Array<{
+        role: string;
+        parts: Array<Record<string, unknown>>;
+    }>;
+    const turn2ModelTurns = turn2Contents.filter((c) => c.role === "model");
+    eq(turn2ModelTurns.length, 2);
+    deq(turn2ModelTurns[0]!.parts, [
+        {
+            functionCall: {
+                id: turn1ToolStart.callId,
+                name: "ds_file_read",
+                args: { path: "src/x.ts" },
+            },
+            thoughtSignature: "sig_fn_turn1",
+        },
+    ]);
+    deq(turn2ModelTurns[1]!.parts, [
+        {
+            text: "src/x.ts exports 42.",
+            thoughtSignature: "sig_text_turn1",
+        },
+    ]);
+
+    // Persisted replayMeta rehydration on a brand-new NativeDriver instance + cross-provider isolation
+    const persistedThoughtMeta = serializeReplayMetadata({
+        groupKey: "turn-1:step:0",
+        thinkingBlocks: [
+            {
+                type: "thinking",
+                thinking: "Planned read",
+                signature: "sig_thought_db",
+                providerData: { provider: "google-gemini", kind: "thought" },
+            },
+        ],
+        reasoningContent: "Planned read",
+    });
+    const persistedToolMeta = serializeReplayMetadata({
+        groupKey: "turn-1:step:0",
+        thinkingBlocks: [
+            {
+                type: "thinking",
+                thinking: "Planned read",
+                signature: "sig_thought_db",
+                providerData: { provider: "google-gemini", kind: "thought" },
+            },
+            {
+                type: "thinking",
+                thinking: "",
+                signature: "sig_fn_db",
+                providerData: {
+                    provider: "google-gemini",
+                    kind: "functionCall",
+                    callId: "gem_db_call_1",
+                },
+            },
+        ],
+        reasoningContent: "Planned read",
+    });
+    const persistedTextMeta = serializeReplayMetadata({
+        groupKey: "turn-1:step:1",
+        thinkingBlocks: [
+            {
+                type: "thinking",
+                thinking: "",
+                signature: "sig_text_db",
+                providerData: { provider: "google-gemini", kind: "text" },
+            },
+        ],
+    });
+    const dbHistory: StepItem[] = [
+        uMsg(1, "Inspect DB file", "turn-1", "t-gem-db"),
+        thItem(2, "Planned read", persistedThoughtMeta, "turn-1", "t-gem-db"),
+        tItem(
+            3,
+            "gem_db_call_1",
+            "ds_file_read",
+            { path: "src/db.ts" },
+            "export const db = 1;",
+            "turn-1",
+            "t-gem-db",
+            persistedToolMeta,
+        ),
+        thItem(4, "", persistedTextMeta, "turn-1", "t-gem-db"),
+        aMsg(5, "DB inspected.", "turn-1", "t-gem-db"),
+    ];
+
+    // 1. Fresh Gemini driver replays all 3 signatures with zero duplication
+    const freshGemBodies: JsonObject[] = [];
+    const freshGemRun = await runTurn(
+        seqDriver(
+            { GEMINI_API_KEY: "gem-key" },
+            [() => gemTextSse("Fresh Gemini ok.")],
+            freshGemBodies,
+        ),
+        {
+            thread: mkThread("t-gem-db", { model: "gemini-2.5-pro" }),
+            turnId: "turn-2",
+            inputText: "Continue",
+            history: dbHistory,
+        },
+        gemInst,
+    );
+    eq(freshGemRun.res.status, "completed");
+    const freshGemModels = (
+        freshGemBodies[0]!.contents as Array<{
+            role: string;
+            parts: Array<Record<string, unknown>>;
+        }>
+    ).filter((c) => c.role === "model");
+    deq(freshGemModels[0]!.parts, [
+        { text: "Planned read", thought: true, thoughtSignature: "sig_thought_db" },
+        {
+            functionCall: {
+                id: "gem_db_call_1",
+                name: "ds_file_read",
+                args: { path: "src/db.ts" },
+            },
+            thoughtSignature: "sig_fn_db",
+        },
+    ]);
+    deq(freshGemModels[1]!.parts, [{ text: "DB inspected.", thoughtSignature: "sig_text_db" }]);
+
+    // 2. Switching Turn 2 to Anthropic strips ALL Gemini thoughtSignatures
+    const antSwitchBodies: JsonObject[] = [];
+    const antSwitchRun = await runTurn(
+        seqDriver({ ANTHROPIC_API_KEY: "sk-ant" }, [() => antTextSse("Ant ok.")], antSwitchBodies),
+        {
+            thread: mkThread("t-gem-db", { model: "claude-sonnet-4-6" }),
+            turnId: "turn-2",
+            inputText: "Continue on Claude",
+            history: dbHistory,
+        },
+        { apiProtocol: "anthropic-messages", model: "claude-sonnet-4-6" },
+    );
+    eq(antSwitchRun.res.status, "completed");
+    const antBlocks = (
+        antSwitchBodies[0]!.messages as Array<{
+            role: string;
+            content: Array<Record<string, unknown>>;
+        }>
+    )
+        .filter((m) => m.role === "assistant")
+        .flatMap((m) => m.content);
+    eq(
+        antBlocks.filter((b) => b.type === "thinking").length,
+        0,
+        "Gemini thoughtSignatures must NEVER leak to Anthropic",
+    );
+
+    // 3. Switching Turn 2 to OpenAI Responses strips ALL Gemini thoughtSignatures
+    const oaiSwitchBodies: JsonObject[] = [];
+    const oaiSwitchRun = await runTurn(
+        seqDriver({ OPENAI_API_KEY: "sk-oai" }, [() => oaiTextSse("OAI ok.")], oaiSwitchBodies),
+        {
+            thread: mkThread("t-gem-db", { model: "gpt-5.4" }),
+            turnId: "turn-2",
+            inputText: "Continue on OpenAI",
+            history: dbHistory,
+        },
+        { apiProtocol: "openai-responses", model: "gpt-5.4" },
+    );
+    eq(oaiSwitchRun.res.status, "completed");
+    const oaiInputs = oaiSwitchBodies[0]!.input as Array<Record<string, unknown>>;
+    eq(
+        oaiInputs.filter((it) => it.type === "reasoning").length,
+        0,
+        "Gemini thoughtSignatures must NEVER leak to OpenAI",
+    );
 });
