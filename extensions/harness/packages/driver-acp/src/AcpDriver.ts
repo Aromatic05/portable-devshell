@@ -1953,12 +1953,11 @@ export class AcpDriver implements EngineDriver {
         ]);
 
         const warm = this.#warmPool.take(thread.id, fp);
-        const expectedSid = thread.externalSessionId ?? warm?.sessionId;
         const isWarm =
             warm !== undefined &&
             warm.isAlive() &&
-            warm.sessionId !== undefined &&
-            warm.sessionId === expectedSid;
+            thread.externalSessionId !== undefined &&
+            warm.sessionId === thread.externalSessionId;
         if (warm && !isWarm) warm.close();
 
         let handle: WarmAcpProcessHandle;

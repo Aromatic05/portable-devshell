@@ -142,7 +142,7 @@ function formatMemoryMessage(
     const maxChars = Math.max(128, maxRaw);
     const lines = ["## Relevant Memory"];
     const footer = (n: number) =>
-        `(+${n} more memories; use memory_search/memory_get via tool_search)`;
+        `(+${n} more memories; use memory(action="search"|"get") via tool_search)`;
     let len = lines[0].length;
     let omitted = 0;
     for (let i = 0; i < sorted.length; i += 1) {

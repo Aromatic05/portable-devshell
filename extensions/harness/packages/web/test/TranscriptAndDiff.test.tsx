@@ -328,8 +328,8 @@ describe("Codex / T3 Code Style Transcript & Streaming Tool Output", () => {
                     ),
                     T.toolStep(
                         "ch-1",
-                        "ds_channel_send",
-                        { channelId: "ops-telegram", text: "Build finished!" },
+                        "channel",
+                        { action: "send", channelId: "ops-telegram", text: "Build finished!" },
                         { seq: 2, output: "ok" },
                     ),
                 ]}

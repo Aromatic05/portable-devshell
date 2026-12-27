@@ -820,18 +820,24 @@ test("ClaudeCodeDriver reuses warm persistent process across turns and cleans up
     let spawns = 0;
     let mcpPath = "";
     let procRef: FakeProc | undefined;
+    let lastArgs: string[] = [];
     let n = 0;
     const driver = mkDriver(
         (_c, a) => {
             spawns += 1;
+            lastArgs = [...a];
             mcpPath = flagVal(a, "--mcp-config") ?? mcpPath;
+            const spawnNum = spawns;
+            const sid = `warm-sess-${spawnNum}`;
+            let localN = 0;
             return (procRef = new FakeProc({
                 onLine: (m, p) => {
                     if (m.type !== "user") return;
                     n += 1;
-                    if (n === 1)
+                    localN += 1;
+                    if (localN === 1)
                         p.raw(
-                            '{"type":"system","subtype":"init","session_id":"warm-sess-1","model":"claude-sonnet-4-6"}',
+                            `{"type":"system","subtype":"init","session_id":"${sid}","model":"claude-sonnet-4-6"}`,
                         );
                     p.raw(
                         `{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"input_tokens":${100 * n},"cache_read_input_tokens":${500 * n},"cache_creation_input_tokens":50,"output_tokens":1}}}}`,
@@ -843,7 +849,7 @@ test("ClaudeCodeDriver reuses warm persistent process across turns and cleans up
                         `{"type":"stream_event","event":{"type":"message_delta","usage":{"output_tokens":${20 * n}}}}`,
                     );
                     p.raw(
-                        `{"type":"result","subtype":"success","session_id":"warm-sess-1","result":"Reply ${n}","usage":{"input_tokens":${100 * n},"cache_read_input_tokens":${500 * n},"cache_creation_input_tokens":50,"output_tokens":${20 * n}}}`,
+                        `{"type":"result","subtype":"success","session_id":"${sid}","result":"Reply ${n}","usage":{"input_tokens":${100 * n},"cache_read_input_tokens":${500 * n},"cache_creation_input_tokens":50,"output_tokens":${20 * n}}}`,
                     );
                 },
                 onKill: (_s, p) => p.finish(0),
@@ -906,6 +912,18 @@ test("ClaudeCodeDriver reuses warm persistent process across turns and cleans up
         ["completed", "Reply 2", "warm-sess-1"],
     );
     deq([spawns, procRef?.stdinLines.length], [1, 2]);
+
+    // Clearing externalSessionId (e.g. after portable handoff) must NOT reuse the stale warm handle.
+    const staleProc = procRef;
+    const r3 = await driver.runTurn(
+        mkInst(),
+        mkWarm("t3", "Fresh after handoff", undefined).context,
+    );
+    deq(
+        [r3.status, r3.assistantText, r3.externalSessionId],
+        ["completed", "Reply 3", "warm-sess-2"],
+    );
+    deq([spawns, staleProc?.killed, flagVal(lastArgs, "--resume")], [2, true, undefined]);
 
     await driver.dispose();
     eq(procRef?.killed, true);

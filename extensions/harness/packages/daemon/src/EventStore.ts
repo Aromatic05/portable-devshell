@@ -45,6 +45,8 @@ export interface SearchMemoriesQuery {
 export interface SearchThreadsFilter {
     projectId?: string;
     sid?: string;
+    lifecycle?: C.ThreadLifecycle | "all";
+    activeOnly?: boolean;
     limit?: number;
 }
 export interface ShellRuntimeInfo {
@@ -750,6 +752,17 @@ export class EventStore {
         );
         return r ? decodeEntity<C.ThreadRecord>(r, SCHEMAS.threads) : undefined;
     }
+    resolveThreadByPath(
+        path: string,
+        opts?: { readonly allowInactive?: boolean },
+    ): C.ThreadRecord | undefined {
+        if (!opts?.allowInactive) return this.resolveActiveThreadByPath(path);
+        const r = this.#get(
+            "SELECT * FROM threads WHERE path = ? ORDER BY CASE WHEN lifecycle = 'alive' THEN 0 ELSE 1 END, updated_at DESC, created_at DESC LIMIT 1",
+            path,
+        );
+        return r ? decodeEntity<C.ThreadRecord>(r, SCHEMAS.threads) : undefined;
+    }
     searchThreads(query: string, filter: SearchThreadsFilter = {}): C.ThreadRecord[] {
         const trimmed = query.trim();
         const limit = Math.min(Math.max(1, filter.limit ?? 50), 200);
@@ -763,6 +776,14 @@ export class EventStore {
             baseClauses.push("t.sid = ?");
             baseParams.push(filter.sid);
         }
+        if (filter.lifecycle !== undefined && filter.lifecycle !== "all") {
+            baseClauses.push("t.lifecycle = ?");
+            baseParams.push(filter.lifecycle);
+        }
+        if (filter.activeOnly === true) {
+            baseClauses.push(`t.run_state IN (${ACTIVE_RUN_STATES.map(() => "?").join(", ")})`);
+            baseParams.push(...ACTIVE_RUN_STATES);
+        }
         const run = (extra?: string, extraParams: SQLInputValue[] = []) => {
             const all = extra ? [...baseClauses, extra] : baseClauses;
             const where = all.length ? `WHERE ${all.join(" AND ")}` : "";
@@ -773,14 +794,14 @@ export class EventStore {
                 limit,
             ).map((r) => decodeEntity<C.ThreadRecord>(r, SCHEMAS.threads));
         };
-        if (!trimmed) return run();
+        if (!trimmed || trimmed === "*") return run();
         const like = `%${escapeLike(trimmed)}%`;
         const ftsExpr = this.#ftsAvailable ? toFtsQuery(trimmed) : "";
         if (ftsExpr) {
             try {
                 const hits = run(
-                    "(t.title LIKE ? ESCAPE '\\' OR t.path LIKE ? ESCAPE '\\' OR t.id IN (SELECT thread_id FROM items_fts WHERE items_fts MATCH ?))",
-                    [like, like, ftsExpr],
+                    "(t.title LIKE ? ESCAPE '\\' OR t.path LIKE ? ESCAPE '\\' OR t.id LIKE ? ESCAPE '\\' OR t.sid LIKE ? ESCAPE '\\' OR t.id IN (SELECT thread_id FROM items_fts WHERE items_fts MATCH ?))",
+                    [like, like, like, like, ftsExpr],
                 );
                 if (hits.length) return hits;
             } catch {
@@ -788,8 +809,8 @@ export class EventStore {
             }
         }
         return run(
-            "(t.title LIKE ? ESCAPE '\\' OR t.path LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM items i WHERE i.thread_id = t.id AND i.payload_json LIKE ? ESCAPE '\\'))",
-            [like, like, like],
+            "(t.title LIKE ? ESCAPE '\\' OR t.path LIKE ? ESCAPE '\\' OR t.id LIKE ? ESCAPE '\\' OR t.sid LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM items i WHERE i.thread_id = t.id AND i.payload_json LIKE ? ESCAPE '\\'))",
+            [like, like, like, like, like],
         );
     }
     getTurn = (id: string) => this.#getEntity<C.TurnRecord>("turns", id);

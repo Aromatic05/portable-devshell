@@ -57,9 +57,9 @@ describe("SharedViewUtils", () => {
             ["read_file", "file_read"],
             ["ds_file_grep", "search"],
             ["event_wait", "event_wait"],
-            ["trigger_upsert", "trigger"],
-            ["channel_reply", "channel"],
-            ["memory_get", "other"],
+            ["trigger_manage", "trigger"],
+            ["channel", "channel"],
+            ["memory", "other"],
         ] as const) {
             eq(U.classifySemanticTool(tool), kind);
         }

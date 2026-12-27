@@ -80,13 +80,12 @@ const strProp = (description?: string) => ({
 });
 const ASK_USER_TOOL_DESCRIPTOR: Core.DriverToolDescriptor = {
     name: ASK_USER_TOOL_NAME,
-    description:
-        "Ask the user a clarifying question (optionally with structured choices) and wait for their answer.",
+    description: "Ask the user a clarifying question (optionally with structured choices).",
     inputSchema: {
         type: "object",
         properties: {
-            prompt: strProp("The question to ask the user."),
-            header: strProp("Optional short header or topic."),
+            prompt: strProp(),
+            header: strProp(),
             options: {
                 type: "array",
                 items: {
@@ -104,9 +103,15 @@ const ASK_USER_TOOL_DESCRIPTOR: Core.DriverToolDescriptor = {
 };
 
 const PARALLEL_SAFE_LIST =
-    "tool_search ds_file_read ds_file_glob ds_file_grep ds_task_inspect ds_environ_info ds_instance_list memory_search memory_get board_read recall_threads".split(
+    "tool_search ds_file_read ds_file_glob ds_file_grep ds_task_inspect ds_environ_info ds_instance_list agent_inspect".split(
         " ",
     );
+const READ_ONLY_TOOL_ACTIONS: Readonly<Record<string, ReadonlySet<string>>> = {
+    memory: new Set(["search", "get"]),
+    board: new Set(["read"]),
+    trigger_manage: new Set(["list"]),
+    channel: new Set(["list"]),
+};
 export const PARALLEL_SAFE_READ_ONLY_TOOLS: ReadonlySet<string> = new Set(PARALLEL_SAFE_LIST);
 export const PLAN_MODE_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
     ...PARALLEL_SAFE_LIST,
@@ -201,10 +206,27 @@ type TurnState = {
 
 const proxiedName = (name: string, input?: C.JsonValue) =>
     name === "tool_call" && Core.isRecord(input) ? Core.asOptionalString(input.name) : undefined;
+const unwrapToolCall = (
+    name: string,
+    input?: C.JsonValue,
+): { readonly name: string; readonly input?: C.JsonValue } | undefined => {
+    if (name !== "tool_call") return { name, input };
+    if (!Core.isRecord(input)) return undefined;
+    const inner = Core.asOptionalString(input.name);
+    if (!inner || inner === "tool_call") return undefined;
+    return { name: inner, input: input.arguments as C.JsonValue | undefined };
+};
 const inToolSet = (allowed: ReadonlySet<string>, name: string, input?: C.JsonValue): boolean => {
-    if (name !== "tool_call") return allowed.has(name);
-    const inner = proxiedName(name, input);
-    return inner !== undefined && inner !== "tool_call" && allowed.has(inner);
+    const resolved = unwrapToolCall(name, input);
+    if (!resolved) return false;
+    const roActions = READ_ONLY_TOOL_ACTIONS[resolved.name];
+    if (roActions) {
+        const action = Core.isRecord(resolved.input)
+            ? Core.asOptionalString(resolved.input.action)
+            : undefined;
+        return action !== undefined && roActions.has(action);
+    }
+    return allowed.has(resolved.name);
 };
 const emitWarn = (ctx: Core.DriverTurnContext, text: string) =>
     ctx.emit({ type: "notice", level: "warning", text });
@@ -1129,7 +1151,10 @@ export class NativeDriver implements Core.EngineDriver {
             t.tools =
                 profile === "plan"
                     ? all.filter(
-                          (x) => PLAN_MODE_READ_ONLY_TOOLS.has(x.name) || x.name === "tool_call",
+                          (x) =>
+                              PLAN_MODE_READ_ONLY_TOOLS.has(x.name) ||
+                              x.name in READ_ONLY_TOOL_ACTIONS ||
+                              x.name === "tool_call",
                       )
                     : all;
             t.toolMap = new Map(all.map((x) => [x.name, x]));

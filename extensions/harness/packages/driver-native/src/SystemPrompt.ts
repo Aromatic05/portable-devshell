@@ -145,6 +145,9 @@ function buildCoreGuidelines(names: ReadonlySet<string>): string {
         names.has("ds_file_edit")
             ? "- When editing files with `ds_file_edit`, always read the target file first and format patches using `*** Begin Patch` / `*** Update File: <path>` / `*** End Patch` with exact context lines."
             : "",
+        names.has("ui_render")
+            ? "- Proactively use `ui_render` alongside concise text whenever presenting structured data, analysis, comparisons, metrics, tables, charts, or progress dashboards."
+            : "",
         "- Verify code changes with appropriate build, lint, or test commands when available.",
         "- Report exact file paths, command results, and any unresolved issues clearly and concisely.",
     ]
@@ -174,8 +177,12 @@ const STATIC_TOOL_GUIDANCE: ReadonlyArray<readonly [string, string]> = [
         "- `plan_update` / `plan_read`: Maintain a structured step-by-step checklist for multi-step tasks so progress persists across turns and compaction.",
     ],
     [
-        "agent_spawn|agent_poll",
-        "- `agent_spawn` / `agent_poll` / `agent_interact` / `agent_manage`: Delegate isolated subtasks to child agents and inspect their progress when helpful.",
+        "ui_render",
+        "- `ui_render`: Proactively render rich visual UI cards (metrics, tables, charts, comparisons, progress dashboards, interactive controls) inline alongside concise text whenever presenting structured data, analysis, or summaries.",
+    ],
+    [
+        "agent_inspect|agent_interact|agent_spawn|agent_poll",
+        "- `agent_inspect` / `agent_interact` / `agent_spawn` / `agent_poll` / `agent_manage`: Inspect project threads, enabled drivers/models, or thread transcripts; message same-project threads; or delegate isolated subtasks to child agents.",
     ],
     [
         "ds_code_eval",
@@ -202,7 +209,7 @@ function buildToolGuidance(names: ReadonlySet<string>): string | undefined {
     if (names.has("tool_search") && names.has("tool_call")) {
         const extra = names.has("ds_code_eval") ? "" : "`ds_code_eval`, ";
         lines.push(
-            `- Additional tools (background tasks \`ds_task_*\`, ${extra}remote/extension tools, memory, board, and subagent management) are discovered via \`tool_search\` and invoked via \`tool_call\`.`,
+            `- Additional tools (background tasks \`ds_task_*\`, ${extra}remote/extension tools, \`memory\`, \`board\`, \`event_wait\`, \`trigger_manage\`, \`channel\`, and peer management) are discovered via \`tool_search\` and invoked via \`tool_call\`.`,
         );
     }
     return lines.length ? `## Tool Usage Guidance\n${lines.join("\n")}` : undefined;

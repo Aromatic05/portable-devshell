@@ -134,7 +134,7 @@ describe("Harness Daemon Enhancements: ContextLifecycle, Ops, VCS, FTS5, UI Rend
         ok(!handoff.includes("RESOLVED_SHOULD_SKIP") && handoff.length <= 1_024 * 4 + 256);
         match(
             handoff,
-            /\[Earlier history seq \d+\.\.\d+ omitted — call recall_threads to inspect on demand\]/,
+            /\[Earlier history seq \d+\.\.\d+ omitted — call agent_inspect\(view="transcript"\) to inspect on demand\]/,
         );
 
         const nowMs = Date.parse("2026-12-26T12:00:00.000Z");

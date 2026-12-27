@@ -165,17 +165,7 @@ export function normalizeToolBaseName(toolName: string): string {
 const TOOL_KIND_RULES: readonly [SemanticToolKind, readonly string[]][] = [
     ["event_wait", ["event_wait", "wait_event", "wait_for_event", "agent_poll"]],
     ["trigger", ["trigger", "schedule"]],
-    [
-        "channel",
-        [
-            "channel_send",
-            "channel_reply",
-            "channel_list",
-            "send_channel",
-            "channel_binding",
-            "bot_send",
-        ],
-    ],
+    ["channel", ["channel", "send_channel", "bot_send"]],
     ["shell", ["bash", "shell", "exec", "command", "terminal"]],
     ["file_edit", ["edit", "write", "patch", "replace", "create_file", "delete_file"]],
     ["search", ["grep", "glob", "search", "find", "codegraph"]],

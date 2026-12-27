@@ -507,7 +507,6 @@ export const mkScope = (
         projectId,
         driverKind: "native",
         executionMode: "local-hybrid",
-        allowedSessions: [],
         maxDepth: 2,
         currentDepth: 0,
         canSpawn: true,

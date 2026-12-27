@@ -837,6 +837,8 @@ export class HarnessOrchestrator {
             interactAgent: (s, t, i) => this.#bridgeInteractAgent(s, t, i),
             manageAgent: (s, t, i) => this.#bridgeManageAgent(s, t, i),
             upsertMemory: async (s, i) => this.#bridgeUpsertMemory(s, i),
+            deleteMemory: async (s, id) => this.#bridgeDeleteMemory(s, id),
+            listDriverStatuses: () => this.providerStatus.getStatuses(),
             postBoard: async (s, title, content) => this.#bridgePostBoard(s, title, content),
             waitForEvents: (s, i, signal, onProgress) =>
                 this.eventKernel.waitForEvents(
@@ -1299,7 +1301,6 @@ export class HarnessOrchestrator {
             policy,
             workspacePath: thread.target.worktree?.path ?? thread.target.path,
             primaryInstance: opts.primaryInstance ?? (thread.target.instance.trim() || "local"),
-            allowedSessions: [],
             maxDepth: depth + policy.boundary.maxDepth,
             currentDepth: depth,
             canSpawn: policy.boundary.canSpawn && policy.boundary.maxDepth > 0,
@@ -4485,6 +4486,7 @@ export class HarnessOrchestrator {
         const ac = new AbortController();
         this.#activeTurnControllers.set(threadId, ac);
         this.#activeTurnIds.set(threadId, turnId);
+        this.#bgCompaction.invalidate(threadId);
         this.#clearTimer(`idle-compact:${threadId}`);
         this.#clearTimer(`limit-resume:${threadId}`);
         this.#keepAwake.acquire(turnId);
@@ -5128,14 +5130,40 @@ export class HarnessOrchestrator {
         const parentPolicy = this.getEffectivePermissionPolicy(parent);
         if (!parentPolicy.boundary.canSpawn || parentPolicy.boundary.maxDepth <= 0)
             fail("agent.spawn_forbidden", "Agent spawning is disabled or maxDepth reached.");
-        let drvId = input.driverInstanceId;
-        if (!drvId && input.driver)
-            drvId = this.#pickBestDriver(
+        let resolvedDrv: C.DriverInstanceConfig;
+        if (input.driverInstanceId) {
+            resolvedDrv = this.#resolveDriverConfig(input.driverInstanceId);
+            if (input.driver && resolvedDrv.driver !== input.driver)
+                fail(
+                    "driver.mismatch",
+                    `Driver instance "${resolvedDrv.id}" uses driver "${resolvedDrv.driver}", not "${input.driver}".`,
+                );
+        } else if (input.driver) {
+            const picked = this.#pickBestDriver(
                 orderDriverConfigs(this.store.listDriverConfigs()).filter(
                     (c) => c.driver === input.driver && c.enabled,
                 ),
-            )?.id;
-        const resolvedDrv = this.#resolveDriverConfig(drvId ?? parent.driverInstanceId);
+            );
+            if (!picked)
+                fail(
+                    "driver.unavailable",
+                    `No enabled "${input.driver}" driver instance is configured. Call agent_inspect(view="drivers") to inspect available drivers.`,
+                );
+            resolvedDrv = picked;
+        } else {
+            resolvedDrv = this.#resolveDriverConfig(parent.driverInstanceId);
+        }
+        const drvStatus = this.providerStatus
+            .getStatuses()
+            .find((e) => e.config.id === resolvedDrv.id);
+        if (
+            !this.registry.get(resolvedDrv.driver) ||
+            (drvStatus?.checkedAt !== undefined && !drvStatus.available)
+        )
+            fail(
+                "driver.unavailable",
+                `Driver instance "${resolvedDrv.id}" (${resolvedDrv.driver}) is unavailable${drvStatus?.detail ? `: ${drvStatus.detail}` : ""}. Call agent_inspect(view="drivers") to inspect available drivers.`,
+            );
         if (
             parentPolicy.boundary.allowedDrivers &&
             !parentPolicy.boundary.allowedDrivers.includes(resolvedDrv.driver)
@@ -5206,30 +5234,74 @@ export class HarnessOrchestrator {
         input: C.AgentInteractInput,
     ): Promise<C.AgentInteractResult> {
         const mode: C.InteractMode = input.mode ?? "followUp";
-        if (scope.parentThreadId && target.id === scope.parentThreadId) {
-            this.#scheduleParentWakeup(target.id, scope.selfPath, "message", input.message);
-            return {
-                agent: target.path,
-                threadId: target.id,
+        const latest = this.store.getThread(target.id) ?? target;
+        const isActive =
+            this.#busyThreads.has(latest.id) ||
+            this.#activeTurnControllers.has(latest.id) ||
+            (this.#pendingDriverTurns.get(latest.id) ?? 0) > 0 ||
+            ACTIVE_CHECKOUT_STATES.has(latest.runState);
+        const cacheExpMs = latest.promptCacheExpiresAt
+            ? Date.parse(latest.promptCacheExpiresAt)
+            : NaN;
+        const isCacheExpired = Number.isFinite(cacheExpMs) && cacheExpMs <= Date.now();
+        let handoffApplied = false;
+        if (!isActive && isCacheExpired) {
+            const items = this.store.listItems(latest.id);
+            const latestSeq = items.at(-1)?.seq ?? 0;
+            const hasUncompactedHistory = latestSeq > (latest.compactedUpToSeq ?? 0);
+            if (hasUncompactedHistory || latest.externalSessionId) {
+                const prepared = this.#bgCompaction.takeIfValid(latest);
+                if (prepared && prepared.compactedUpToSeq >= latestSeq) {
+                    this.#clearTimer(`idle-compact:${latest.id}`);
+                    this.#patchThread(latest, {
+                        externalSessionId: undefined,
+                        promptCacheExpiresAt: undefined,
+                        compactionSummary: prepared.summary,
+                        compactedUpToSeq: prepared.compactedUpToSeq,
+                    });
+                } else {
+                    this.#applyPortableHandoff(latest, items, {
+                        resetExternal: true,
+                        priorSummary: latest.compactionSummary,
+                        fallbackSummary: latest.compactionSummary,
+                        extra: { promptCacheExpiresAt: undefined },
+                    });
+                }
+                this.#emitItem(this.store.getThread(latest.id) ?? latest, {
+                    kind: "system_notice",
+                    id: `notice:compact:handoff:${randomUUID()}`,
+                    level: "info",
+                    text: `Applied portable handoff for ${latest.path} before delivering cross-thread message (prompt cache expired).`,
+                });
+                handoffApplied = true;
+            }
+        }
+        if (scope.parentThreadId && latest.id === scope.parentThreadId) {
+            this.#scheduleParentWakeup(latest.id, scope.selfPath, "message", input.message);
+            return compactObj({
+                agent: latest.path,
+                threadId: latest.id,
                 acceptedMode: mode,
-                status: (this.store.getThread(target.id) ?? target).runState,
-            };
+                status: (this.store.getThread(latest.id) ?? latest).runState,
+                handoffApplied: handoffApplied ? true : undefined,
+            }) as C.AgentInteractResult;
         }
         const res = (await this.#handleThreadSend(
             {
                 type: "thread.send",
-                threadId: target.id,
+                threadId: latest.id,
                 message: `[Message from ${scope.selfPath}]\n${input.message}`,
                 mode,
             },
             true,
         )) as { turnId?: string; acceptedMode: C.InteractMode; status: C.RunState };
         return compactObj({
-            agent: target.path,
-            threadId: target.id,
+            agent: latest.path,
+            threadId: latest.id,
             acceptedMode: res.acceptedMode,
             status: res.status,
             turnId: res.turnId,
+            handoffApplied: handoffApplied ? true : undefined,
         }) as C.AgentInteractResult;
     }
     async #bridgeManageAgent(
@@ -5271,6 +5343,26 @@ export class HarnessOrchestrator {
             tags: input.tags,
             sourceThreadPath: scope.selfPath,
         });
+    }
+    #bridgeDeleteMemory(
+        scope: BridgeScopeGrant,
+        memoryId: string,
+    ): { readonly memoryId: string; readonly deleted: boolean } {
+        const ex = this.store.getMemory(memoryId);
+        if (
+            !ex ||
+            (ex.scope !== "global" &&
+                !(ex.scope === "project"
+                    ? ex.projectId === scope.projectId
+                    : ex.threadId === scope.threadId))
+        ) {
+            fail("memory.forbidden", "Memory not found.");
+        }
+        this.#emit(
+            { type: "memory.deleted", memoryId: ex.id },
+            { projectId: ex.projectId, threadId: ex.threadId },
+        );
+        return { memoryId: ex.id, deleted: true };
     }
     #bridgePostBoard(scope: BridgeScopeGrant, title: string, content: string): C.BoardPostRecord {
         const post: C.BoardPostRecord = {

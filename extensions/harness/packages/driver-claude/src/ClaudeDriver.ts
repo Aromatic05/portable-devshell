@@ -1354,7 +1354,7 @@ export class ClaudeCodeDriver implements EngineDriver {
             if (warm) {
                 if (
                     warm.isAlive() &&
-                    warm.sessionId === (thread.externalSessionId ?? warm.sessionId)
+                    (!warm.sessionId || warm.sessionId === thread.externalSessionId)
                 )
                     handle = warm;
                 else await warm.close();

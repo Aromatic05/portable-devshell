@@ -86,16 +86,7 @@ describe("EventKernel, Persistent Triggers, Session-first Bot & Channel Adapters
         const waitEv = async (args: JsonObject, s = sig, cb?: (c: string) => void) =>
             (await exec.callTool("event_wait", args, s, cb)).raw as unknown as EventWaitResult;
         const names = (await exec.listTools()).map((x) => x.name);
-        for (const tn of [
-            "event_wait",
-            "trigger_upsert",
-            "trigger_list",
-            "trigger_delete",
-            "channel_list",
-            "channel_reply",
-            "channel_send",
-        ])
-            ok(names.includes(tn));
+        for (const tn of ["event_wait", "trigger_manage", "channel"]) ok(names.includes(tn));
         const hbs: string[] = [];
         const tData = await waitEv(
             { events: [{ kind: "timer", afterMs: 110 }], match: "any" },
@@ -155,7 +146,7 @@ describe("EventKernel, Persistent Triggers, Session-first Bot & Channel Adapters
         eq(new Date(nextCron).toISOString(), "2026-06-15T10:15:00.000Z");
     });
 
-    it("2. trigger_upsert async mailbox wakeups: secret auth, idle wakeup, once:true disable, busy followUp, timer, isolated, & CRUD", async (t) => {
+    it("2. trigger_manage async mailbox wakeups: secret auth, idle wakeup, once:true disable, busy followUp, timer, isolated, & CRUD", async (t) => {
         const driver = createMockDriver("native");
         const h = await createDaemonHarness(t, { drivers: [driver], server: true });
         const { store } = h;
@@ -173,8 +164,9 @@ describe("EventKernel, Persistent Triggers, Session-first Bot & Channel Adapters
         };
         const cr = (
             await exec.callTool(
-                "trigger_upsert",
+                "trigger_manage",
                 {
+                    action: "upsert",
                     label: "Deploy Hook",
                     once: true,
                     matchers: [{ kind: "callback", callbackId: "" }],
@@ -211,8 +203,9 @@ describe("EventKernel, Persistent Triggers, Session-first Bot & Channel Adapters
         );
         eq(again.json.matchedTriggers, 0);
         await exec.callTool(
-            "trigger_upsert",
+            "trigger_manage",
             {
+                action: "upsert",
                 label: "Alert Listener",
                 once: false,
                 matchers: [{ kind: "callback", callbackId: "alert-hook" }],
@@ -266,12 +259,17 @@ describe("EventKernel, Persistent Triggers, Session-first Bot & Channel Adapters
         await waitFor(() =>
             store.listChildThreads(main.threadId).some((c) => c.title.includes("Isolated Digest")),
         );
-        const listed = (await exec.callTool("trigger_list", {}, sig)).raw as {
+        const listed = (await exec.callTool("trigger_manage", { action: "list" }, sig)).raw as {
             triggers: unknown[];
         };
         ok(listed.triggers.length >= 3);
-        const del = (await exec.callTool("trigger_delete", { triggerId: cr.trigger.id }, sig))
-            .raw as { deleted: boolean };
+        const del = (
+            await exec.callTool(
+                "trigger_manage",
+                { action: "delete", triggerId: cr.trigger.id },
+                sig,
+            )
+        ).raw as { deleted: boolean };
         deq([del.deleted, store.getTrigger(cr.trigger.id)], [true, undefined]);
     });
 
@@ -365,21 +363,31 @@ describe("EventKernel, Persistent Triggers, Session-first Bot & Channel Adapters
             prompts.push(ctx.projectInstructions ?? "");
             const tc = (n: string, a: JsonObject) => ctx.toolExecutor!.callTool(n, a, ctx.signal);
             if (mode === "fallback") {
-                await tc("channel_list", {});
-                resMap.unbound = await tc("channel_send", { channelId: "wh-unbound", text: "x" });
-                resMap.badChat = await tc("channel_send", {
+                await tc("channel", { action: "list" });
+                resMap.unbound = await tc("channel", {
+                    action: "send",
+                    channelId: "wh-unbound",
+                    text: "x",
+                });
+                resMap.badChat = await tc("channel", {
+                    action: "send",
                     bindingId: tgBind.bindingId,
                     chatId: "chat-200",
                     text: "x",
                 });
-                resMap.goodWh = await tc("channel_send", {
+                resMap.goodWh = await tc("channel", {
+                    action: "send",
                     bindingId: whBind.bindingId,
                     text: "Logged incident",
                 });
                 return { status: "completed", assistantText: "Fallback reply" };
             }
             if (mode === "explicit") {
-                await tc("channel_reply", { text: "Explicit reply", parseMode: "markdown" });
+                await tc("channel", {
+                    action: "reply",
+                    text: "Explicit reply",
+                    parseMode: "markdown",
+                });
                 return { status: "completed", assistantText: "Internal summary" };
             }
             return { status: "completed", assistantText: "Silent check OK" };
@@ -490,12 +498,16 @@ describe("EventKernel, Persistent Triggers, Session-first Bot & Channel Adapters
         );
         ok(
             (await pExec.callTool("tool_search", { query: "channel" }, sig)).output.includes(
-                "channel_send",
+                '"channel"',
             ),
         );
         ok(
             (
-                await pExec.callTool("tool_call", { name: "trigger_list", arguments: {} }, sig)
+                await pExec.callTool(
+                    "tool_call",
+                    { name: "trigger_manage", arguments: { action: "list" } },
+                    sig,
+                )
             ).output.includes("Survives Restart"),
         );
         const mcp = h1.started!.mcpBridgeUrl;

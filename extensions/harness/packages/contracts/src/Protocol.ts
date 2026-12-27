@@ -514,6 +514,7 @@ export interface AgentInteractResult {
     turnId?: string;
     acceptedMode: InteractMode;
     status: RunState;
+    readonly handoffApplied?: boolean;
 }
 
 export type AgentManageAction = "interrupt" | "terminate";

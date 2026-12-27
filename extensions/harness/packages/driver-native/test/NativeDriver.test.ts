@@ -531,9 +531,10 @@ test("ContextCompiler: plan instruction, attachments, deterministic memory sorti
     eq(memMsg.role, "system");
     ok(memMsg.content.length <= MAX_INLINE_MEMORY_CHARS);
     match(memMsg.content, /^- \[project\/rule-01\] Rule 01: /m);
-    const m = /\(\+(\d+) more memories; use memory_search\/memory_get via tool_search\)$/.exec(
-        memMsg.content,
-    );
+    const m =
+        /\(\+(\d+) more memories; use memory\(action="search"\|"get"\) via tool_search\)$/.exec(
+            memMsg.content,
+        );
     ok(m);
     eq(
         memMsg.content.split("\n").filter((l) => l.startsWith("- [project/rule-")).length +
@@ -1950,7 +1951,7 @@ test("Native v2: buildNativeSystemPrompt workspace discovery, mode gating, tool_
         ],
     );
     const hybridTools = mkt(
-        "ds_file_read ds_file_glob ds_file_grep ds_file_edit plan_update tool_search tool_call",
+        "ds_file_read ds_file_glob ds_file_grep ds_file_edit plan_update ui_render tool_search tool_call",
     );
     const hybridPrompt = await sp("local-hybrid", {
         tools: hybridTools,
@@ -1962,7 +1963,8 @@ test("Native v2: buildNativeSystemPrompt workspace discovery, mode gating, tool_
             /`ds_file_read`, `ds_file_glob`, `ds_file_grep`/,
             /Begin Patch/,
             /plan_update/,
-            /Additional tools \(background tasks `ds_task_\*`, `ds_code_eval`, remote\/extension tools, memory, board, and subagent management\) are discovered via `tool_search` and invoked via `tool_call`\./,
+            /Proactively use `ui_render`/,
+            /Additional tools \(background tasks `ds_task_\*`, `ds_code_eval`, remote\/extension tools, `memory`, `board`, `event_wait`, `trigger_manage`, `channel`, and peer management\) are discovered via `tool_search` and invoked via `tool_call`\./,
             /## Attached Environments/,
             /local: \/repo \(primary\)/,
             /gpu-box: \/srv\/train/,
@@ -2025,7 +2027,14 @@ test("Native v2: deferred-proxy KV stability, plan-mode tool_search/tool_call en
     const pReqs: ModelStreamRequest[] = [];
     const pStep1 = [
         tc("call_ts_1", "tool_search", { query: "memory" }),
-        tc("call_tc_ro", "tool_call", { name: "memory_search", arguments: { query: "auth" } }),
+        tc("call_tc_ro", "tool_call", {
+            name: "memory",
+            arguments: { action: "search", query: "auth" },
+        }),
+        tc("call_tc_mem_mut", "tool_call", {
+            name: "memory",
+            arguments: { action: "upsert", scope: "project", key: "k", title: "T", content: "C" },
+        }),
         tc("call_tc_mut", "tool_call", { name: "ds_bash_run", arguments: { command: "rm -rf /" } }),
         DONE,
     ];
@@ -2048,7 +2057,65 @@ test("Native v2: deferred-proxy KV stability, plan-mode tool_search/tool_call en
     deq(names(pReqs[0].tools), ["tool_search", "tool_call"]);
     eq(maxConc, 2);
     deq(ran, ["tool_search", "tool_call"]);
+    match(endErr(pRes.events, "call_tc_mem_mut"), /memory.*blocked in plan mode/i);
     match(endErr(pRes.events, "call_tc_mut"), /ds_bash_run.*blocked in plan mode/i);
+
+    // Direct consolidated tools + agent_inspect: action-aware read-only, parallel-safe, and plan-mode safety
+    ok(
+        PARALLEL_SAFE_READ_ONLY_TOOLS.has("agent_inspect") &&
+            PLAN_MODE_READ_ONLY_TOOLS.has("agent_inspect") &&
+            WORKSPACE_AUTO_ALLOWED_TOOLS.has("agent_inspect"),
+    );
+    const actTools: DriverToolDescriptor[] = [
+        { name: "agent_inspect", description: "inspect", inputSchema: {}, source: "bridge" },
+        { name: "memory", description: "mem", inputSchema: {}, source: "bridge" },
+        { name: "board", description: "board", inputSchema: {}, source: "bridge" },
+        { name: "trigger_manage", description: "trig", inputSchema: {}, source: "bridge" },
+        { name: "channel", description: "chan", inputSchema: {}, source: "bridge" },
+    ];
+    let actConc = 0;
+    let actMaxConc = 0;
+    const actRan: string[] = [];
+    const actStep = [
+        tc("a1", "agent_inspect", { view: "threads" }),
+        tc("a2", "memory", { action: "get", key: "k" }),
+        tc("a3", "board", { action: "read" }),
+        tc("a4", "trigger_manage", { action: "list" }),
+        tc("a5", "channel", { action: "list" }),
+        tc("b1", "memory", { action: "delete", id: "m1" }),
+        tc("b2", "board", { action: "post", title: "T", content: "C" }),
+        tc("b3", "trigger_manage", { action: "delete", triggerId: "tr1" }),
+        tc("b4", "channel", { action: "send", text: "hi" }),
+        DONE,
+    ];
+    const actExec = mkExec(actTools, async (name, input) => {
+        actMaxConc = Math.max(actMaxConc, ++actConc);
+        const act =
+            typeof input === "object" && input && "action" in input ? String(input.action) : "view";
+        actRan.push(`${name}:${act}`);
+        await sleep(15);
+        actConc -= 1;
+        return { output: `ok:${name}:${act}` };
+    });
+    const actReqs: ModelStreamRequest[] = [];
+    const actDrv = scripted([() => actStep, () => [td("Action check done."), DONE]], actReqs);
+    const actRes = await runTurn(actDrv, {
+        thread: mkThread("t-plan-actions"),
+        approvalProfile: "plan",
+        toolExecutor: actExec,
+    });
+    eq(actRes.res.status, "completed");
+    deq(names(actReqs[0].tools), ["agent_inspect", "memory", "board", "trigger_manage", "channel"]);
+    eq(actMaxConc, 5);
+    deq(actRan, [
+        "agent_inspect:view",
+        "memory:get",
+        "board:read",
+        "trigger_manage:list",
+        "channel:list",
+    ]);
+    for (const cid of ["b1", "b2", "b3", "b4"])
+        match(endErr(actRes.events, cid), /blocked in plan mode/i);
     const askReqs: ModelStreamRequest[] = [];
     const dbOpts = [
         { id: "pg", label: "PostgreSQL" },

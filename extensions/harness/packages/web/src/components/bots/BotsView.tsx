@@ -124,7 +124,7 @@ const BOT_EXEC_OPTS: readonly PopoverMenuOption[] = [
     ...EXEC_OPTS,
 ];
 const REPLY_OPTS = mkOpts([
-    ["fallback", "Fallback (auto reply if no channel_send)"],
+    ["fallback", "Fallback (auto reply if no channel tool call)"],
     ["auto", "Always auto-reply"],
     ["explicit_only", "Explicit tool calls only"],
 ]);

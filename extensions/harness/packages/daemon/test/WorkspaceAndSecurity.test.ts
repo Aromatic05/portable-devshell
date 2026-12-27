@@ -408,19 +408,32 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
                 ).content[0]!.text;
             const before = await listTools(2);
             ok(
-                before.includes("memory_upsert") &&
+                before.includes("memory") &&
+                    before.includes("agent_inspect") &&
+                    before.includes("agent_interact") &&
                     before.includes("agent_spawn") &&
                     !before.includes("agent_poll"),
             );
             await callRpcText(
-                "memory_upsert",
-                { scope: "project", key: "acl", title: "ACL", content: "Unknown Agent." },
+                "memory",
+                {
+                    action: "upsert",
+                    scope: "project",
+                    key: "acl",
+                    title: "ACL",
+                    content: "Unknown Agent.",
+                },
                 3,
             );
-            ok((await callRpcText("memory_search", { query: "Unknown Agent" }, 4)).includes("acl"));
+            ok(
+                (
+                    await callRpcText("memory", { action: "search", query: "Unknown Agent" }, 4)
+                ).includes("acl"),
+            );
             eq(
                 (
-                    await dc("memory_upsert", {
+                    await dc("memory", {
+                        action: "upsert",
                         id: otherMem.memoryId,
                         scope: "project",
                         key: "x",
@@ -473,16 +486,39 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
                 /ok:codex:Audit ACL/u,
             );
             match(
-                (await dc("agent_read_transcript", { agent: "codex-review", limit: 10 })).output,
+                (
+                    await dc("agent_inspect", {
+                        view: "transcript",
+                        agent: "codex-review",
+                        limit: 10,
+                    })
+                ).output,
                 /ok:codex:Audit ACL/u,
             );
+            // Cross-project thread must remain invisible/denied
+            const tOtherProj = await h.mkThread(projB, { sid: "cccc3333" });
             eq(
-                (await dc("agent_interact", { agent: "/bbbb2222/main", message: "peek" })).output,
+                (await dc("agent_interact", { agent: tOtherProj.path, message: "peek" })).output,
                 "Unknown Agent",
             );
             eq(
-                (await dc("agent_read_transcript", { agent: "/99999999/main" })).output,
+                (await dc("agent_inspect", { view: "transcript", agent: tOtherProj.path })).output,
                 "Unknown Agent",
+            );
+            eq(
+                (await dc("agent_inspect", { view: "transcript", agent: "/99999999/main" })).output,
+                "Unknown Agent",
+            );
+            // Interrupt across same-project sessions remains forbidden (descendant-only)
+            eq(
+                (
+                    await dc("agent_interact", {
+                        agent: "/bbbb2222/main",
+                        message: "stop",
+                        mode: "interrupt",
+                    })
+                ).isError,
+                true,
             );
             const spP = await h.mkT(projA, "native-default", "devshell-strict", {
                 sid: "sec12345",
@@ -599,7 +635,7 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
                     title: `B${i}`,
                     content: "X".repeat(6_000),
                 });
-            const big = await dc("memory_search", { scope: "project", limit: 20 });
+            const big = await dc("memory", { action: "search", scope: "project", limit: 20 });
             ok(
                 Buffer.byteLength(big.output, "utf8") <= 24 * 1024 + 256 &&
                     /\[truncated:/u.test(big.output),
@@ -733,9 +769,12 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
             const names = (await ctx.toolExecutor!.listTools()).map((x) => x.name);
             ok(
                 names.includes("ds_file_read") &&
+                    names.includes("agent_inspect") &&
+                    names.includes("agent_interact") &&
+                    names.includes("ui_render") &&
                     names.includes(TOOL_SEARCH_NAME) &&
                     !names.includes("ds_code_eval") &&
-                    !names.includes("memory_search"),
+                    !names.includes("memory"),
             );
             const sr = await ctx.toolExecutor!.callTool(
                 TOOL_SEARCH_NAME,
@@ -1376,5 +1415,438 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
                 403,
             );
         }
+    });
+
+    it("10. Streamlined MCP surface: agent_inspect, cross-thread handoff, strict agent_spawn, consolidated CRUD & deferred-proxy", async (t) => {
+        const receivedByThread = new Map<string, string[]>();
+        const native = createMockDriver("native");
+        const claude = createMockDriver("claude");
+        const codex = createMockDriver("codex");
+        for (const drv of [native, claude, codex]) {
+            drv.onRunTurn = async (_inst, ctx) => {
+                const list = receivedByThread.get(ctx.thread.id) ?? [];
+                list.push(ctx.inputText);
+                receivedByThread.set(ctx.thread.id, list);
+                return {
+                    status: "completed",
+                    assistantText: `reply:${drv.kind}:${ctx.inputText}`,
+                    externalSessionId: drv.kind === "claude" ? `ext-${ctx.turnId}` : undefined,
+                };
+            };
+        }
+        const h = await createDaemonHarness(t, { drivers: [native, claude, codex] });
+        const { orch, store } = h;
+        // Disable codex, add secret to claude config to verify drivers view never leaks secrets
+        const codexCfg = store.getDriverConfig("codex-cli")!;
+        store.upsertDriverConfig({ ...codexCfg, enabled: false });
+        const claudeCfg = store.getDriverConfig("claude-cli")!;
+        store.upsertDriverConfig({
+            ...claudeCfg,
+            enabled: true,
+            model: "claude-sonnet-4-6",
+            extraEnv: { ANTHROPIC_API_KEY: "sk-ant-super-secret-value" },
+        });
+        await orch.providerStatus.probeAllEnabled();
+
+        const projA = await h.mkProj("StreamProjA");
+        const projB = await h.mkProj("StreamProjB");
+        const tMain = await h.mkThread(projA, { sid: "st111111", title: "Main Coord" });
+        const tWarm = await h.mkT(projA, "claude-cli", "local-hybrid", {
+            sid: "st222222",
+            title: "Warm Worker",
+        });
+        const tExpired = await h.mkT(projA, "claude-cli", "local-hybrid", {
+            sid: "st333333",
+            title: "Expired Worker",
+        });
+        const tSettled = await h.mkThread(projA, { sid: "st444444", title: "Settled Notes" });
+        const tOther = await h.mkThread(projB, { sid: "st555555", title: "Other Proj Thread" });
+
+        // Give tWarm a warm cache, tExpired an expired cache + history + externalSessionId
+        const now = new Date().toISOString();
+        const futureIso = new Date(Date.now() + 300_000).toISOString();
+        const pastIso = new Date(Date.now() - 60_000).toISOString();
+        await h.sendWait(tWarm.threadId, "warm initial");
+        store.appendEvent(
+            {
+                type: "thread.updated",
+                thread: {
+                    ...store.getThread(tWarm.threadId)!,
+                    promptCacheExpiresAt: futureIso,
+                    updatedAt: now,
+                },
+            },
+            { projectId: projA, sid: tWarm.sid, threadId: tWarm.threadId },
+        );
+        await h.sendWait(tExpired.threadId, "expired original goal");
+        const expBefore = store.getThread(tExpired.threadId)!;
+        ok(expBefore.externalSessionId?.startsWith("ext-"));
+        store.appendEvent(
+            {
+                type: "thread.updated",
+                thread: {
+                    ...expBefore,
+                    promptCacheExpiresAt: pastIso,
+                    updatedAt: now,
+                },
+            },
+            { projectId: projA, sid: tExpired.sid, threadId: tExpired.threadId },
+        );
+        await h.sendWait(tSettled.threadId, "settled historical fact");
+        await h.run({ type: "thread.settle", threadId: tSettled.threadId });
+
+        const sig = new AbortController().signal;
+        const { exec: proxyExec } = mkDirect(orch, tMain, projA, {
+            exposureMode: "deferred-proxy",
+        });
+        const proxyNames = (await proxyExec.listTools()).map((x) => x.name);
+        for (const req of [
+            "agent_inspect",
+            "agent_interact",
+            "agent_spawn",
+            "ui_render",
+            TOOL_SEARCH_NAME,
+            TOOL_CALL_NAME,
+        ])
+            ok(proxyNames.includes(req), `expected direct tool ${req} in deferred-proxy`);
+        for (const def of ["memory", "board", "trigger_manage", "channel", "event_wait"])
+            ok(!proxyNames.includes(def), `expected ${def} to be deferred`);
+
+        const call = (n: string, a: JsonObject) => proxyExec.callTool(n, a, sig);
+
+        // 1. agent_inspect(view="threads"): empty query, "*", threadId match, lifecycle filter, cacheStatus
+        const allTh = (await call("agent_inspect", { view: "threads" })).raw as {
+            threads: Array<{
+                id: string;
+                sid: string;
+                isSelf: boolean;
+                isActive: boolean;
+                cacheStatus: string;
+                lifecycle: string;
+            }>;
+        };
+        ok(allTh.threads.some((x) => x.id === tMain.threadId && x.isSelf));
+        ok(allTh.threads.some((x) => x.id === tWarm.threadId && x.cacheStatus === "warm"));
+        ok(allTh.threads.some((x) => x.id === tExpired.threadId && x.cacheStatus === "expired"));
+        ok(allTh.threads.some((x) => x.id === tSettled.threadId && x.lifecycle === "settled"));
+        ok(!allTh.threads.some((x) => x.id === tOther.threadId));
+
+        const starTh = (await call("agent_inspect", { view: "threads", query: "*" })).raw as {
+            threads: Array<{ id: string }>;
+        };
+        eq(starTh.threads.length, allTh.threads.length);
+
+        const byId = (await call("agent_inspect", { view: "threads", query: tExpired.threadId }))
+            .raw as { threads: Array<{ id: string }> };
+        deq(
+            byId.threads.map((x) => x.id),
+            [tExpired.threadId],
+        );
+
+        const aliveOnly = (await call("agent_inspect", { view: "threads", lifecycle: "alive" }))
+            .raw as { threads: Array<{ id: string }> };
+        ok(!aliveOnly.threads.some((x) => x.id === tSettled.threadId));
+
+        // 2. agent_inspect(view="drivers"): enabled filtering, driver filter, no secret leakage
+        const drvs = await call("agent_inspect", { view: "drivers" });
+        ok(!drvs.output.includes("sk-ant-super-secret-value") && !drvs.output.includes("extraEnv"));
+        const drvList = (
+            drvs.raw as { drivers: Array<{ driver: string; driverInstanceId: string }> }
+        ).drivers;
+        ok(drvList.some((d) => d.driver === "native"));
+        ok(drvList.some((d) => d.driver === "claude"));
+        ok(!drvList.some((d) => d.driver === "codex"));
+        const claudeOnly = (await call("agent_inspect", { view: "drivers", driver: "claude" }))
+            .raw as { drivers: Array<{ driver: string }> };
+        ok(claudeOnly.drivers.length > 0 && claudeOnly.drivers.every((d) => d.driver === "claude"));
+
+        // 3. agent_inspect(view="transcript"): cross-thread including inactive settled thread, cross-project denied
+        const settledTr = await call("agent_inspect", {
+            view: "transcript",
+            agent: tSettled.threadId,
+        });
+        ok(!settledTr.isError && settledTr.output.includes("settled historical fact"));
+        eq(
+            (await call("agent_inspect", { view: "transcript", agent: tOther.threadId })).output,
+            "Unknown Agent",
+        );
+
+        // 4. Cross-thread agent_interact: warm target (no handoff) vs idle cache-expired target (Portable Handoff)
+        const warmRes = (
+            await call("agent_interact", { agent: tWarm.threadId, message: "ping warm" })
+        ).raw as { threadId: string; handoffApplied?: boolean };
+        deq([warmRes.threadId, warmRes.handoffApplied], [tWarm.threadId, undefined]);
+        await h.drain(tWarm.threadId);
+        ok(
+            receivedByThread
+                .get(tWarm.threadId)
+                ?.some((m) => m.includes("[Message from /st111111/main]\nping warm")),
+        );
+
+        const expRes = (
+            await call("agent_interact", { agent: tExpired.path, message: "ping expired" })
+        ).raw as { threadId: string; handoffApplied?: boolean };
+        deq([expRes.threadId, expRes.handoffApplied], [tExpired.threadId, true]);
+        await h.drain(tExpired.threadId);
+        const expAfter = store.getThread(tExpired.threadId)!;
+        ok(expAfter.compactionSummary?.includes("expired original goal"));
+        ok(
+            store
+                .listItems(tExpired.threadId)
+                .some(
+                    (i) => i.kind === "system_notice" && i.id.startsWith("notice:compact:handoff:"),
+                ),
+        );
+        // Fresh Claude turn received [Prior Conversation Context] handoff because externalSessionId was reset
+        const expLastPrompt = receivedByThread.get(tExpired.threadId)?.at(-1) ?? "";
+        ok(
+            expLastPrompt.includes("[Prior Conversation Context]") &&
+                expLastPrompt.includes("expired original goal") &&
+                expLastPrompt.includes("ping expired"),
+        );
+
+        // Cross-project denied & interrupt across sessions denied
+        eq(
+            (await call("agent_interact", { agent: tOther.threadId, message: "nope" })).output,
+            "Unknown Agent",
+        );
+        eq(
+            (
+                await call("agent_interact", {
+                    agent: tWarm.path,
+                    message: "abort!",
+                    mode: "interrupt",
+                })
+            ).isError,
+            true,
+        );
+
+        // 5. Strict agent_spawn: NO silent fallback when requested driver is disabled/unavailable or mismatched
+        const noCodex = await call("agent_spawn", {
+            name: "need-codex",
+            task: "run",
+            driver: "codex",
+        });
+        eq(noCodex.isError, true);
+        ok(
+            noCodex.output.includes('No enabled "codex"') &&
+                noCodex.output.includes("agent_inspect"),
+        );
+
+        const mismatch = await call("agent_spawn", {
+            name: "mismatch",
+            task: "run",
+            driver: "native",
+            driverInstanceId: "claude-cli",
+        });
+        eq(mismatch.isError, true);
+        ok(mismatch.output.includes('uses driver "claude", not "native"'));
+
+        // 6. Consolidated memory CRUD (including delete by id & by key + cross-project denial) & board via tool_call
+        const up1 = (
+            await call(TOOL_CALL_NAME, {
+                name: "memory",
+                arguments: {
+                    action: "upsert",
+                    scope: "project",
+                    key: "k1",
+                    title: "T1",
+                    content: "Body1",
+                },
+            })
+        ).raw as { memory: { id: string } };
+        const up2 = (
+            await call(TOOL_CALL_NAME, {
+                name: "memory",
+                arguments: {
+                    action: "upsert",
+                    scope: "project",
+                    key: "k2",
+                    title: "T2",
+                    content: "Body2",
+                },
+            })
+        ).raw as { memory: { id: string } };
+        const otherProjMem = await h.run<{ memoryId: string }>({
+            type: "memory.upsert",
+            scope: "project",
+            projectId: projB,
+            key: "secret-b",
+            title: "B",
+            content: "KeepB",
+        });
+        // Delete by id
+        const del1 = (
+            await call(TOOL_CALL_NAME, {
+                name: "memory",
+                arguments: { action: "delete", id: up1.memory.id },
+            })
+        ).raw as { memoryId: string; deleted: boolean };
+        deq([del1.deleted, store.getMemory(up1.memory.id)], [true, undefined]);
+        // Delete by (scope, key)
+        const del2 = (
+            await call(TOOL_CALL_NAME, {
+                name: "memory",
+                arguments: { action: "delete", scope: "project", key: "k2" },
+            })
+        ).raw as { memoryId: string; deleted: boolean };
+        deq([del2.deleted, store.getMemory(up2.memory.id)], [true, undefined]);
+        // Cross-project delete denied
+        eq(
+            (
+                await call(TOOL_CALL_NAME, {
+                    name: "memory",
+                    arguments: { action: "delete", id: otherProjMem.memoryId },
+                })
+            ).isError,
+            true,
+        );
+        eq(store.getMemory(otherProjMem.memoryId)?.content, "KeepB");
+
+        // Board post + read via tool_call
+        const bp = await call(TOOL_CALL_NAME, {
+            name: "board",
+            arguments: { action: "post", title: "Status", content: "Green" },
+        });
+        ok(!bp.isError && bp.output.includes("Status"));
+        const br = await call(TOOL_CALL_NAME, {
+            name: "board",
+            arguments: { action: "read", limit: 5 },
+        });
+        ok(!br.isError && br.output.includes("Green"));
+    });
+
+    it("11. Stale background compaction never drops newer turns during cache-expired agent_interact handoff", async (t) => {
+        const receivedByThread = new Map<string, string[]>();
+        const claude = createMockDriver("claude");
+        let nextTokens = 120_000;
+        claude.onRunTurn = async (_inst, ctx) => {
+            const list = receivedByThread.get(ctx.thread.id) ?? [];
+            list.push(ctx.inputText);
+            receivedByThread.set(ctx.thread.id, list);
+            const inputTokens = nextTokens;
+            return {
+                status: "completed",
+                assistantText: `reply:${ctx.inputText}`,
+                externalSessionId: `ext-${ctx.turnId}`,
+                tokenUsage: { inputTokens, outputTokens: 200, totalTokens: inputTokens + 200 },
+            };
+        };
+        const h = await createDaemonHarness(t, { drivers: [claude] });
+        const { orch, store } = h;
+        const claudeCfg = store.getDriverConfig("claude-cli")!;
+        store.upsertDriverConfig({
+            ...claudeCfg,
+            enabled: true,
+            model: "claude-sonnet-4-6",
+        });
+        await orch.providerStatus.probeAllEnabled();
+        await h.run({
+            type: "settings.update",
+            patch: { backgroundCompactionEnabled: true, autoCompactThresholdPct: 80 },
+        });
+
+        const proj = await h.mkProj("StaleBgProj");
+        const tMain = await h.mkT(proj, "claude-cli", "local-hybrid", { sid: "bg111111" });
+        const tMultiTurn = await h.mkT(proj, "claude-cli", "local-hybrid", { sid: "bg222222" });
+        const tPostPrep = await h.mkT(proj, "claude-cli", "local-hybrid", { sid: "bg333333" });
+        for (const tid of [tMultiTurn.threadId, tPostPrep.threadId]) {
+            store.appendEvent({
+                type: "thread.usage_updated",
+                threadId: tid,
+                contextWindow: 100_000,
+            });
+        }
+
+        const expireCache = (threadId: string, sid: string) => {
+            const th = store.getThread(threadId)!;
+            store.appendEvent(
+                {
+                    type: "thread.updated",
+                    thread: {
+                        ...th,
+                        promptCacheExpiresAt: new Date(Date.now() - 60_000).toISOString(),
+                        updatedAt: new Date().toISOString(),
+                    },
+                },
+                { projectId: proj, sid, threadId },
+            );
+        };
+
+        const sig = new AbortController().signal;
+        const { exec } = mkDirect(orch, tMain, proj, { exposureMode: "deferred-proxy" });
+
+        // Case A: Turn 1 prepares bg compaction -> Turn 2 invalidates it on start -> cache-expired handoff includes Turn 2
+        nextTokens = 60_000;
+        await h.sendWait(tMultiTurn.threadId, "turn1_initial_goal");
+        await orch.effects.drain();
+        eq((await orch.getThreadDetail(tMultiTurn.threadId))?.preparedCompactionReady, true);
+
+        nextTokens = 1_000;
+        await h.sendWait(tMultiTurn.threadId, "turn2_newer_critical_work");
+        await orch.effects.drain();
+        eq(
+            Boolean((await orch.getThreadDetail(tMultiTurn.threadId))?.preparedCompactionReady),
+            false,
+        );
+
+        expireCache(tMultiTurn.threadId, tMultiTurn.sid);
+        const rA = (
+            await exec.callTool(
+                "agent_interact",
+                { agent: tMultiTurn.threadId, message: "deliver_turn3_a" },
+                sig,
+            )
+        ).raw as { handoffApplied?: boolean };
+        eq(rA.handoffApplied, true);
+        await h.drain(tMultiTurn.threadId);
+        const promptA = receivedByThread.get(tMultiTurn.threadId)?.at(-1) ?? "";
+        ok(
+            promptA.includes("turn1_initial_goal") &&
+                promptA.includes("turn2_newer_critical_work") &&
+                promptA.includes("deliver_turn3_a"),
+        );
+
+        // Case B: Even if a stale prepared bg compaction remains cached when newer items exist (seq > compactedUpToSeq),
+        // #bridgeInteractAgent must reject it and fall through to #applyPortableHandoff so newer history is preserved
+        nextTokens = 60_000;
+        await h.sendWait(tPostPrep.threadId, "prep_turn1_goal");
+        await orch.effects.drain();
+        eq((await orch.getThreadDetail(tPostPrep.threadId))?.preparedCompactionReady, true);
+
+        const newerSeq = store.nextItemSeq(tPostPrep.threadId);
+        store.appendEvent(
+            {
+                type: "item.appended",
+                item: {
+                    kind: "user_message",
+                    id: `user:post-prep-${newerSeq}`,
+                    threadId: tPostPrep.threadId,
+                    seq: newerSeq,
+                    createdAt: new Date().toISOString(),
+                    text: "post_prep_newer_history_item",
+                },
+            },
+            { projectId: proj, sid: tPostPrep.sid, threadId: tPostPrep.threadId },
+        );
+        expireCache(tPostPrep.threadId, tPostPrep.sid);
+
+        const rB = (
+            await exec.callTool(
+                "agent_interact",
+                { agent: tPostPrep.threadId, message: "deliver_after_post_prep" },
+                sig,
+            )
+        ).raw as { handoffApplied?: boolean };
+        eq(rB.handoffApplied, true);
+        await h.drain(tPostPrep.threadId);
+        const promptB = receivedByThread.get(tPostPrep.threadId)?.at(-1) ?? "";
+        const thBAfter = store.getThread(tPostPrep.threadId)!;
+        ok(
+            thBAfter.compactionSummary?.includes("post_prep_newer_history_item") &&
+                promptB.includes("prep_turn1_goal") &&
+                promptB.includes("post_prep_newer_history_item") &&
+                promptB.includes("deliver_after_post_prep"),
+        );
     });
 });

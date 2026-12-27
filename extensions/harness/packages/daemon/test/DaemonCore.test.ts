@@ -219,7 +219,8 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
         const ch = createScriptedChannel([
             [
                 { type: "thinking_delta", delta: "Saving..." },
-                tc("c1", "memory_upsert", {
+                tc("c1", "memory", {
+                    action: "upsert",
                     scope: "project",
                     key: "sg1",
                     title: "SG",
@@ -234,7 +235,8 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
                 done,
             ],
             [
-                tc("c2", "memory_upsert", {
+                tc("c2", "memory", {
+                    action: "upsert",
                     scope: "project",
                     key: "sg2",
                     title: "SG2",
@@ -243,14 +245,14 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
                 done,
             ],
             [td("Second save done."), done],
-            [tc("c3", "board_post", { title: "Denied", content: "Nope" }), done],
+            [tc("c3", "board", { action: "post", title: "Denied", content: "Nope" }), done],
             [td("Skipped."), done],
         ]);
         const h = await createDaemonHarness(t, {
             drivers: [
                 new NativeDriver({
                     channelFactory: () => ch,
-                    requireApprovalForTools: ["memory_upsert", "board_post"],
+                    requireApprovalForTools: ["memory", "board"],
                 }),
             ],
         });
@@ -261,7 +263,7 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
         await h.send(tid, "Save style guide");
         await waitFor(() => store.listPendingApprovals(tid).length === 1);
         eq(h.th(tid)?.runState, "waiting_approval");
-        eq((await h.approveNext(tid, "approve_session")).toolName, "memory_upsert");
+        eq((await h.approveNext(tid, "approve_session")).toolName, "memory");
         await h.drain(tid);
         const asst = store.listItems(tid).find((i) => i.kind === "assistant_message");
         eq(asst?.kind === "assistant_message" ? asst.text : "", "Saved successfully.");

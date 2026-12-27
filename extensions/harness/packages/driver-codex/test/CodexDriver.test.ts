@@ -754,8 +754,25 @@ test("CodexDriver WarmProcessPool reuses app-server across turns and evicts on m
     );
     deq(srv.methods[1], ["initialize", "initialized", "thread/resume", "turn/start"]);
 
+    // Clearing externalSessionId (e.g. portable handoff / session reset) must close stale warm handle and start fresh
+    const r4 = await runT("t4", {
+        executionMode: "devshell-strict",
+        externalSessionId: undefined,
+    });
+    deq(
+        [
+            r4.status,
+            r4.externalSessionId,
+            srv.procs.length,
+            srv.procs[1]?.killed,
+            srv.procs[2]?.killed,
+        ],
+        ["completed", "thr-3", 3, true, false],
+    );
+    deq(srv.methods[2], ["initialize", "initialized", "thread/start", "turn/start"]);
+
     await driver.dispose();
-    eq(srv.procs[1]?.killed, true);
+    eq(srv.procs[2]?.killed, true);
 });
 
 test("CodexDriver routes item/tool/requestUserInput and elicitation/create with fallback when unavailable", async () => {

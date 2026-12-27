@@ -1493,8 +1493,19 @@ test("AcpDriver WarmProcessPool reuses live process on same thread, evicts on ex
         [r3.res.status, procs.length, procs[0]?.killed, procs[1]?.killed],
         ["completed", 2, true, false],
     );
+    // Clearing externalSessionId (e.g. portable handoff / session reset) must close the stale warm handle and start fresh
+    const r4 = await warm("turn-4", "fresh after handoff", {
+        executionMode: "devshell-strict",
+        externalSessionId: undefined,
+    });
+    deq(
+        [r4.res.status, r4.res.externalSessionId, procs.length, procs[1]?.killed, procs[2]?.killed],
+        ["completed", "warm-sess-3", 3, true, false],
+    );
+    deq(methodsByProc[2], ["initialize", "session/new", "session/prompt"]);
+    ok(!r4.events.some((e) => e.type === "startup_phase" && e.phase === "reusing_acp"));
     await driver.dispose();
-    eq(procs[1]?.killed, true);
+    eq(procs[2]?.killed, true);
 });
 
 test("AcpDriver routes ask_question (interaction_*) and elicitation/create through context.requestUserInput and handles mid-turn token_usage updates", async () => {

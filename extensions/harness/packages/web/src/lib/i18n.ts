@@ -1399,7 +1399,7 @@ const ZH: Record<string, string> = {
     "e.g. Ops Group": "例如：运维群",
     "Target Chat ID": "目标会话 ID",
     "Reply Mode": "回复模式",
-    "Fallback (auto reply if no channel_send)": "兜底回复（未调用 channel_send 时自动回复）",
+    "Fallback (auto reply if no channel tool call)": "兜底回复（未调用通道工具时自动回复）",
     "Always auto-reply": "始终自动回复",
     "Explicit tool calls only": "仅显式工具调用发送",
     Inbound: "入站",

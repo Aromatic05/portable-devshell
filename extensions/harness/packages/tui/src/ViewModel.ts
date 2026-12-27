@@ -140,16 +140,7 @@ export type TreeRow =
           channelBindingCount: number;
           activeTriggerCount: number;
       };
-type ToolKind =
-    | "shell"
-    | "event_wait"
-    | "trigger_upsert"
-    | "trigger_list"
-    | "trigger_delete"
-    | "channel_send"
-    | "channel_reply"
-    | "channel_list"
-    | "other";
+type ToolKind = "shell" | "event_wait" | "trigger_manage" | "channel" | "other";
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const ws = (s: string) => s.replace(/\s+/gu, " ").trim();
@@ -878,12 +869,8 @@ const ANSI_ESC_RE = new RegExp(
     "gu",
 );
 const SUBKIND_TOOLS = aliasMap<ToolKind>([
-    ["trigger_upsert", "trigger_upsert"],
-    ["trigger_list", "trigger_list"],
-    ["trigger_delete", "trigger_delete"],
-    ["channel_send", "channel_send send_channel bot_send"],
-    ["channel_reply", "channel_reply"],
-    ["channel_list", "channel_list"],
+    ["trigger_manage", "trigger_manage"],
+    ["channel", "channel send_channel bot_send"],
 ]);
 export const classifyTuiToolKind = (toolName: string): ToolKind => {
     const sem = CR.classifySemanticTool(toolName);
@@ -946,7 +933,16 @@ export function formatCollapsedStepSummary(item: K.ToolCallStepItem | K.Thinking
         const to = typeof inp?.timeoutMs === "number" ? ` [timeout ${fmtDur(inp.timeoutMs)}]` : "";
         return done(`${pfx}${WAIT_VERB[item.status]} ${clause}${to}`, outDet);
     }
-    if (kind === "trigger_upsert") {
+    if (kind === "trigger_manage") {
+        const act = field(inp, "action") ?? "list";
+        if (act === "list")
+            return done(`${g} trigger_manage:list${mStr} · list triggers`, listTail);
+        if (act === "delete") {
+            const tid = field(inp, "triggerId", "id");
+            return done(
+                `${g} trigger_manage:delete${mStr} · delete trigger${tid ? ` ${tid}` : ""}`,
+            );
+        }
         const lbl = field(inp, "label");
         const ms = Array.isArray(inp?.matchers) ? inp.matchers : [];
         const cron = field(inp, "cronExpr");
@@ -957,23 +953,23 @@ export function formatCollapsedStepSummary(item: K.ToolCallStepItem | K.Thinking
             inp?.enabled === false && "disabled",
         ].filter(Boolean);
         const head = lbl ? `"${prev(lbl, 48)}"` : "trigger";
-        return done(`${pfx}${head}${tags.length ? ` [${tags.join(", ")}]` : ""}`);
+        return done(
+            `${g} trigger_manage:${act}${mStr} · ${head}${tags.length ? ` [${tags.join(", ")}]` : ""}`,
+        );
     }
-    if (kind === "trigger_list") return done(`${pfx}list triggers`, listTail);
-    if (kind === "channel_list") return done(`${pfx}list bound channels`, listTail);
-    if (kind === "trigger_delete") {
-        const tid = field(inp, "triggerId", "id");
-        return done(`${pfx}delete trigger${tid ? ` ${tid}` : ""}`);
-    }
-    if (kind === "channel_send") {
+    if (kind === "channel") {
+        const act = field(inp, "action") ?? "send";
+        if (act === "list") return done(`${g} channel:list${mStr} · list bound channels`, listTail);
+        if (act === "reply") {
+            const msg = field(inp, "text", "message");
+            return done(`${g} channel:reply${mStr} · reply${msg ? `: "${prev(msg, 60)}"` : ""}`);
+        }
         const tgt = field(inp, "channelId", "bindingId") ?? "channel";
         const c = field(inp, "chatId");
         const msg = field(inp, "text", "message");
-        return done(`${pfx}-> ${tgt}${c ? ` (${c})` : ""}${msg ? `: "${prev(msg, 56)}"` : ""}`);
-    }
-    if (kind === "channel_reply") {
-        const msg = field(inp, "text", "message");
-        return done(`${pfx}reply${msg ? `: "${prev(msg, 60)}"` : ""}`);
+        return done(
+            `${g} channel:${act}${mStr} · -> ${tgt}${c ? ` (${c})` : ""}${msg ? `: "${prev(msg, 56)}"` : ""}`,
+        );
     }
     const ip = prevJson(item.input, 60);
     const tail = err || (item.output?.trim() ? prev(item.output, 64) : ip !== "{}" ? ip : "");

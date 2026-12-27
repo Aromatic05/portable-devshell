@@ -121,7 +121,7 @@ export function buildPortableHandoff(
     const omitted = rest.filter((i) => !included.has(i.seq)).map((i) => i.seq);
     if (omitted.length)
         push(
-            `[Earlier history seq ${Math.min(...omitted)}..${Math.max(...omitted)} omitted — call recall_threads to inspect on demand]`,
+            `[Earlier history seq ${Math.min(...omitted)}..${Math.max(...omitted)} omitted — call agent_inspect(view="transcript") to inspect on demand]`,
         );
     if (prior && used + 64 < budget) {
         const pAvail = Math.min(Math.floor(budget * 0.2), budget - used - 20);

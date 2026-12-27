@@ -79,7 +79,6 @@ export interface BridgeScopeGrant {
     readonly primaryInstance?: string;
     readonly isLocalHost?: boolean;
     readonly allowedInstances?: readonly string[];
-    readonly allowedSessions: readonly string[];
     readonly maxDepth: number;
     readonly currentDepth: number;
     readonly canSpawn: boolean;
@@ -141,6 +140,11 @@ export interface ScopedBridgeHost {
         input: C.AgentManageInput,
     ): Promise<C.AgentManageResult>;
     upsertMemory(scope: BridgeScopeGrant, input: BridgeMemoryUpsertInput): Promise<C.MemoryRecord>;
+    deleteMemory?(
+        scope: BridgeScopeGrant,
+        memoryId: string,
+    ): Promise<{ readonly memoryId: string; readonly deleted: boolean }>;
+    listDriverStatuses?(): readonly C.DriverStatusEntry[];
     postBoard(scope: BridgeScopeGrant, title: string, content: string): Promise<C.BoardPostRecord>;
     waitForEvents?(
         scope: BridgeScopeGrant,
@@ -260,7 +264,7 @@ export function resolveAuthorizedChannelSend(
     if (input.isReply) {
         if (!inboundCtx) {
             return deny(
-                "No active inbound IM/webhook channel context for this turn; use channel_send with an explicit bindingId or channelId.",
+                'No active inbound IM/webhook channel context for this turn; use channel(action="send") with an explicit bindingId or channelId.',
             );
         }
         const binding = bindings.find((b) => b.id === inboundCtx.bindingId);
@@ -370,23 +374,9 @@ const writeRpcErr = (
     hdrs?: Readonly<Record<string, string>>,
 ): void => writeRpc(res, status, { jsonrpc: "2.0", id, error: { code, message } }, hdrs);
 const MATCHER_PROP_DESCS: Readonly<Record<string, string>> = {
-    kind: "Event matcher kind: task, agent, timer, callback, channel, or board.",
-    taskId: "Background task ID (for kind='task').",
-    instance: "Optional remote DevShell instance name (for kind='task').",
-    on: "Event trigger condition: for kind='task' use 'exit' or 'pattern'; for kind='agent' use 'idle', 'completed', 'failed', 'message', or 'approval_needed'.",
-    pattern:
-        "Regex pattern to match against task output (required when kind='task' and on='pattern').",
-    agent: "Target agent name or path (for kind='agent').",
-    threadId: "Target thread ID (for kind='agent').",
-    afterMs: "Relative delay in milliseconds before firing (for kind='timer').",
-    at: "Absolute ISO-8601 timestamp to fire at (for kind='timer').",
-    cron: "Recurring schedule: 5-field cron (e.g. '*/5 * * * *') or '@every <duration>' (e.g. '@every 5m', '@every 1h') (for kind='timer').",
-    callbackId:
-        "Webhook callback identifier (for kind='callback'; auto-generated if omitted on trigger_upsert).",
-    channelId: "Bound channel/bot ID filter (for kind='channel').",
-    bindingId: "Session channel binding ID filter (for kind='channel').",
-    from: "Optional sender/chatId filter (for kind='channel').",
-    topic: "Optional board title/topic substring filter (for kind='board').",
+    on: "task: 'exit'|'pattern'; agent: 'idle'|'completed'|'failed'|'message'|'approval_needed'.",
+    at: "ISO-8601 timestamp (kind='timer').",
+    cron: "5-field cron or '@every <duration>' (kind='timer').",
 };
 function parseSchemaProp(tok: string, desc?: string): [string, C.JsonValue] {
     const idx = tok.indexOf(":");
@@ -439,177 +429,78 @@ function defTool(
 }
 export const UI_RENDER_TOOL = defTool(
     "ui_render",
-    "Render a structured interactive UI card inline in the conversation (metrics, tables, charts, controls, HTML/SVG).",
+    "Render an interactive UI card inline (metrics, tables, charts, controls, HTML/SVG).",
     "title:s summary:s state:o root:o",
     "root",
     {
-        title: "Optional short card title.",
-        summary: "Optional fallback summary.",
-        state: "Optional flat reactive state (string | number | boolean).",
-        root: "Root UiNode ({type,...}). Types & props: box(direction:'row'|'col',gap:'none'|'sm'|'md'|'lg',pad,align,justify,wrap,tone,border,children), grid(cols:1|2|3|4|'auto',gap,children), tabs(defaultTab,tabs:[{id,label,children}]), collapsible(title,defaultOpen,children), heading(text,level:1|2|3,subtitle), text(text,tone,size,mono), badge(text,tone), callout(title,text,tone), code(code,language,diff), image(src,alt,caption), divider, metric(label,value,delta,trend:'up'|'down'|'flat',sparkline:number[]), table(columns:[{key,label,align,badge}],rows:[{[key]:val}],searchable,sortable), chart(chartType:'bar'|'line'|'area'|'pie'|'donut'|'scatter',title,labels,series:[{name,values,color}],unit), progress(label,value,max,segments,tone), slider(label,bind,min,max,step,unit), input(label,bind,inputType,placeholder,multiline), select(label,bind,variant:'dropdown'|'segmented',options:[{value,label}]), checkbox(label,bind,variant:'checkbox'|'toggle'), button(label,variant,action:{type:'set'|'reset'|'send',key,value,expr,prompt}), html|svg(content,title,height). Use {{expr}} for state interpolation and visible/repeat on any node.",
+        state: "Flat reactive state ({key: string|number|boolean}); interpolate via {{expr}}.",
+        root: "UiNode {type,...}: box|grid|tabs|collapsible(children), heading|text|badge|callout|code|image|divider, metric(label,value,delta,trend,sparkline), table(columns,rows), chart(chartType,labels,series), progress, slider|input|select|checkbox(bind), button(action:set|reset|send), html|svg(content). Supports visible/repeat.",
     },
 );
-const MEMORY_TOOLS = [
-    defTool(
-        "memory_search",
-        "Search unified cross-model memories (global, project, or thread scope).",
-        "query:s scope:e(global|project|thread) limit:n",
-    ),
-    defTool(
-        "memory_get",
-        "Fetch a specific memory by id or (scope, key).",
-        "id:s key:s scope:e(global|project|thread)",
-    ),
-    defTool(
-        "memory_upsert",
-        "Create or update a shared memory record visible across all drivers/models.",
-        "id:s scope:e(global|project|thread) key:s title:s content:s tags:sa",
-        "scope key title content",
-        {
-            id: "Optional existing memory ID to update in place.",
-            scope: "Visibility scope: 'global', 'project', or 'thread'.",
-            key: "Stable unique slug/key within the chosen scope (e.g. 'deploy-policy').",
-            title: "Short human-readable summary title.",
-            content: "Memory content body (markdown/text).",
-            tags: "Optional search tags.",
-        },
-    ),
-    defTool(
-        "recall_threads",
-        "Search prior conversation threads and messages within the current project.",
-        "query:s limit:n",
-        "query",
-    ),
-];
+const MEMORY_TOOL = defTool(
+    "memory",
+    "Manage shared cross-model memories (global, project, or thread). actions: search={query?,scope?,limit?}, get={id|key,scope?}, upsert={scope,key,title,content,id?,tags?}, delete={id|key,scope?}.",
+    "action:e(search|get|upsert|delete) id:s scope:e(global|project|thread) key:s query:s title:s content:s tags:sa limit:n",
+    "action",
+);
+const AGENT_INSPECT_TOOL = defTool(
+    "agent_inspect",
+    "Inspect project threads, enabled drivers/models, or a thread transcript. views: threads={query?,lifecycle?,activeOnly?,limit?}, drivers={driver?,includeUnavailable?}, transcript={agent,limit?,maxChars?}.",
+    "view:e(threads|drivers|transcript) query:s agent:s driver:e(native|claude|codex|acp) includeUnavailable:b lifecycle:e(alive|settled|archived|terminated|all) activeOnly:b limit:n maxChars:n",
+    "view",
+);
 const AGENT_SPAWN_TOOL = defTool(
     "agent_spawn",
-    "Spawn a heterogeneous child agent under /<sid>/main/... (supports native, claude, codex, acp).",
+    "Spawn a child agent under /<sid>/main/... (native, claude, codex, acp).",
     "name:s task:s profile:s fork:b driver:e(native|claude|codex|acp) driverInstanceId:s model:s worktree:b executionMode:e(local-hybrid|devshell-strict|devshell-disabled) approvalProfile:e(plan|supervised|workspace-auto|full-auto) reasoningEffort:e(none|low|medium|high|xhigh|max)",
     "name task",
-    {
-        name: "Short child agent name segment (e.g. 'reviewer', 'worker-1').",
-        task: "Initial prompt/task assigned to the child agent.",
-        fork: "If true, copy recent parent conversation messages as initial context.",
-        driver: "Target driver kind (constrained by parent allowedDrivers).",
-        driverInstanceId: "Optional explicit configured driver instance ID.",
-        model: "Optional model override for the child agent.",
-        worktree: "If true, isolate child in a dedicated Git worktree.",
-        executionMode: "Optional execution mode (can only attenuate parent mode).",
-        approvalProfile: "Optional approval profile (can only attenuate parent profile).",
-        reasoningEffort: "Optional reasoning effort override.",
-    },
 );
-const AGENT_COLLAB_TOOLS = [
+const AGENT_INTERACT_TOOL = defTool(
+    "agent_interact",
+    "Send a message to any thread in this project (threadId, /<sid>/main, child/sibling name, or parent/..). Idle cache-expired targets auto-handoff.",
+    "agent:s message:s mode:e(followUp|steer|interrupt)",
+    "agent message",
+);
+const AGENT_PEER_TOOLS = [
     defTool(
         "agent_poll",
-        "Poll incremental status and events for agents (capped at 25s; always includes caller input events).",
+        "Poll incremental status and events for agents (capped at 25s; includes caller input events).",
         "agents:sa cursor:n timeoutMs:n",
     ),
     defTool(
-        "agent_interact",
-        "Send a message to a child agent, parent ('parent' / '..'), or authorized cross-session agent.",
-        "agent:s message:s mode:e(followUp|steer|interrupt)",
-        "agent message",
-        {
-            agent: "Target agent path, sibling/child name, or 'parent' / '..'.",
-            message: "Message content to deliver to the target agent.",
-            mode: "Delivery mode: 'followUp' (queue), 'steer' (inject mid-turn), or 'interrupt'.",
-        },
-    ),
-    defTool(
         "agent_manage",
-        "Interrupt or terminate a descendant agent.",
+        "Interrupt or terminate a same-session descendant agent.",
         "agent:s action:e(interrupt|terminate) reason:s",
         "agent action",
     ),
-    defTool(
-        "agent_read_transcript",
-        "Read recent transcript items (assistant messages, tool calls, notices) from an authorized agent.",
-        "agent:s limit:n maxChars:n",
-        "agent",
-    ),
 ];
-const EVENT_AND_TRIGGER_TOOLS = [
-    defTool(
-        "event_wait",
-        "Block synchronously in the current turn until any/all specified events match (task, agent, timer, callback, channel, board). Emits periodic progress heartbeats.",
-        "events:ma match:e(any|all) timeoutMs:n",
-        "events",
-        {
-            events: "Non-empty list of event matchers (task: on='exit'|'pattern'; agent: on='idle'|'completed'|'failed'|'message'|'approval_needed'; timer: afterMs/at/cron; callback; channel; board).",
-            match: "Wait condition: 'any' (default, resolves on first match) or 'all' (waits until every matcher fires).",
-            timeoutMs: "Optional timeout in milliseconds (bounded by daemon limits).",
-        },
-    ),
-    defTool(
-        "trigger_upsert",
-        "Create or update a persistent async event trigger for this session. Delivers a wakeup message into this session's message queue when matched.",
-        "id:s label:s enabled:b once:b match:e(any|all) matchers:ma deliveryMode:e(followUp|steer|interrupt) contextMode:e(shared|isolated) prompt:s callbackId:s callbackSecret:s",
-        "label matchers",
-        {
-            id: "Optional existing trigger ID to update.",
-            label: "Short descriptive label for this trigger.",
-            enabled: "Whether the trigger is active (default true).",
-            once: "If true, automatically disable after firing once.",
-            match: "Matcher combinator: 'any' (default) or 'all'.",
-            matchers:
-                "Event matchers (timer cron supports 5-field cron or '@every 5m'; task on='exit'|'pattern'; agent on='idle'|'completed'|'failed'|'message'|'approval_needed').",
-            deliveryMode:
-                "How to inject wakeup message: 'followUp' (default), 'steer', or 'interrupt'.",
-            contextMode:
-                "'shared' (default, current thread) or 'isolated' (spawn child thread per firing).",
-            prompt: "Optional instruction prepended when the trigger fires.",
-            callbackId: "Optional custom callback ID for kind='callback' matchers.",
-            callbackSecret: "Optional shared secret required on inbound callback webhook requests.",
-        },
-    ),
-    defTool("trigger_list", "List persistent async triggers attached to the current session."),
-    defTool(
-        "trigger_delete",
-        "Delete a persistent async trigger belonging to the current session.",
-        "triggerId:s",
-        "triggerId",
-    ),
-];
-const CHANNEL_TOOLS = [
-    defTool("channel_list", "List IM and webhook channels bound to the current session."),
-    defTool(
-        "channel_reply",
-        "Explicitly reply to the inbound IM/webhook channel that triggered the current turn (prevents duplicate fallback auto-reply).",
-        "text:s parseMode:e(plain|markdown)",
-        "text",
-    ),
-    defTool(
-        "channel_send",
-        "Send an outbound message to a channel bound to this session (enforces outboundEnabled and chatId allowlist).",
-        "bindingId:s channelId:s chatId:s text:s parseMode:e(plain|markdown)",
-        "text",
-        {
-            bindingId:
-                "Explicit session channel binding ID (required if multiple outbound bindings exist and channelId is omitted).",
-            channelId: "Bound channel/bot ID (alternative to bindingId).",
-            chatId: "Optional target chat ID; must match the binding's targetChatId/allowedChatIds or channel allowlist.",
-            text: "Non-empty message body to send.",
-            parseMode: "Optional formatting mode: 'plain' or 'markdown'.",
-        },
-    ),
-];
-const BOARD_TOOLS = [
-    defTool(
-        "board_post",
-        "Post a shared update to the current session's collaboration board.",
-        "title:s content:s",
-        "title content",
-    ),
-    defTool(
-        "board_read",
-        "Read recent posts from the current session's collaboration board.",
-        "limit:n",
-    ),
-];
+const EVENT_WAIT_TOOL = defTool(
+    "event_wait",
+    "Block synchronously until any/all specified events match (task, agent, timer, callback, channel, board).",
+    "events:ma match:e(any|all) timeoutMs:n",
+    "events",
+);
+const TRIGGER_MANAGE_TOOL = defTool(
+    "trigger_manage",
+    "Manage persistent async event triggers for this session. actions: list={}, upsert={label,matchers,id?,enabled?,once?,match?,deliveryMode?,contextMode?,prompt?,callbackId?,callbackSecret?}, delete={triggerId}.",
+    "action:e(list|upsert|delete) triggerId:s id:s label:s enabled:b once:b match:e(any|all) matchers:ma deliveryMode:e(followUp|steer|interrupt) contextMode:e(shared|isolated) prompt:s callbackId:s callbackSecret:s",
+    "action",
+);
+const CHANNEL_TOOL = defTool(
+    "channel",
+    "List or message IM/webhook channels bound to this session. actions: list={}, reply={text,parseMode?}, send={text,bindingId?,channelId?,chatId?,parseMode?}.",
+    "action:e(list|reply|send) bindingId:s channelId:s chatId:s text:s parseMode:e(plain|markdown)",
+    "action",
+);
+const BOARD_TOOL = defTool(
+    "board",
+    "Read or post updates on this session's shared collaboration board. actions: read={limit?}, post={title,content}.",
+    "action:e(read|post) title:s content:s limit:n",
+    "action",
+);
 const TOOL_CALL_DESCRIPTOR = defTool(
     TOOL_CALL_NAME,
-    "Invoke a deferred tool discovered via tool_search by exact tool name and JSON arguments.",
+    "Invoke a deferred tool discovered via tool_search by exact name and JSON arguments.",
     "name:s arguments:o",
     "name",
 );
@@ -630,25 +521,23 @@ function buildToolSearchDescriptor(
                         ? "code_eval"
                         : name === "ds_instance_list"
                           ? "remote"
-                          : "extensions",
+                          : "ext",
             );
-        } else if (name.startsWith("memory_") || name === "recall_threads")
-            cats.add("memory (memory_*, recall_threads)");
-        else if (name.startsWith("agent_")) cats.add("multi-agent (agent_*)");
-        else if (name === "event_wait" || name.startsWith("trigger_"))
-            cats.add("events/triggers (event_wait, trigger_*)");
-        else if (name.startsWith("channel_")) cats.add("channels (channel_*)");
-        else if (name.startsWith("board_")) cats.add("board (board_*)");
+        } else if (name === "memory") cats.add("memory");
+        else if (name.startsWith("agent_")) cats.add("agents");
+        else if (name === "event_wait" || name === "trigger_manage") cats.add("events/triggers");
+        else if (name === "channel") cats.add("channel");
+        else if (name === "board") cats.add("board");
         else cats.add("other");
     }
-    const summary = [...(ds.size ? [`DevShell ${[...ds].join("/")} (ds_*)`] : []), ...cats];
+    const summary = [...(ds.size ? [`ds_* (${[...ds].join("/")})`] : []), ...cats];
     const hint =
         mode === "deferred-proxy"
-            ? 'Call with a keyword query (or "*" to list all), then invoke matching tools via tool_call.'
-            : 'Call with a keyword query (or "*" to list all) to load matching tools into the active tool list.';
+            ? 'Query by keyword (or "*"), then invoke via tool_call.'
+            : 'Query by keyword (or "*") to load matching tools.';
     return defTool(
         TOOL_SEARCH_NAME,
-        `Search deferred tools (${deferred.length} available${summary.length ? `: ${summary.join(", ")}` : ""}). ${hint}`,
+        `Search ${deferred.length} deferred tools${summary.length ? ` (${summary.join(", ")})` : ""}. ${hint}`,
         "query:s",
         "query",
     );
@@ -855,21 +744,20 @@ export class ScopedMcpBridge {
                 });
             }
         }
-        tools.push(...MEMORY_TOOLS, UI_RENDER_TOOL);
+        tools.push(AGENT_INSPECT_TOOL, AGENT_INTERACT_TOOL, MEMORY_TOOL, UI_RENDER_TOOL);
         const canSpawn =
             scope.canSpawn &&
             policy.boundary.canSpawn &&
             scope.currentDepth < scope.maxDepth &&
             policy.boundary.maxDepth > 0;
         if (canSpawn) tools.push(AGENT_SPAWN_TOOL);
-        const hasPeers =
+        const hasSessionPeers =
             this.#host.store.listChildThreads(scope.threadId).length > 0 ||
             this.#host.store.listSessionThreads(scope.sid).length > 1 ||
-            scope.allowedSessions.length > 0 ||
             scope.parentPath !== undefined;
-        if (hasPeers) tools.push(...AGENT_COLLAB_TOOLS);
-        if (canSpawn || hasPeers) tools.push(...BOARD_TOOLS);
-        tools.push(...EVENT_AND_TRIGGER_TOOLS, ...CHANNEL_TOOLS);
+        if (hasSessionPeers) tools.push(...AGENT_PEER_TOOLS);
+        if (canSpawn || hasSessionPeers) tools.push(BOARD_TOOL);
+        tools.push(EVENT_WAIT_TOOL, TRIGGER_MANAGE_TOOL, CHANNEL_TOOL);
         return tools;
     }
     listToolsForScope(
@@ -956,67 +844,17 @@ export class ScopedMcpBridge {
             string,
             () => DriverToolExecutionResult | Promise<DriverToolExecutionResult>
         > = {
-            memory_search: () => this.#handleMemorySearch(scope, input),
-            memory_get: () => this.#handleMemoryGet(scope, input),
-            memory_upsert: () => this.#handleMemoryUpsert(scope, input),
-            recall_threads: () => this.#handleRecallThreads(scope, input),
+            memory: () => this.#handleMemory(scope, input),
             ui_render: () => this.#handleUiRender(scope, input),
+            agent_inspect: () => this.#handleAgentInspect(scope, input),
             agent_spawn: () => this.#handleAgentSpawn(scope, input),
             agent_poll: () => this.#handleAgentPoll(scope, input, signal),
             agent_interact: () => this.#handleAgentInteract(scope, input),
             agent_manage: () => this.#handleAgentManage(scope, input),
-            agent_read_transcript: () => this.#handleAgentReadTranscript(scope, input),
-            board_post: async () => {
-                const title = asString(input.title)?.trim();
-                const content = asString(input.content);
-                return title && content !== undefined
-                    ? okJson({ post: await this.#host.postBoard(scope, title, content) })
-                    : errRes("board_post requires 'title' and 'content'.");
-            },
-            board_read: () =>
-                cappedJson({
-                    sid: scope.sid,
-                    posts: this.#host.store.listBoardPosts(scope.sid, asNumber(input.limit) ?? 30),
-                }),
+            board: () => this.#handleBoard(scope, input),
             event_wait: () => this.#handleEventWait(scope, input, signal, onProgress),
-            trigger_upsert: () => this.#handleTriggerUpsert(scope, input),
-            trigger_list: () =>
-                cappedJson({
-                    threadId: scope.threadId,
-                    triggers: this.#host.listTriggers
-                        ? this.#host.listTriggers(scope)
-                        : this.#host.store.listTriggers({ threadId: scope.threadId }),
-                }),
-            trigger_delete: async () => {
-                const triggerId = asString(input.triggerId)?.trim();
-                if (!triggerId) return errRes('trigger_delete requires a non-empty "triggerId".');
-                if (this.#host.store.getTrigger(triggerId)?.threadId !== scope.threadId)
-                    return errRes("Trigger not found.");
-                return okJson(
-                    this.#host.deleteTrigger
-                        ? await this.#host.deleteTrigger(scope, triggerId)
-                        : { triggerId, deleted: this.#host.store.deleteTrigger(triggerId) },
-                );
-            },
-            channel_list: () =>
-                cappedJson({
-                    threadId: scope.threadId,
-                    channels: this.#host.listBoundChannels
-                        ? this.#host.listBoundChannels(scope)
-                        : this.#host.store
-                              .listChannelBindings({ threadId: scope.threadId })
-                              .map((binding) => {
-                                  const bot = this.#host.store.getBotConfig(binding.channelId);
-                                  return {
-                                      binding,
-                                      channelName: bot?.name ?? binding.channelId,
-                                      channelKind: bot?.kind ?? "custom",
-                                      connected: bot?.enabled ?? false,
-                                  };
-                              }),
-                }),
-            channel_reply: () => this.#sendChannelChecked(scope, input, true),
-            channel_send: () => this.#sendChannelChecked(scope, input, false),
+            trigger_manage: () => this.#handleTriggerManage(scope, input),
+            channel: () => this.#handleChannel(scope, input),
         };
         const fn = handlers[toolName];
         return fn ? await fn() : errRes(`Unknown or unavailable bridge tool: ${toolName}`);
@@ -1274,6 +1112,8 @@ export class ScopedMcpBridge {
             const isDirect =
                 (coreDs && DEVSHELL_CORE_DIRECT_TOOLS.has(t.name)) ||
                 (ptc && scope.executionMode !== "devshell-disabled" && t.name === "ds_code_eval") ||
+                t.name === AGENT_INSPECT_TOOL.name ||
+                t.name === AGENT_INTERACT_TOOL.name ||
                 t.name === AGENT_SPAWN_TOOL.name ||
                 t.name === UI_RENDER_TOOL.name;
             (isDirect ? direct : deferred).push(t);
@@ -1524,8 +1364,19 @@ export class ScopedMcpBridge {
             : undefined;
     }
 
-    // ---- Memory & Recall ----
+    // ---- Memory & UI ----
 
+    #handleMemory(
+        scope: BridgeScopeGrant,
+        input: Record<string, unknown>,
+    ): DriverToolExecutionResult | Promise<DriverToolExecutionResult> {
+        const action = asString(input.action)?.trim();
+        if (action === "search") return this.#handleMemorySearch(scope, input);
+        if (action === "get") return this.#handleMemoryGet(scope, input);
+        if (action === "upsert") return this.#handleMemoryUpsert(scope, input);
+        if (action === "delete") return this.#handleMemoryDelete(scope, input);
+        return errRes('memory requires action: "search", "get", "upsert", or "delete".');
+    }
     #handleMemorySearch(
         scope: BridgeScopeGrant,
         input: Record<string, unknown>,
@@ -1563,7 +1414,7 @@ export class ScopedMcpBridge {
                 : errRes("Memory not found.");
         }
         const key = asString(input.key);
-        if (!key) return errRes("Provide either 'id' or 'key' to memory_get.");
+        if (!key) return errRes('Provide either "id" or "key" to memory(action="get").');
         const ms = (asString(input.scope) as C.MemoryScope | undefined) ?? "project";
         const found = this.#host.store.findMemoryByKey(
             ms,
@@ -1584,7 +1435,7 @@ export class ScopedMcpBridge {
         if (ms !== "global" && ms !== "project" && ms !== "thread")
             return errRes('Invalid memory scope; expected "global", "project", or "thread".');
         if (!key || !title || content === undefined)
-            return errRes("memory_upsert requires scope, key, title, and content.");
+            return errRes('memory(action="upsert") requires scope, key, title, and content.');
         const id = asString(input.id);
         if (id) {
             const ex = this.#host.store.getMemory(id);
@@ -1601,6 +1452,42 @@ export class ScopedMcpBridge {
                     tags: asStringArray(input.tags),
                 }),
             });
+        } catch (e) {
+            return errRes(formatErrorMessage(e));
+        }
+    }
+    async #handleMemoryDelete(
+        scope: BridgeScopeGrant,
+        input: Record<string, unknown>,
+    ): Promise<DriverToolExecutionResult> {
+        const id = asString(input.id)?.trim();
+        let found: C.MemoryRecord | undefined;
+        if (id) {
+            const mem = this.#host.store.getMemory(id);
+            if (mem && this.#canReadMemory(scope, mem)) found = mem;
+        } else {
+            const key = asString(input.key)?.trim();
+            if (!key) return errRes('Provide either "id" or "key" to memory(action="delete").');
+            const ms = (asString(input.scope) as C.MemoryScope | undefined) ?? "project";
+            if (ms !== "global" && ms !== "project" && ms !== "thread")
+                return errRes('Invalid memory scope; expected "global", "project", or "thread".');
+            found = this.#host.store.findMemoryByKey(
+                ms,
+                key,
+                ms === "project" ? scope.projectId : undefined,
+                ms === "thread" ? scope.threadId : undefined,
+            );
+        }
+        if (!found) return errRes("Memory not found.");
+        try {
+            if (this.#host.deleteMemory) {
+                return okJson(await this.#host.deleteMemory(scope, found.id));
+            }
+            this.#host.store.appendEvent(
+                { type: "memory.deleted", memoryId: found.id },
+                { projectId: found.projectId, threadId: found.threadId },
+            );
+            return okJson({ memoryId: found.id, deleted: true });
         } catch (e) {
             return errRes(formatErrorMessage(e));
         }
@@ -1661,28 +1548,153 @@ export class ScopedMcpBridge {
             summary: spec.title ?? spec.summary ?? "Rendered interactive UI",
         });
     }
-    #handleRecallThreads(
+    #handleAgentInspect(
         scope: BridgeScopeGrant,
         input: Record<string, unknown>,
     ): DriverToolExecutionResult {
-        const threads = this.#host.store.searchThreads(asString(input.query) ?? "", {
-            projectId: scope.projectId,
-            limit: asNumber(input.limit) ?? 15,
-        });
-        return cappedJson({
-            threads: threads.map(
-                ({ id, sid, path, title, driverKind, runState, lifecycle, updatedAt }) => ({
-                    id,
-                    sid,
-                    path,
-                    title,
-                    driverKind,
-                    runState,
-                    lifecycle,
-                    updatedAt,
+        const view = asString(input.view)?.trim();
+        if (view === "threads") {
+            const lcCheck = checkOptEnum<C.ThreadLifecycle | "all">(
+                asString(input.lifecycle),
+                ["alive", "settled", "archived", "terminated", "all"],
+                "lifecycle",
+            );
+            if (!lcCheck.ok) return errRes(lcCheck.err);
+            const activeOnly = asBoolean(input.activeOnly);
+            const limit = Math.min(Math.max(1, Math.floor(asNumber(input.limit) ?? 20)), 100);
+            const threads = this.#host.store.searchThreads(asString(input.query) ?? "", {
+                projectId: scope.projectId,
+                lifecycle: lcCheck.value ?? "all",
+                activeOnly,
+                limit,
+            });
+            const activeStates = new Set<C.RunState>([
+                "queued",
+                "starting",
+                "running",
+                "waiting_approval",
+                "settling",
+            ]);
+            const nowMs = Date.now();
+            return cappedJson({
+                threads: threads.map((t) => {
+                    const expMs = t.promptCacheExpiresAt ? Date.parse(t.promptCacheExpiresAt) : NaN;
+                    const cacheStatus: "warm" | "expired" | "unknown" = !Number.isFinite(expMs)
+                        ? "unknown"
+                        : expMs > nowMs
+                          ? "warm"
+                          : "expired";
+                    return compactObj({
+                        id: t.id,
+                        sid: t.sid,
+                        path: t.path,
+                        title: t.title,
+                        driverKind: t.driverKind,
+                        driverInstanceId: t.driverInstanceId,
+                        model: t.model,
+                        parentPath: t.parentPath,
+                        runState: t.runState,
+                        lifecycle: t.lifecycle,
+                        isSelf: t.id === scope.threadId,
+                        isActive: activeStates.has(t.runState),
+                        promptCacheExpiresAt: t.promptCacheExpiresAt,
+                        cacheStatus,
+                        updatedAt: t.updatedAt,
+                    });
                 }),
-            ),
-        });
+            });
+        }
+        if (view === "drivers") {
+            const drvCheck = checkOptEnum<C.DriverKind>(
+                asString(input.driver),
+                ["native", "claude", "codex", "acp"],
+                "driver",
+            );
+            if (!drvCheck.ok) return errRes(drvCheck.err);
+            const includeUnavailable = asBoolean(input.includeUnavailable) === true;
+            const policy = this.#resolveEffectivePolicy(scope);
+            const allowedDrivers = policy.boundary.allowedDrivers;
+            const entries: readonly C.DriverStatusEntry[] = this.#host.listDriverStatuses
+                ? this.#host.listDriverStatuses()
+                : this.#host.store.listDriverConfigs().map((config) => ({
+                      config,
+                      capabilities: {
+                          streaming: true,
+                          thinking: false,
+                          resume: false,
+                          steer: false,
+                          followUp: true,
+                          fork: false,
+                          rollbackConversation: false,
+                          approvalInterception: false,
+                          mcpInjection: false,
+                          disableBuiltinTools: false,
+                          modelSelection: true,
+                          reasoningEffort: false,
+                          planMode: false,
+                          availableCommands: false,
+                      },
+                      available: config.enabled,
+                      status: config.enabled ? "ready" : "disabled",
+                  }));
+            const drivers = entries
+                .filter((e) => {
+                    if (!e.config.enabled) return false;
+                    if (allowedDrivers && !allowedDrivers.includes(e.config.driver)) return false;
+                    if (drvCheck.value && e.config.driver !== drvCheck.value) return false;
+                    if (!includeUnavailable && !e.available) return false;
+                    return true;
+                })
+                .map((e) =>
+                    compactObj({
+                        driverInstanceId: e.config.id,
+                        name: e.config.name,
+                        driver: e.config.driver,
+                        available: e.available,
+                        status: e.status,
+                        defaultModel: e.config.model,
+                        defaultReasoningEffort: e.config.defaultReasoningEffort,
+                        reasoningLevels: e.reasoningLevels,
+                        models:
+                            e.models?.map((m) =>
+                                compactObj({
+                                    id: m.id,
+                                    label: m.label,
+                                    contextWindow: m.contextWindow,
+                                    reasoningLevels: m.reasoningLevels,
+                                    defaultEffort: m.defaultEffort,
+                                    isDefault: m.isDefault,
+                                    supportsVision: m.supportsVision,
+                                }),
+                            ) ?? e.config.models?.map((id) => ({ id, label: id })),
+                        capabilities: e.capabilities,
+                        detail: e.detail,
+                    }),
+                );
+            return cappedJson({ drivers });
+        }
+        if (view === "transcript") return this.#handleInspectTranscript(scope, input);
+        return errRes('agent_inspect requires view: "threads", "drivers", or "transcript".');
+    }
+    async #handleBoard(
+        scope: BridgeScopeGrant,
+        input: Record<string, unknown>,
+    ): Promise<DriverToolExecutionResult> {
+        const action = asString(input.action)?.trim();
+        if (action === "read") {
+            return cappedJson({
+                sid: scope.sid,
+                posts: this.#host.store.listBoardPosts(scope.sid, asNumber(input.limit) ?? 30),
+            });
+        }
+        if (action === "post") {
+            const title = asString(input.title)?.trim();
+            const content = asString(input.content);
+            return title && content !== undefined
+                ? okJson({ post: await this.#host.postBoard(scope, title, content) })
+                : errRes('board(action="post") requires "title" and "content".');
+        }
+        return errRes('board requires action: "read" or "post".');
     }
 
     // ---- Multi-Agent & Board ----
@@ -1768,7 +1780,7 @@ export class ScopedMcpBridge {
         const targetIds = new Set<string>([scope.threadId]);
         if (reqAgents?.length) {
             for (const ref of reqAgents) {
-                const resolved = this.#resolveAuthorized(scope, ref);
+                const resolved = this.#resolveProjectThread(scope, ref);
                 if (!resolved) return errRes("Unknown Agent");
                 targetIds.add(resolved.id);
             }
@@ -1844,7 +1856,7 @@ export class ScopedMcpBridge {
         if (!ref || !message) return errRes("agent_interact requires 'agent' and 'message'.");
         if (!modeCheck.ok) return errRes(modeCheck.err);
         const mode = modeCheck.value ?? "followUp";
-        const target = this.#resolveAuthorized(scope, ref);
+        const target = this.#resolveProjectThread(scope, ref);
         if (!target) return errRes("Unknown Agent");
         if (target.id === scope.threadId) return errRes("Cannot execute agent_interact on self.");
         if (
@@ -1876,7 +1888,7 @@ export class ScopedMcpBridge {
         if (!ref || (action !== "interrupt" && action !== "terminate")) {
             return errRes('agent_manage requires "agent" and action ("interrupt" | "terminate").');
         }
-        const target = this.#resolveAuthorized(scope, ref);
+        const target = this.#resolveProjectThread(scope, ref);
         if (!target) return errRes("Unknown Agent");
         if (target.id === scope.threadId) return errRes("Cannot execute agent_manage on self.");
         if (target.sid !== scope.sid || !isDescendantPath(target.path, scope.selfPath))
@@ -1893,13 +1905,13 @@ export class ScopedMcpBridge {
             return errRes(formatErrorMessage(e));
         }
     }
-    #handleAgentReadTranscript(
+    #handleInspectTranscript(
         scope: BridgeScopeGrant,
         input: Record<string, unknown>,
     ): DriverToolExecutionResult {
         const ref = asString(input.agent)?.trim();
-        if (!ref) return errRes("agent_read_transcript requires 'agent'.");
-        const target = this.#resolveAuthorized(scope, ref);
+        if (!ref) return errRes('agent_inspect(view="transcript") requires "agent".');
+        const target = this.#resolveProjectThread(scope, ref, { allowInactive: true });
         if (!target) return errRes("Unknown Agent");
         const limit = Math.min(Math.max(1, Math.floor(asNumber(input.limit) ?? 30)), 100);
         const maxChars = Math.min(
@@ -2013,16 +2025,44 @@ export class ScopedMcpBridge {
             return errRes(formatErrorMessage(e));
         }
     }
+    async #handleTriggerManage(
+        scope: BridgeScopeGrant,
+        input: Record<string, unknown>,
+    ): Promise<DriverToolExecutionResult> {
+        const action = asString(input.action)?.trim();
+        if (action === "list") {
+            return cappedJson({
+                threadId: scope.threadId,
+                triggers: this.#host.listTriggers
+                    ? this.#host.listTriggers(scope)
+                    : this.#host.store.listTriggers({ threadId: scope.threadId }),
+            });
+        }
+        if (action === "upsert") return await this.#handleTriggerUpsert(scope, input);
+        if (action === "delete") {
+            const triggerId = asString(input.triggerId)?.trim() || asString(input.id)?.trim();
+            if (!triggerId)
+                return errRes('trigger_manage(action="delete") requires a non-empty "triggerId".');
+            if (this.#host.store.getTrigger(triggerId)?.threadId !== scope.threadId)
+                return errRes("Trigger not found.");
+            return okJson(
+                this.#host.deleteTrigger
+                    ? await this.#host.deleteTrigger(scope, triggerId)
+                    : { triggerId, deleted: this.#host.store.deleteTrigger(triggerId) },
+            );
+        }
+        return errRes('trigger_manage requires action: "list", "upsert", or "delete".');
+    }
     async #handleTriggerUpsert(
         scope: BridgeScopeGrant,
         input: Record<string, unknown>,
     ): Promise<DriverToolExecutionResult> {
         if (!this.#host.upsertTrigger)
-            return errRes("trigger_upsert is not available on this bridge host.");
+            return errRes('trigger_manage(action="upsert") is not available on this bridge host.');
         const label = asString(input.label)?.trim();
-        if (!label) return errRes('trigger_upsert requires a non-empty "label".');
+        if (!label) return errRes('trigger_manage(action="upsert") requires a non-empty "label".');
         if (!Array.isArray(input.matchers) || !input.matchers.length)
-            return errRes('trigger_upsert requires a non-empty "matchers" array.');
+            return errRes('trigger_manage(action="upsert") requires a non-empty "matchers" array.');
         let matchers: C.EventMatcher[];
         try {
             matchers = input.matchers.map((m, i) => validateEventMatcher(m, `matchers[${i}]`));
@@ -2076,12 +2116,39 @@ export class ScopedMcpBridge {
             return errRes(formatErrorMessage(e));
         }
     }
+    #handleChannel(
+        scope: BridgeScopeGrant,
+        input: Record<string, unknown>,
+    ): DriverToolExecutionResult | Promise<DriverToolExecutionResult> {
+        const action = asString(input.action)?.trim();
+        if (action === "list") {
+            return cappedJson({
+                threadId: scope.threadId,
+                channels: this.#host.listBoundChannels
+                    ? this.#host.listBoundChannels(scope)
+                    : this.#host.store
+                          .listChannelBindings({ threadId: scope.threadId })
+                          .map((binding) => {
+                              const bot = this.#host.store.getBotConfig(binding.channelId);
+                              return {
+                                  binding,
+                                  channelName: bot?.name ?? binding.channelId,
+                                  channelKind: bot?.kind ?? "custom",
+                                  connected: bot?.enabled ?? false,
+                              };
+                          }),
+            });
+        }
+        if (action === "reply") return this.#sendChannelChecked(scope, input, true);
+        if (action === "send") return this.#sendChannelChecked(scope, input, false);
+        return errRes('channel requires action: "list", "reply", or "send".');
+    }
     async #sendChannelChecked(
         scope: BridgeScopeGrant,
         input: Record<string, unknown>,
         isReply: boolean,
     ): Promise<DriverToolExecutionResult> {
-        const tool = isReply ? "channel_reply" : "channel_send";
+        const tool = isReply ? 'channel(action="reply")' : 'channel(action="send")';
         const text = asString(input.text);
         if (!text?.trim()) return errRes(`${tool} requires a non-empty "text".`);
         const pm = checkOptEnum<"plain" | "markdown">(
@@ -2121,13 +2188,27 @@ export class ScopedMcpBridge {
 
     // ---- ACL & Poll Helpers ----
 
-    #resolveAuthorized(scope: BridgeScopeGrant, ref: string): C.ThreadRecord | undefined {
+    #resolveProjectThread(
+        scope: BridgeScopeGrant,
+        ref: string,
+        opts?: { readonly allowInactive?: boolean },
+    ): C.ThreadRecord | undefined {
+        const trimmed = ref.trim();
+        if (!trimmed) return undefined;
+        const byId = this.#host.store.getThread(trimmed);
+        if (byId) {
+            if (byId.projectId !== scope.projectId) return undefined;
+            if (!opts?.allowInactive && byId.lifecycle !== "alive") return undefined;
+            return byId;
+        }
         try {
-            const resolved = resolveAgentReference(ref, scope.selfPath);
-            const parsed = parseAgentPath(resolved);
-            if (parsed.sid !== scope.sid && !scope.allowedSessions.includes(parsed.sid))
-                return undefined;
-            return this.#host.store.resolveActiveThreadByPath(resolved);
+            const resolved = resolveAgentReference(trimmed, scope.selfPath);
+            parseAgentPath(resolved);
+            const found = opts?.allowInactive
+                ? this.#host.store.resolveThreadByPath(resolved, { allowInactive: true })
+                : this.#host.store.resolveActiveThreadByPath(resolved);
+            if (!found || found.projectId !== scope.projectId) return undefined;
+            return found;
         } catch {
             return undefined;
         }

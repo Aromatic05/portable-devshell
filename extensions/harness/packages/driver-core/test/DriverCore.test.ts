@@ -437,7 +437,7 @@ test("buildDevShellContextBlock covers disabled, strict, local-hybrid, and empty
     const hybrid = C.buildDevShellContextBlock({ ...hybIn, memorySnippets: mem });
     has(
         hybrid,
-        "Keep diffs small.||Always run prettier before committing.||mcp__devshell-harness__ds_*||mcp__devshell-harness__memory_*||mcp__devshell-harness__board_*||mcp__devshell-harness__agent_spawn||Available remote DevShell instances (pass as instance=..., or call mcp__devshell-harness__ds_instance_list): reverse-mac, android-arch-5d169a||DevShell, event_wait, trigger_*, and channel_* MCP tools are exposed under the mcp__devshell-harness__ prefix and can be loaded on demand with ToolSearch.",
+        "Keep diffs small.||Always run prettier before committing.||mcp__devshell-harness__ds_*||mcp__devshell-harness__ui_render||mcp__devshell-harness__agent_inspect||mcp__devshell-harness__agent_interact||mcp__devshell-harness__agent_spawn||mcp__devshell-harness__memory||mcp__devshell-harness__board||Available remote DevShell instances (pass as instance=..., or call mcp__devshell-harness__ds_instance_list): reverse-mac, android-arch-5d169a||DevShell, ui_render, agent_*, event_wait, trigger_manage, channel, memory, and board MCP tools are exposed under the mcp__devshell-harness__ prefix and can be loaded on demand with ToolSearch.",
         "<devshell_context>||ds_code_eval",
     );
     assert.match(

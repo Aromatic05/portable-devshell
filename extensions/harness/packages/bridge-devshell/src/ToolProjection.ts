@@ -58,7 +58,7 @@ export const HIDDEN_INTERNAL_BRIDGE_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 export const INSTANCE_PROPERTY_DESCRIPTION =
-    "Optional remote DevShell instance name (e.g. from ds_instance_list). Omit for the primary local workspace; never pass a filesystem path.";
+    "Remote instance name (omit for primary workspace; never a path).";
 
 export interface ToolProjectionOptions {
     readonly executionMode: ExecutionMode;

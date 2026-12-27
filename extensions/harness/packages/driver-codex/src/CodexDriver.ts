@@ -1768,9 +1768,10 @@ export class CodexDriver implements EngineDriver {
         const warmKey = context.thread.id;
         const warmFp = JSON.stringify([instance.id, command, args, cwd, rt, devInstr]);
         const cand = this.warmPool.take(warmKey, warmFp);
-        const expectedId = context.thread.externalSessionId ?? cand?.codexThreadId;
         const reusedWarm = Boolean(
-            cand?.isAlive() && cand.codexThreadId && cand.codexThreadId === expectedId,
+            cand?.isAlive() &&
+            context.thread.externalSessionId !== undefined &&
+            cand.codexThreadId === context.thread.externalSessionId,
         );
         if (cand && !reusedWarm) cand.close();
         let handle = reusedWarm ? cand : undefined;

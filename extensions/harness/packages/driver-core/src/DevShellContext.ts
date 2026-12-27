@@ -127,9 +127,12 @@ function formatDevShellSection(options: BuildDevShellContextOptions): string | u
         devshellSections.push(lines.join("\n"));
     } else {
         devshellSections.push(
-            `Prefer native built-in tools for the primary local workspace (${primaryTargetLabel}); use DevShell MCP tools (\`${p}ds_*\`, \`${p}memory_*\`, \`${p}board_*\`, \`${p}agent_spawn\`) for remote DevShell instances, memory, collaboration board, or cross-machine operations.`,
+            `Prefer native built-in tools for the primary local workspace (${primaryTargetLabel}); use DevShell MCP tools (\`${p}ds_*\`, \`${p}ui_render\`, \`${p}agent_inspect\`, \`${p}agent_interact\`, \`${p}agent_spawn\`, \`${p}memory\`, \`${p}board\`) for remote DevShell instances, rich UI cards, multi-agent coordination, memory, or cross-machine operations.`,
         );
     }
+    devshellSections.push(
+        `Proactively use \`${p}ui_render\` alongside concise text whenever presenting structured data, analysis, comparisons, metrics, tables, charts, or progress dashboards so the user gets rich visual UI instead of dense walls of text.`,
+    );
 
     const remoteAttached = collectRemoteAttachedEnvironments(
         primaryInstance,
@@ -162,11 +165,11 @@ function formatDevShellSection(options: BuildDevShellContextOptions): string | u
     const discoveryLines: string[] = [];
     if (options.exposureMode === "deferred-proxy") {
         discoveryLines.push(
-            `Additional DevShell, event waiting (\`event_wait\`), async triggers/timers/callbacks (\`trigger_*\`), channel messaging (\`channel_*\`), memory, and collaboration tools are available via ${p}tool_search and ${p}tool_call.`,
+            `Additional DevShell, event waiting (\`event_wait\`), async triggers/timers/callbacks (\`trigger_manage\`), channel messaging (\`channel\`), memory (\`memory\`), board (\`board\`), and peer management tools are available via ${p}tool_search and ${p}tool_call.`,
         );
     } else if (options.exposureMode === "eager" && options.driverKind === "claude") {
         discoveryLines.push(
-            `DevShell, event_wait, trigger_*, and channel_* MCP tools are exposed under the ${p} prefix and can be loaded on demand with ToolSearch.`,
+            `DevShell, ui_render, agent_*, event_wait, trigger_manage, channel, memory, and board MCP tools are exposed under the ${p} prefix and can be loaded on demand with ToolSearch.`,
         );
     }
     if (options.enableProgrammaticToolCalling === true) {
@@ -266,7 +269,7 @@ export function composePromptPreviewParts(
                 "channels",
                 "bot",
                 "Bound Channels & Async Event Tools",
-                `## Bound Channels & Async Event Tools\n${options.boundChannelSummary.trim()}\nUse \`event_wait\` to block on background tasks, subagents, callbacks, or channel events; use \`trigger_upsert\` / \`trigger_list\` / \`trigger_delete\` to schedule timers, cron jobs, or callbacks into this session's message queue; use \`channel_reply\` / \`channel_send\` / \`channel_list\` to message bound channels.`,
+                `## Bound Channels & Async Event Tools\n${options.boundChannelSummary.trim()}\nUse \`event_wait\` to block on background tasks, subagents, callbacks, or channel events; use \`trigger_manage\` (\`list\` / \`upsert\` / \`delete\`) to schedule timers, cron jobs, or callbacks into this session's message queue; use \`channel\` (\`list\` / \`reply\` / \`send\`) to message bound channels.`,
                 true,
             ),
         );

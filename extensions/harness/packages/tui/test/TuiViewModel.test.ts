@@ -870,7 +870,7 @@ describe("Phase 2 Cockpit ViewModel: slash guard, remote projects, telemetry, qu
             reasoningEffort: "high",
             target: { instance: "ssh-gpu-01", path: "/srv/train" },
             latestInputTokens: 14_200,
-            latestCachedTokens: 74_550,
+            latestCachedTokens: 11_928,
             contextWindow: 200_000,
         });
         eq(VM.formatFriendlyModelLabel(t, acpD), "Claude Sonnet 4 (high)");
@@ -1028,29 +1028,42 @@ describe("Semantic tool rendering, streaming tail, plan progress, Bot Sessions, 
         const tc = (n: string, d: number, x: Partial<C.ToolCallStepItem>, e: string) =>
             eq(colSum(mkTC(n, { durationMs: d, ...x })), e);
         const upIn = {
+            action: "upsert",
             label: "Nightly Digest",
             matchers: [{ kind: "timer", cron: "0 9 * * *" }],
             deliveryMode: "followUp",
             once: true,
         };
-        const upExp = '✓ trigger_upsert (25ms) · "Nightly Digest" [cron:0 9 * * *, followUp, once]';
-        tc("trigger_upsert", 25, { input: upIn }, upExp);
-        const lExp = "✓ trigger_list (8ms) · list triggers — 2 active triggers";
-        tc("ds_trigger_list", 8, { output: "2 active triggers" }, lExp);
-        const dExp = "✓ trigger_delete (11ms) · delete trigger trg-99";
-        tc("trigger_delete", 11, { input: { triggerId: "trg-99" } }, dExp);
+        const upExp =
+            '✓ trigger_manage:upsert (25ms) · "Nightly Digest" [cron:0 9 * * *, followUp, once]';
+        tc("trigger_manage", 25, { input: upIn }, upExp);
+        const lExp = "✓ trigger_manage:list (8ms) · list triggers — 2 active triggers";
+        tc(
+            "ds_trigger_manage",
+            8,
+            { input: { action: "list" }, output: "2 active triggers" },
+            lExp,
+        );
+        const dExp = "✓ trigger_manage:delete (11ms) · delete trigger trg-99";
+        tc("trigger_manage", 11, { input: { action: "delete", triggerId: "trg-99" } }, dExp);
         const chIn = {
+            action: "send",
             channelId: "tg-ops",
             chatId: "-10042",
             text: "Release v1.4.0 deployed cleanly",
         };
         const chExp =
-            '✓ channel_send (95ms) · -> tg-ops (-10042): "Release v1.4.0 deployed cleanly"';
-        tc("channel_send", 95, { input: chIn }, chExp);
-        const rExp = '✓ channel_reply (40ms) · reply: "Acknowledged, checking logs now."';
-        tc("channel_reply", 40, { input: { text: "Acknowledged, checking logs now." } }, rExp);
-        const clExp = "✓ channel_list (6ms) · list bound channels — 1 bound channel";
-        tc("channel_list", 6, { output: "1 bound channel" }, clExp);
+            '✓ channel:send (95ms) · -> tg-ops (-10042): "Release v1.4.0 deployed cleanly"';
+        tc("channel", 95, { input: chIn }, chExp);
+        const rExp = '✓ channel:reply (40ms) · reply: "Acknowledged, checking logs now."';
+        tc(
+            "channel",
+            40,
+            { input: { action: "reply", text: "Acknowledged, checking logs now." } },
+            rExp,
+        );
+        const clExp = "✓ channel:list (6ms) · list bound channels — 1 bound channel";
+        tc("channel", 6, { input: { action: "list" }, output: "1 bound channel" }, clExp);
     });
 
     it("formats plan progress badges, marks Bot Sessions in tree, and powers /triggers and enriched /bots", () => {
