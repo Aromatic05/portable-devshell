@@ -1,3 +1,10 @@
+import Anthropic from "@anthropic-ai/sdk";
+import { ApiError as GeminiApiError } from "@google/genai";
+import * as Core from "@portable-devshell/harness-driver-core";
+import OpenAI from "openai";
+
+import type { FetchLike } from "./channel/Types.js";
+
 export class ContextOverflowError extends Error {
     constructor(
         message: string,
@@ -37,7 +44,10 @@ export class StreamInterruptedError extends ModelProviderError {
         this.name = "StreamInterruptedError";
     }
 }
-export const isAbortError = (err: unknown) => err instanceof Error && err.name === "AbortError";
+export const isAbortError = (err: unknown): boolean =>
+    err instanceof OpenAI.APIUserAbortError ||
+    err instanceof Anthropic.APIUserAbortError ||
+    (err instanceof Error && err.name === "AbortError");
 export function createAbortError(signal?: AbortSignal, fallback = "Aborted"): Error {
     if (signal?.reason instanceof Error) return signal.reason;
     const err = new Error(fallback);
@@ -63,7 +73,7 @@ const OVERFLOW_RE =
 const NON_RETRYABLE_RE =
     /GoUsageLimitError|FreeUsageLimitError|Monthly usage limit reached|available balance|insufficient_quota|out of budget|quota exceeded|billing|invalid_api_key|authentication_error|permission_error|subscription_sharing_usage_limit_exceeded|subscription_sharing_workplace_individual_usage_limit_exceeded|"code"\s*:\s*"?1308(?![0-9])|reached (?:your monthly|today's) .*?(?:allowance|limit)/iu;
 const RETRYABLE_RE =
-    /overloaded|server_busy|servers are currently busy|currently experiencing high demand|model is at capacity|admission ceiling|rate.?limit|too many requests|rate increased too quickly|(?<![a-z0-9])(?:429|500|502|503|504|520|524|525|529)(?![a-z0-9])|service.?(?:is.?)?(?:temporarily.?)?unavailable|provider.?(?:is.?)?temporarily.?unavailable|server.?error|internal.?error|provider.?returned.?(?:an.?)?error|"type"\s*:\s*"api_error"|unable to forward upstream|upstream.?request.?failed|upstream_stream_read_error|stream was interrupted|upstream.?sse.?stream.?failed|network.?error|connection.?error|connection.?refused|connection.?lost|connection.?closed|other side closed|fetch failed|getaddrinfo|(?<![a-z0-9_])(?:ECONNRESET|ECONNABORTED|ECONNREFUSED|ETIMEDOUT|EPIPE)(?![a-z0-9_])|connection reset by peer|ENOTFOUND|EAI_AGAIN|upstream.?connect|reset before headers|socket hang up|socket connection was closed|timed? out|timeout|terminated|ended without|stream ended before|stream disconnected before completion|ended the response before it was complete|provider finish_reason: error|you can retry your request|try your request again|please retry your request/iu;
+    /overloaded|server_busy|servers are currently busy|currently experiencing high demand|model is at capacity|admission ceiling|rate.?limit|too many requests|(?<![a-z0-9])(?:429|500|502|503|504|520|524|525|529)(?![a-z0-9])|service.?(?:is.?)?(?:temporarily.?)?unavailable|server.?error|internal.?error|"type"\s*:\s*"api_error"|upstream.?request.?failed|stream was interrupted|network.?error|connection.?error|connection.?refused|connection.?lost|connection.?closed|other side closed|fetch failed|getaddrinfo|(?<![a-z0-9_])(?:ECONNRESET|ECONNABORTED|ECONNREFUSED|ETIMEDOUT|EPIPE)(?![a-z0-9_])|connection reset by peer|ENOTFOUND|EAI_AGAIN|socket hang up|timed? out|timeout|terminated|ended without|stream ended before|provider finish_reason: error/iu;
 const RETRYABLE_HTTP = new Set([408, 409, 429, 500, 502, 503, 504, 520, 524, 525, 529]);
 export const isContextOverflowMessage = (msg: string, status?: number) =>
     !NON_OVERFLOW_RE.test(msg) && (status === 413 || OVERFLOW_RE.test(msg));
@@ -74,16 +84,6 @@ export const isContextOverflowError = (err: unknown): err is ContextOverflowErro
             err.message,
             err instanceof ModelProviderError ? err.status : undefined,
         ));
-export function classifyHttpError(label: string, status: number, text: string, headers?: Headers) {
-    const msg = `${label} request failed (${status}): ${text}`;
-    if (isContextOverflowMessage(text, status)) return new ContextOverflowError(msg, status);
-    const hdr = headers?.get("x-should-retry")?.trim().toLowerCase();
-    const retryable =
-        hdr === "false" || NON_RETRYABLE_RE.test(text)
-            ? false
-            : hdr === "true" || RETRYABLE_HTTP.has(status) || status >= 500;
-    return new ModelProviderError(msg, { status, headers, retryable });
-}
 export function classifyStreamError(message: string): Error {
     return isContextOverflowMessage(message)
         ? new ContextOverflowError(message)
@@ -91,12 +91,94 @@ export function classifyStreamError(message: string): Error {
               retryable: !NON_RETRYABLE_RE.test(message) && RETRYABLE_RE.test(message),
           });
 }
+export function classifySdkError(
+    label: string,
+    err: unknown,
+    opts: { signal?: AbortSignal; streamStarted?: boolean; retriesExhausted?: boolean } = {},
+): Error {
+    if (opts.signal?.aborted || isAbortError(err)) return createAbortError(opts.signal);
+    if (err instanceof ContextOverflowError || err instanceof ModelProviderError) return err;
+    let status: number | undefined;
+    let headers: Headers | undefined;
+    let code: string | undefined;
+    let connectionError = false;
+    if (err instanceof OpenAI.APIError || err instanceof Anthropic.APIError) {
+        status = err.status;
+        headers = err.headers;
+        if ("code" in err && typeof err.code === "string") code = err.code;
+    } else if (
+        err instanceof OpenAI.APIConnectionError ||
+        err instanceof Anthropic.APIConnectionError
+    ) {
+        connectionError = true;
+    } else if (err instanceof GeminiApiError) {
+        status = err.status;
+    }
+    const rawMsg = Core.formatErrorMessage(err);
+    const msg = status !== undefined ? `${label} request failed (${status}): ${rawMsg}` : rawMsg;
+    if (isContextOverflowMessage(rawMsg, status)) return new ContextOverflowError(msg, status);
+    const hdr = headers?.get("x-should-retry")?.trim().toLowerCase();
+    const retryable =
+        hdr === "false" || NON_RETRYABLE_RE.test(rawMsg)
+            ? false
+            : hdr === "true" ||
+              connectionError ||
+              (status !== undefined && (RETRYABLE_HTTP.has(status) || status >= 500)) ||
+              RETRYABLE_RE.test(rawMsg);
+    if (opts.streamStarted && retryable) {
+        return new StreamInterruptedError(msg, { status, headers, code, cause: err });
+    }
+    return new ModelProviderError(msg, {
+        status,
+        headers,
+        code,
+        retryable,
+        cause: err,
+        retriesExhausted: opts.streamStarted ? false : opts.retriesExhausted,
+    });
+}
 export function isRetryableModelError(err: unknown): boolean {
     if (isAbortError(err) || isContextOverflowError(err)) return false;
     if (err instanceof ModelProviderError) return err.retryable;
+    if (err instanceof OpenAI.APIConnectionError || err instanceof Anthropic.APIConnectionError)
+        return true;
     if (!(err instanceof Error)) return false;
     const msg = err.cause instanceof Error ? `${err.message} ${err.cause.message}` : err.message;
     return !NON_RETRYABLE_RE.test(msg) && RETRYABLE_RE.test(msg);
+}
+export function createChannelFetch(
+    baseFetch: FetchLike = fetch,
+    opts: {
+        stripAuthIfDummy?: boolean;
+        cancelStatusesOnPathSuffix?: { suffix: string; statuses: readonly number[] };
+    } = {},
+): FetchLike {
+    return async (input, init) => {
+        let nextInit = init;
+        if (opts.stripAuthIfDummy && init?.headers) {
+            const h = new Headers(init.headers);
+            if (h.get("authorization") === "Bearer not-set") {
+                h.delete("authorization");
+                nextInit = { ...init, headers: h };
+            }
+        }
+        const res = await baseFetch(input, nextInit);
+        if (
+            opts.cancelStatusesOnPathSuffix &&
+            opts.cancelStatusesOnPathSuffix.statuses.includes(res.status) &&
+            String(input).replace(/\?.*$/u, "").endsWith(opts.cancelStatusesOnPathSuffix.suffix)
+        ) {
+            void res.body?.cancel().catch(() => {});
+            return new Response("", { status: res.status, statusText: res.statusText });
+        }
+        if (res.status === 429 && !res.headers.has("x-should-retry")) {
+            const body = await res.text().catch(() => "");
+            const headers = new Headers(res.headers);
+            if (NON_RETRYABLE_RE.test(body)) headers.set("x-should-retry", "false");
+            return new Response(body, { status: res.status, statusText: res.statusText, headers });
+        }
+        return res;
+    };
 }
 export const DEFAULT_MAX_RETRIES = 4;
 export const DEFAULT_RETRY_BASE_DELAY_MS = 500;
@@ -120,16 +202,7 @@ export function computeRetryDelayMs(
     const max = opts.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS;
     const serverMs =
         error instanceof ModelProviderError ? parseRetryAfterMs(error.headers) : undefined;
-    if (serverMs !== undefined) {
-        if (max > 0 && serverMs > max) {
-            const err = error as ModelProviderError;
-            throw new ModelProviderError(
-                `Server requested ${Math.ceil(serverMs / 1000)}s retry delay (max: ${Math.ceil(max / 1000)}s). ${err.message}`,
-                { status: err.status, headers: err.headers, retryable: false, cause: err },
-            );
-        }
-        return Math.max(0, Math.round(serverMs));
-    }
+    if (serverMs !== undefined) return Math.max(0, Math.round(serverMs));
     const exp = Math.min(base * 2 ** Math.max(0, retryIndex), 8_000);
     const jitter = 1 - Math.min(1, Math.max(0, (opts.randomFn ?? Math.random)())) * 0.25;
     return max > 0 ? Math.min(Math.round(exp * jitter), max) : Math.round(exp * jitter);

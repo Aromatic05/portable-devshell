@@ -3,6 +3,7 @@ import * as Core from "@portable-devshell/harness-driver-core";
 
 import * as E from "./ModelErrors.js";
 import { AnthropicMessagesChannel } from "./channel/AnthropicChannel.js";
+import { GoogleGeminiChannel } from "./channel/GoogleGeminiChannel.js";
 import { MockModelChannel } from "./channel/MockChannel.js";
 import { OpenAiResponsesChannel } from "./channel/OpenAiChannel.js";
 import type { CompiledMessage, FetchLike, ModelChannel } from "./channel/Types.js";
@@ -152,23 +153,31 @@ export class NativeDriver implements Core.EngineDriver {
             instance.apiBaseUrl?.trim() ||
             (proto === "anthropic-messages"
                 ? "https://api.anthropic.com"
-                : "https://api.openai.com/v1")
+                : proto === "google-gemini"
+                  ? "https://generativelanguage.googleapis.com"
+                  : "https://api.openai.com/v1")
         ).replace(/\/+$/u, "");
         const endpoints = !clean
             ? []
             : clean.endsWith("/models")
               ? [clean]
-              : clean.endsWith("/v1")
-                ? [`${clean}/models`]
-                : [`${clean}/v1/models`, `${clean}/models`];
+              : proto === "google-gemini"
+                ? [`${clean}/v1beta/models`, `${clean}/v1/models`]
+                : clean.endsWith("/v1")
+                  ? [`${clean}/models`]
+                  : [`${clean}/v1/models`, `${clean}/models`];
         const apiKey = resolveApiKey(instance, this.env);
         const headers: Record<string, string> = {
             accept: "application/json",
             ...(proto === "anthropic-messages"
                 ? { "anthropic-version": "2023-06-01", ...(apiKey ? { "x-api-key": apiKey } : {}) }
-                : apiKey
-                  ? { authorization: `Bearer ${apiKey}` }
-                  : {}),
+                : proto === "google-gemini"
+                  ? apiKey
+                      ? { "x-goog-api-key": apiKey }
+                      : {}
+                  : apiKey
+                    ? { authorization: `Bearer ${apiKey}` }
+                    : {}),
         };
         for (const ep of endpoints) {
             if (signal?.aborted) return fallback;
@@ -618,9 +627,11 @@ export class NativeDriver implements Core.EngineDriver {
         };
         return proto === "anthropic-messages"
             ? new AnthropicMessagesChannel(shared)
-            : new OpenAiResponsesChannel({
-                  ...shared,
-                  mode: proto === "openai-chat" ? "chat" : "responses",
-              });
+            : proto === "google-gemini"
+              ? new GoogleGeminiChannel(shared)
+              : new OpenAiResponsesChannel({
+                    ...shared,
+                    mode: proto === "openai-chat" ? "chat" : "responses",
+                });
     }
 }

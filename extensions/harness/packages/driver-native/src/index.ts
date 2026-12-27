@@ -1,9 +1,9 @@
 export * from "./ModelErrors.js";
 export * from "./NativeDriver.js";
 export * from "./channel/AnthropicChannel.js";
+export * from "./channel/GoogleGeminiChannel.js";
 export * from "./channel/MockChannel.js";
 export * from "./channel/OpenAiChannel.js";
-export { DEFAULT_SSE_IDLE_TIMEOUT_MS, parseSseStream } from "./channel/SseTransport.js";
 export type {
     CompiledContentPart,
     CompiledImagePart,

@@ -98,11 +98,6 @@ export const blkChunk = (block: CompiledReasoningBlock): ModelStreamChunk => ({
     block,
 });
 export const incChunk = (reason: string): ModelStreamChunk => ({ type: "incomplete", reason });
-export const makeHeaders = (cfg: HttpChannelConfig, extra: Record<string, string>) => ({
-    "content-type": "application/json",
-    ...extra,
-    ...cfg.headers,
-});
 export const usageChunk = (
     inputTokens: number,
     outputTokens: number,
@@ -119,16 +114,6 @@ export const mapParts = (
     onImg: (p: CompiledImagePart) => C.JsonObject,
     onTxt: (t: string) => C.JsonObject,
 ): C.JsonObject[] => parts.map((p) => (p.type === "image" ? onImg(p) : onTxt(p.text)));
-export function streamErrMsg(
-    p: Record<string, unknown>,
-    fallback: string,
-    withType = false,
-): string {
-    const err = asObj(p.error) ?? asObj(asObj(p.response)?.error);
-    const msg = Core.asString(err?.message) ?? Core.asString(p.message) ?? fallback;
-    const t = withType ? Core.asString(err?.type) : undefined;
-    return t ? `${t}: ${msg}` : msg;
-}
 export function makeToolCallChunk(
     id: string,
     name: string,
@@ -155,17 +140,4 @@ export function makeToolCallChunk(
             rawArguments: trimmed,
         };
     }
-}
-export function buildEndpoint(baseUrl: string, kind: "responses" | "chat" | "anthropic"): string {
-    const clean = baseUrl.replace(/\/+$/u, "");
-    if (kind === "responses") return clean.endsWith("/responses") ? clean : `${clean}/responses`;
-    if (kind === "chat")
-        return clean.endsWith("/chat/completions")
-            ? clean
-            : `${clean.replace(/\/responses$/u, "")}/chat/completions`;
-    return clean.endsWith("/messages")
-        ? clean
-        : clean.endsWith("/v1")
-          ? `${clean}/messages`
-          : `${clean}/v1/messages`;
 }

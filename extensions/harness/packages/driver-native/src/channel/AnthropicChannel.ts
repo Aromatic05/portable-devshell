@@ -1,19 +1,17 @@
+import Anthropic from "@anthropic-ai/sdk";
 import type * as C from "@portable-devshell/harness-contracts";
 import * as Core from "@portable-devshell/harness-driver-core";
 
 import * as E from "../ModelErrors.js";
-import { iterSseJson, runHttpSse } from "./SseTransport.js";
 import {
+    ABORT_MSG,
     asObj,
     blkChunk,
-    buildEndpoint,
     DONE_CHUNK,
     incChunk,
-    makeHeaders,
     makeToolCallChunk,
     mapParts,
     posNum,
-    streamErrMsg,
     thkChunk,
     txtChunk,
     usageChunk,
@@ -22,6 +20,7 @@ import {
     type ModelStreamChunk,
     type ModelStreamRequest,
 } from "./Types.js";
+
 export const DEFAULT_ANTHROPIC_MAX_TOKENS = 16_384;
 const { asNumber, asString, compactObj, isRecord, toJsonValue } = Core;
 const EPHEMERAL = { type: "ephemeral" } as const;
@@ -32,16 +31,26 @@ const ANTHROPIC_BUDGET: Readonly<Record<Exclude<C.ReasoningEffort, "none">, numb
     xhigh: 20480,
     max: 32768,
 };
+
+const normalizeAnthropicBaseUrl = (raw?: string) =>
+    (raw ?? "https://api.anthropic.com")
+        .replace(/\/+$/u, "")
+        .replace(/\/v1\/messages$/u, "")
+        .replace(/\/messages$/u, "")
+        .replace(/\/v1$/u, "");
+
 const isAnthropicAdaptiveThinkingModel = (model: string) =>
     /claude-(?:(?:opus|sonnet|haiku)-)?4[.-](?:[6-9]|\d{2,})\b/u.test(
         model.trim().toLowerCase().split("/").pop() ?? "",
     );
+
 export interface AnthropicMessagesChannelOptions extends HttpChannelConfig {
     anthropicVersion?: string;
     maxTokens?: number;
     thinkingBudgetTokens?: number;
     promptCacheTtl?: "5m" | "1h";
 }
+
 type AnthropicBlock =
     | {
           kind: "tool_use";
@@ -52,6 +61,7 @@ type AnthropicBlock =
       }
     | { kind: "thinking"; thinking: string; signature: string }
     | { kind: "redacted_thinking"; data: string };
+
 function buildAnthropicPayload(
     req: ModelStreamRequest,
     defaultMax: number,
@@ -104,7 +114,7 @@ function buildAnthropicPayload(
                     input: isRecord(c.arguments) ? c.arguments : { value: c.arguments },
                 });
             push("assistant", blocks);
-        } else
+        } else {
             push("user", [
                 {
                     type: "tool_result",
@@ -113,6 +123,7 @@ function buildAnthropicPayload(
                     ...compactObj({ is_error: m.isError ? true : undefined }),
                 },
             ]);
+        }
     }
     const ttl = req.promptCacheTtl ?? defaultCacheTtl;
     const cc: C.JsonObject = ttl === "1h" ? { type: "ephemeral", ttl: "1h" } : EPHEMERAL;
@@ -171,128 +182,157 @@ function buildAnthropicPayload(
         messages,
     };
 }
-async function* parseAnthropicSse(
-    body: ReadableStream<Uint8Array>,
-    signal: AbortSignal,
-    idleMs?: number,
-): AsyncIterable<ModelStreamChunk> {
-    const blocks = new Map<number, AnthropicBlock>();
-    let rawIn = 0;
-    let outTok = 0;
-    let cacheRead: number | undefined;
-    let cacheCreate: number | undefined;
-    let usageEmitted = false;
-    let sawStop = false;
-    const updUsage = (u: Record<string, unknown>) => {
-        rawIn = asNumber(u.input_tokens) ?? rawIn;
-        outTok = asNumber(u.output_tokens) ?? outTok;
-        cacheRead = asNumber(u.cache_read_input_tokens) ?? cacheRead;
-        cacheCreate = asNumber(u.cache_creation_input_tokens) ?? cacheCreate;
-    };
-    const emitUsage = () =>
-        usageChunk(rawIn + (cacheRead ?? 0) + (cacheCreate ?? 0), outTok, cacheRead, cacheCreate);
-    for await (const f of iterSseJson(body, signal, idleMs)) {
-        if (f.done) continue;
-        const { ev, p } = f;
-        const idx = asNumber(p.index) ?? 0;
-        if (ev === "message_start") {
-            const u = asObj(asObj(p.message)?.usage);
-            if (u) updUsage(u);
-        } else if (ev === "content_block_start") {
-            const blk = asObj(p.content_block);
-            const t = asString(blk?.type);
-            if (blk && t === "tool_use")
-                blocks.set(idx, {
-                    kind: "tool_use",
-                    id: asString(blk.id) ?? `tool_${idx}`,
-                    name: asString(blk.name) ?? "",
-                    partialJson: "",
-                    fallbackInput: blk.input !== undefined ? toJsonValue(blk.input) : undefined,
-                });
-            else if (blk && t === "thinking") {
-                const thinking = asString(blk.thinking) ?? "";
-                blocks.set(idx, {
-                    kind: "thinking",
-                    thinking,
-                    signature: asString(blk.signature) ?? "",
-                });
-                if (thinking) yield thkChunk(thinking);
-            } else if (blk && t === "redacted_thinking")
-                blocks.set(idx, { kind: "redacted_thinking", data: asString(blk.data) ?? "" });
-        } else if (ev === "content_block_delta") {
-            const d = asObj(p.delta);
-            const active = blocks.get(idx);
-            const dt = asString(d?.type);
-            if (dt === "text_delta" && asString(d?.text)) yield txtChunk(asString(d?.text)!);
-            else if (dt === "thinking_delta" && asString(d?.thinking)) {
-                const th = asString(d?.thinking)!;
-                if (active?.kind === "thinking") active.thinking += th;
-                yield thkChunk(th);
-            } else if (dt === "signature_delta" && active?.kind === "thinking")
-                active.signature += asString(d?.signature) ?? "";
-            else if (dt === "input_json_delta" && active?.kind === "tool_use")
-                active.partialJson += asString(d?.partial_json) ?? "";
-        } else if (ev === "content_block_stop") {
-            const active = blocks.get(idx);
-            if (!active) continue;
-            blocks.delete(idx);
-            if (active.kind === "tool_use")
-                yield makeToolCallChunk(active.id, active.name, active.partialJson, {
-                    fallbackInput: active.fallbackInput ?? {},
-                });
-            else if (active.kind === "thinking")
-                yield blkChunk({
-                    type: "thinking",
-                    thinking: active.thinking,
-                    ...compactObj({ signature: active.signature || undefined }),
-                });
-            else yield blkChunk({ type: "redacted_thinking", data: active.data });
-        } else if (ev === "message_delta") {
-            if (asString(asObj(p.delta)?.stop_reason) === "max_tokens")
-                yield incChunk("max_tokens");
-            const u = asObj(p.usage);
-            if (u) {
-                updUsage(u);
-                usageEmitted = true;
-                yield emitUsage();
-            }
-        } else if (ev === "message_stop") {
-            sawStop = true;
-            if (!usageEmitted && rawIn + outTok + (cacheRead ?? 0) + (cacheCreate ?? 0) > 0) {
-                usageEmitted = true;
-                yield emitUsage();
-            }
-            yield DONE_CHUNK;
-        } else if (ev === "error")
-            throw E.classifyStreamError(streamErrMsg(p, "Anthropic Messages stream error", true));
-    }
-    if (!sawStop)
-        throw new E.StreamInterruptedError("Anthropic Messages stream ended before message_stop");
-}
+
 export class AnthropicMessagesChannel implements ModelChannel {
-    private readonly baseUrl: string;
     private readonly cfg: AnthropicMessagesChannelOptions;
+    private readonly client: Anthropic;
+    private readonly maxRetries: number;
+
     constructor(options: AnthropicMessagesChannelOptions = {}) {
-        this.baseUrl = options.baseUrl ?? "https://api.anthropic.com";
         this.cfg = options;
+        this.maxRetries = Math.max(0, options.maxRetries ?? E.DEFAULT_MAX_RETRIES);
+        const defaultHeaders: Record<string, string> = {
+            ...(options.anthropicVersion ? { "anthropic-version": options.anthropicVersion } : {}),
+            ...options.headers,
+        };
+        this.client = new Anthropic({
+            apiKey: options.apiKey ?? "",
+            baseURL: normalizeAnthropicBaseUrl(options.baseUrl),
+            ...(Object.keys(defaultHeaders).length ? { defaultHeaders } : {}),
+            maxRetries: this.maxRetries,
+            fetch: E.createChannelFetch(options.fetchImpl),
+        });
     }
-    stream(req: ModelStreamRequest): AsyncIterable<ModelStreamChunk> {
-        const headers: Record<string, string> = makeHeaders(this.cfg, {
-            "anthropic-version": this.cfg.anthropicVersion ?? "2023-06-01",
-        });
-        if (this.cfg.apiKey && !headers["x-api-key"]) headers["x-api-key"] = this.cfg.apiKey;
-        return runHttpSse(this.cfg, {
-            url: buildEndpoint(this.baseUrl, "anthropic"),
-            headers,
-            body: buildAnthropicPayload(
-                req,
-                this.cfg.maxTokens ?? DEFAULT_ANTHROPIC_MAX_TOKENS,
-                this.cfg.thinkingBudgetTokens,
-                this.cfg.promptCacheTtl,
-            ),
-            label: "Anthropic Messages API",
-            signal: req.signal,
-            parse: parseAnthropicSse,
-        });
+
+    async *stream(req: ModelStreamRequest): AsyncIterable<ModelStreamChunk> {
+        if (req.signal.aborted) throw E.createAbortError(req.signal, ABORT_MSG);
+        const payload = buildAnthropicPayload(
+            req,
+            this.cfg.maxTokens ?? DEFAULT_ANTHROPIC_MAX_TOKENS,
+            this.cfg.thinkingBudgetTokens,
+            this.cfg.promptCacheTtl,
+        );
+        let streamStarted = false;
+        try {
+            const sdkStream = await this.client.messages.create(
+                payload as unknown as Anthropic.Messages.MessageCreateParamsStreaming,
+                { signal: req.signal },
+            );
+            streamStarted = true;
+            const blocks = new Map<number, AnthropicBlock>();
+            let rawIn = 0;
+            let outTok = 0;
+            let cacheRead: number | undefined;
+            let cacheCreate: number | undefined;
+            let usageEmitted = false;
+            let sawStop = false;
+            const updUsage = (u: Record<string, unknown>) => {
+                rawIn = asNumber(u.input_tokens) ?? rawIn;
+                outTok = asNumber(u.output_tokens) ?? outTok;
+                cacheRead = asNumber(u.cache_read_input_tokens) ?? cacheRead;
+                cacheCreate = asNumber(u.cache_creation_input_tokens) ?? cacheCreate;
+            };
+            const emitUsage = () =>
+                usageChunk(
+                    rawIn + (cacheRead ?? 0) + (cacheCreate ?? 0),
+                    outTok,
+                    cacheRead,
+                    cacheCreate,
+                );
+            for await (const raw of sdkStream) {
+                const p = raw as unknown as Record<string, unknown>;
+                const ev = asString(p.type) ?? "";
+                const idx = asNumber(p.index) ?? 0;
+                if (ev === "message_start") {
+                    const u = asObj(asObj(p.message)?.usage);
+                    if (u) updUsage(u);
+                } else if (ev === "content_block_start") {
+                    const blk = asObj(p.content_block);
+                    const t = asString(blk?.type);
+                    if (blk && t === "tool_use")
+                        blocks.set(idx, {
+                            kind: "tool_use",
+                            id: asString(blk.id) ?? `tool_${idx}`,
+                            name: asString(blk.name) ?? "",
+                            partialJson: "",
+                            fallbackInput:
+                                blk.input !== undefined ? toJsonValue(blk.input) : undefined,
+                        });
+                    else if (blk && t === "thinking") {
+                        const thinking = asString(blk.thinking) ?? "";
+                        blocks.set(idx, {
+                            kind: "thinking",
+                            thinking,
+                            signature: asString(blk.signature) ?? "",
+                        });
+                        if (thinking) yield thkChunk(thinking);
+                    } else if (blk && t === "redacted_thinking") {
+                        blocks.set(idx, {
+                            kind: "redacted_thinking",
+                            data: asString(blk.data) ?? "",
+                        });
+                    }
+                } else if (ev === "content_block_delta") {
+                    const d = asObj(p.delta);
+                    const active = blocks.get(idx);
+                    const dt = asString(d?.type);
+                    if (dt === "text_delta" && asString(d?.text))
+                        yield txtChunk(asString(d?.text)!);
+                    else if (dt === "thinking_delta" && asString(d?.thinking)) {
+                        const th = asString(d?.thinking)!;
+                        if (active?.kind === "thinking") active.thinking += th;
+                        yield thkChunk(th);
+                    } else if (dt === "signature_delta" && active?.kind === "thinking") {
+                        active.signature += asString(d?.signature) ?? "";
+                    } else if (dt === "input_json_delta" && active?.kind === "tool_use") {
+                        active.partialJson += asString(d?.partial_json) ?? "";
+                    }
+                } else if (ev === "content_block_stop") {
+                    const active = blocks.get(idx);
+                    if (!active) continue;
+                    blocks.delete(idx);
+                    if (active.kind === "tool_use")
+                        yield makeToolCallChunk(active.id, active.name, active.partialJson, {
+                            fallbackInput: active.fallbackInput ?? {},
+                        });
+                    else if (active.kind === "thinking")
+                        yield blkChunk({
+                            type: "thinking",
+                            thinking: active.thinking,
+                            ...compactObj({ signature: active.signature || undefined }),
+                        });
+                    else yield blkChunk({ type: "redacted_thinking", data: active.data });
+                } else if (ev === "message_delta") {
+                    if (asString(asObj(p.delta)?.stop_reason) === "max_tokens")
+                        yield incChunk("max_tokens");
+                    const u = asObj(p.usage);
+                    if (u) {
+                        updUsage(u);
+                        usageEmitted = true;
+                        yield emitUsage();
+                    }
+                } else if (ev === "message_stop") {
+                    sawStop = true;
+                    if (
+                        !usageEmitted &&
+                        rawIn + outTok + (cacheRead ?? 0) + (cacheCreate ?? 0) > 0
+                    ) {
+                        usageEmitted = true;
+                        yield emitUsage();
+                    }
+                    yield DONE_CHUNK;
+                }
+            }
+            if (!sawStop)
+                throw new E.StreamInterruptedError(
+                    "Anthropic Messages stream ended before message_stop",
+                );
+        } catch (err: unknown) {
+            throw E.classifySdkError("Anthropic Messages API", err, {
+                signal: req.signal,
+                streamStarted,
+                retriesExhausted: this.maxRetries > 0,
+            });
+        }
     }
 }

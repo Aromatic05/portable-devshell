@@ -1,19 +1,17 @@
 import type * as C from "@portable-devshell/harness-contracts";
 import * as Core from "@portable-devshell/harness-driver-core";
+import OpenAI from "openai";
 
 import * as E from "../ModelErrors.js";
-import { iterSseJson, runHttpSse } from "./SseTransport.js";
 import {
+    ABORT_MSG,
     asObj,
     blkChunk,
-    buildEndpoint,
     DONE_CHUNK,
     incChunk,
-    makeHeaders,
     makeToolCallChunk,
     mapParts,
     posNum,
-    streamErrMsg,
     thkChunk,
     txtChunk,
     usageChunk,
@@ -22,9 +20,18 @@ import {
     type ModelStreamChunk,
     type ModelStreamRequest,
 } from "./Types.js";
+
 const { asNumber, asString, compactObj, isRecord, pickString, toJsonValue } = Core;
+const FALLBACK_STATUSES = [404, 405, 501] as const;
+
+const normalizeOpenAiBaseUrl = (raw?: string) =>
+    (raw ?? "https://api.openai.com/v1")
+        .replace(/\/+$/u, "")
+        .replace(/\/(?:responses|chat\/completions)$/u, "");
+
 const mapOpenAiEffort = (e?: C.ReasoningEffort) =>
     !e || e === "none" ? undefined : e === "max" ? "xhigh" : e;
+
 function extractReasoningSummary(item: Record<string, unknown>): string {
     for (const list of [item.summary, item.content]) {
         if (!Array.isArray(list)) continue;
@@ -33,6 +40,7 @@ function extractReasoningSummary(item: Record<string, unknown>): string {
     }
     return "";
 }
+
 function buildResponsesPayload(
     req: ModelStreamRequest,
     opts: {
@@ -75,12 +83,13 @@ function buildResponsesPayload(
                     status: "completed",
                     arguments: JSON.stringify(c.arguments),
                 });
-        } else
+        } else {
             input.push({
                 type: "function_call_output",
                 call_id: m.toolCallId ?? "unknown",
                 output: m.content,
             });
+        }
     }
     const effort = mapOpenAiEffort(req.reasoningEffort);
     const tools = req.tools.length
@@ -113,6 +122,7 @@ function buildResponsesPayload(
         input,
     };
 }
+
 function buildChatPayload(req: ModelStreamRequest): C.JsonObject {
     const messages: C.JsonValue[] = req.messages.map((m): C.JsonObject => {
         if (m.role === "assistant") {
@@ -160,247 +170,47 @@ function buildChatPayload(req: ModelStreamRequest): C.JsonObject {
         messages,
     };
 }
-async function* parseOpenAiResponsesSse(
-    body: ReadableStream<Uint8Array>,
-    signal: AbortSignal,
-    idleMs?: number,
-): AsyncIterable<ModelStreamChunk> {
-    const pending = new Map<
-        string,
-        { itemId: string; callId: string; name: string; args: string }
-    >();
-    const emittedCalls = new Set<string>();
-    const emittedReasoning = new Set<string>();
-    const summaries = new Map<string, string>();
-    let sawTerminal = false;
-    let doneEmitted = false;
-    const emitCall = (obj: Record<string, unknown>, itemId: string) => {
-        const p = pending.get(itemId);
-        const callId = asString(obj.call_id) ?? p?.callId ?? itemId;
-        const name = asString(obj.name) ?? p?.name ?? "";
-        if (!callId || !name || emittedCalls.has(callId)) return undefined;
-        emittedCalls.add(callId);
-        return makeToolCallChunk(callId, name, asString(obj.arguments) ?? p?.args ?? "{}", {
-            itemId: p?.itemId ?? itemId,
-        });
-    };
-    const emitReasoning = (item: Record<string, unknown>) => {
-        const id = asString(item.id);
-        if ((id && emittedReasoning.has(id)) || !asString(item.encrypted_content)) return undefined;
-        if (id) emittedReasoning.add(id);
-        return blkChunk({
-            type: "thinking",
-            thinking: extractReasoningSummary(item) || (id ? (summaries.get(id) ?? "") : ""),
-            providerData: toJsonValue(item) as C.JsonObject,
-        });
-    };
-    for await (const f of iterSseJson(body, signal, idleMs)) {
-        if (f.done) break;
-        const { ev, p } = f;
-        const delta = asString(p.delta);
-        if (ev === "response.output_text.delta" && delta) yield txtChunk(delta);
-        else if (
-            delta &&
-            (ev === "response.reasoning_summary_text.delta" ||
-                ev === "response.reasoning_text.delta")
-        )
-            yield thkChunk(delta);
-        else if (ev === "response.output_item.added") {
-            const it = asObj(p.item);
-            const itemId =
-                it && asString(it.type) === "function_call"
-                    ? (asString(it.id) ?? asString(it.call_id) ?? "")
-                    : "";
-            if (it && itemId)
-                pending.set(itemId, {
-                    itemId,
-                    callId: asString(it.call_id) ?? itemId,
-                    name: asString(it.name) ?? "",
-                    args: "",
-                });
-        } else if (ev === "response.function_call_arguments.delta") {
-            const e = pending.get(asString(p.item_id) ?? "");
-            if (e && delta) e.args += delta;
-        } else if (ev === "response.function_call_arguments.done") {
-            const c = emitCall(p, asString(p.item_id) ?? "");
-            if (c) yield c;
-        } else if (ev === "response.output_item.done") {
-            const it = asObj(p.item);
-            const t = asString(it?.type);
-            if (it && t === "function_call") {
-                const c = emitCall(it, asString(it.id) ?? "");
-                if (c) yield c;
-            } else if (it && t === "reasoning") {
-                const id = asString(it.id);
-                if (id) summaries.set(id, extractReasoningSummary(it));
-                const c = emitReasoning(it);
-                if (c) yield c;
-            }
-        } else if (ev === "response.completed" || ev === "response.incomplete") {
-            sawTerminal = true;
-            const resp = asObj(p.response);
-            for (const raw of Array.isArray(resp?.output) ? resp.output : []) {
-                const it = asObj(raw);
-                const c = it && asString(it.type) === "reasoning" ? emitReasoning(it) : undefined;
-                if (c) yield c;
-            }
-            const u = asObj(resp?.usage);
-            if (u)
-                yield usageChunk(
-                    asNumber(u.input_tokens) ?? 0,
-                    asNumber(u.output_tokens) ?? 0,
-                    asNumber(asObj(u.input_tokens_details)?.cached_tokens),
-                );
-            if (ev === "response.incomplete") {
-                const reason =
-                    asString(
-                        (asObj(resp?.incomplete_details) ?? asObj(p.incomplete_details))?.reason,
-                    ) ?? "incomplete";
-                for (const e of pending.values()) {
-                    if (!e.name || emittedCalls.has(e.callId)) continue;
-                    emittedCalls.add(e.callId);
-                    yield makeToolCallChunk(e.callId, e.name, e.args, {
-                        itemId: e.itemId,
-                        parseError: `Tool call truncated because response was incomplete (${reason})`,
-                    });
-                }
-                yield incChunk(reason);
-            }
-            if (!doneEmitted) {
-                doneEmitted = true;
-                yield DONE_CHUNK;
-            }
-        } else if (ev === "response.failed" || ev === "error")
-            throw E.classifyStreamError(streamErrMsg(p, "OpenAI Responses stream error"));
-    }
-    if (!sawTerminal)
-        throw new E.StreamInterruptedError(
-            "OpenAI Responses stream ended before response.completed",
-        );
-}
-async function* parseOpenAiChatSse(
-    body: ReadableStream<Uint8Array>,
-    signal: AbortSignal,
-    idleMs?: number,
-): AsyncIterable<ModelStreamChunk> {
-    const pending = new Map<number, { id: string; name: string; args: string }>();
-    const idxById = new Map<string, number>();
-    const emitted = new Set<number>();
-    let nextIdx = 0;
-    let lastIdx = -1;
-    let sawTerminal = false;
-    let doneEmitted = false;
-    let truncated = false;
-    const flush = (): ModelStreamChunk[] =>
-        [...pending.keys()]
-            .sort((a, b) => a - b)
-            .flatMap((idx) => {
-                const e = pending.get(idx);
-                if (emitted.has(idx) || !e?.name) return [];
-                emitted.add(idx);
-                const parseError = truncated
-                    ? "Tool call truncated due to max output tokens (finish_reason=length)"
-                    : undefined;
-                return [makeToolCallChunk(e.id || `call_${idx}`, e.name, e.args, { parseError })];
-            });
-    for await (const f of iterSseJson(body, signal, idleMs)) {
-        if (f.done) {
-            sawTerminal = true;
-            yield* flush();
-            if (!doneEmitted) {
-                doneEmitted = true;
-                yield DONE_CHUNK;
-            }
-            break;
-        }
-        const { p } = f;
-        if (asObj(p.error))
-            throw E.classifyStreamError(streamErrMsg(p, "OpenAI Chat Completions stream error"));
-        const choice = Array.isArray(p.choices) ? asObj(p.choices[0]) : undefined;
-        const d = asObj(choice?.delta);
-        if (d) {
-            const reasoning = pickString(d, "reasoning_content", "reasoning");
-            if (reasoning) yield thkChunk(reasoning);
-            const content = asString(d.content);
-            if (content) yield txtChunk(content);
-            for (const raw of Array.isArray(d.tool_calls) ? d.tool_calls : []) {
-                const tc = asObj(raw);
-                if (!tc) continue;
-                const explicit = asNumber(tc.index);
-                const id = asString(tc.id);
-                const idx =
-                    explicit ??
-                    (id ? (idxById.get(id) ?? nextIdx++) : lastIdx >= 0 ? lastIdx : nextIdx++);
-                if (explicit !== undefined && idx >= nextIdx) nextIdx = idx + 1;
-                lastIdx = idx;
-                const cur = pending.get(idx) ?? { id: "", name: "", args: "" };
-                if (id) {
-                    cur.id = id;
-                    idxById.set(id, idx);
-                }
-                const fn = asObj(tc.function);
-                const name = asString(fn?.name);
-                if (name && name !== cur.name) cur.name = cur.name ? cur.name + name : name;
-                const args = asString(fn?.arguments);
-                if (args) cur.args += args;
-                pending.set(idx, cur);
-            }
-        }
-        const finish = asString(choice?.finish_reason);
-        if (finish) {
-            if (finish === "error")
-                throw new E.ModelProviderError("Provider finish_reason: error", {
-                    retryable: true,
-                });
-            sawTerminal = true;
-            if (finish === "length") {
-                truncated = true;
-                yield* flush();
-                yield incChunk("max_output_tokens");
-            } else if (finish === "content_filter") yield incChunk("content_filter");
-            else if (finish === "tool_calls" || finish === "stop") yield* flush();
-        }
-        const u = asObj(p.usage);
-        if (u)
-            yield usageChunk(
-                asNumber(u.prompt_tokens) ?? 0,
-                asNumber(u.completion_tokens) ?? 0,
-                asNumber(asObj(u.prompt_tokens_details)?.cached_tokens),
-            );
-    }
-    if (!sawTerminal)
-        throw new E.StreamInterruptedError(
-            "OpenAI Chat Completions stream ended before finish_reason or [DONE]",
-        );
-    if (!doneEmitted) yield DONE_CHUNK;
-}
+
 export interface OpenAiResponsesChannelOptions extends HttpChannelConfig {
     mode?: "responses" | "chat";
     fallbackToChatOnNotFound?: boolean;
     promptCacheRetention?: "in_memory" | "24h" | false;
 }
+
 export class OpenAiResponsesChannel implements ModelChannel {
-    private readonly baseUrl: string;
     private readonly cfg: OpenAiResponsesChannelOptions;
+    private readonly client: OpenAI;
+    private readonly maxRetries: number;
     private disableCacheRetention = false;
+
     constructor(options: OpenAiResponsesChannelOptions = {}) {
-        this.baseUrl = options.baseUrl ?? "https://api.openai.com/v1";
         this.cfg = options;
+        this.maxRetries = Math.max(0, options.maxRetries ?? E.DEFAULT_MAX_RETRIES);
+        const hasAuthHeader = Boolean(
+            options.headers?.authorization || options.headers?.Authorization,
+        );
+        this.client = new OpenAI({
+            apiKey: options.apiKey || "not-set",
+            baseURL: normalizeOpenAiBaseUrl(options.baseUrl),
+            defaultHeaders: options.headers,
+            maxRetries: this.maxRetries,
+            fetch: E.createChannelFetch(options.fetchImpl, {
+                stripAuthIfDummy: !options.apiKey && !hasAuthHeader,
+                ...(options.fallbackToChatOnNotFound !== false
+                    ? {
+                          cancelStatusesOnPathSuffix: {
+                              suffix: "/responses",
+                              statuses: FALLBACK_STATUSES,
+                          },
+                      }
+                    : {}),
+            }),
+        });
     }
+
     async *stream(req: ModelStreamRequest): AsyncIterable<ModelStreamChunk> {
-        const headers: Record<string, string> = makeHeaders(this.cfg, {});
-        if (this.cfg.apiKey && !headers.authorization && !headers.Authorization)
-            headers.authorization = `Bearer ${this.cfg.apiKey}`;
-        const runChat = () =>
-            runHttpSse(this.cfg, {
-                url: buildEndpoint(this.baseUrl, "chat"),
-                headers,
-                body: buildChatPayload(req),
-                label: "OpenAI Chat Completions API",
-                signal: req.signal,
-                parse: parseOpenAiChatSse,
-            });
-        if (this.cfg.mode === "chat") return yield* runChat();
+        if (req.signal.aborted) throw E.createAbortError(req.signal, ABORT_MSG);
+        if (this.cfg.mode === "chat") return yield* this.streamChat(req);
         let fallback = false;
         let stripEncryptedContent = false;
         let disableRetention =
@@ -410,26 +220,38 @@ export class OpenAiResponsesChannel implements ModelChannel {
                 stripEncryptedContent,
                 promptCacheRetention: disableRetention ? false : this.cfg.promptCacheRetention,
             });
-            let yieldedAny = false;
+            let streamStarted = false;
             try {
-                for await (const chunk of runHttpSse(this.cfg, {
-                    url: buildEndpoint(this.baseUrl, "responses"),
-                    headers,
-                    body,
-                    label: "OpenAI Responses API",
-                    signal: req.signal,
-                    parse: parseOpenAiResponsesSse,
-                    onNotFound:
-                        this.cfg.fallbackToChatOnNotFound !== false
-                            ? () => (fallback = true)
-                            : undefined,
-                })) {
-                    yieldedAny = true;
-                    yield chunk;
-                }
+                const sdkStream = await this.client.responses.create(
+                    body as unknown as OpenAI.Responses.ResponseCreateParamsStreaming,
+                    { signal: req.signal },
+                );
+                streamStarted = true;
+                yield* this.consumeResponsesStream(sdkStream);
                 break;
             } catch (err: unknown) {
-                if (!yieldedAny && err instanceof E.ModelProviderError && err.status === 400) {
+                if (req.signal.aborted || E.isAbortError(err))
+                    throw E.createAbortError(req.signal, ABORT_MSG);
+                if (
+                    !streamStarted &&
+                    this.cfg.fallbackToChatOnNotFound !== false &&
+                    err instanceof OpenAI.APIError &&
+                    err.status !== undefined &&
+                    (FALLBACK_STATUSES as readonly number[]).includes(err.status)
+                ) {
+                    fallback = true;
+                    break;
+                }
+                const classified = E.classifySdkError("OpenAI Responses API", err, {
+                    signal: req.signal,
+                    streamStarted,
+                    retriesExhausted: this.maxRetries > 0,
+                });
+                if (
+                    !streamStarted &&
+                    classified instanceof E.ModelProviderError &&
+                    classified.status === 400
+                ) {
                     const hasEncrypted =
                         Array.isArray(body.input) &&
                         body.input.some(
@@ -438,7 +260,8 @@ export class OpenAiResponsesChannel implements ModelChannel {
                     if (
                         !stripEncryptedContent &&
                         hasEncrypted &&
-                        /invalid_encrypted_content/iu.test(err.message)
+                        (classified.code === "invalid_encrypted_content" ||
+                            /invalid_encrypted_content/iu.test(classified.message))
                     ) {
                         stripEncryptedContent = true;
                         continue;
@@ -446,16 +269,250 @@ export class OpenAiResponsesChannel implements ModelChannel {
                     if (
                         !disableRetention &&
                         "prompt_cache_retention" in body &&
-                        /prompt_cache_retention/iu.test(err.message)
+                        /prompt_cache_retention/iu.test(classified.message)
                     ) {
                         disableRetention = true;
                         this.disableCacheRetention = true;
                         continue;
                     }
                 }
-                throw err;
+                throw classified;
             }
         }
-        if (fallback) yield* runChat();
+        if (fallback) yield* this.streamChat(req);
+    }
+
+    private async *consumeResponsesStream(
+        stream: AsyncIterable<OpenAI.Responses.ResponseStreamEvent>,
+    ): AsyncIterable<ModelStreamChunk> {
+        const pending = new Map<
+            string,
+            { itemId: string; callId: string; name: string; args: string }
+        >();
+        const emittedCalls = new Set<string>();
+        const emittedReasoning = new Set<string>();
+        const summaries = new Map<string, string>();
+        let sawTerminal = false;
+        let doneEmitted = false;
+        const emitCall = (obj: Record<string, unknown>, itemId: string) => {
+            const p = pending.get(itemId);
+            const callId = asString(obj.call_id) ?? p?.callId ?? itemId;
+            const name = asString(obj.name) ?? p?.name ?? "";
+            if (!callId || !name || emittedCalls.has(callId)) return undefined;
+            emittedCalls.add(callId);
+            return makeToolCallChunk(callId, name, asString(obj.arguments) ?? p?.args ?? "{}", {
+                itemId: p?.itemId ?? itemId,
+            });
+        };
+        const emitReasoning = (item: Record<string, unknown>) => {
+            const id = asString(item.id);
+            if ((id && emittedReasoning.has(id)) || !asString(item.encrypted_content))
+                return undefined;
+            if (id) emittedReasoning.add(id);
+            return blkChunk({
+                type: "thinking",
+                thinking: extractReasoningSummary(item) || (id ? (summaries.get(id) ?? "") : ""),
+                providerData: toJsonValue(item) as C.JsonObject,
+            });
+        };
+        for await (const raw of stream) {
+            const p = raw as unknown as Record<string, unknown>;
+            const ev = asString(p.type) ?? "";
+            const delta = asString(p.delta);
+            if (ev === "response.output_text.delta" && delta) yield txtChunk(delta);
+            else if (
+                delta &&
+                (ev === "response.reasoning_summary_text.delta" ||
+                    ev === "response.reasoning_text.delta")
+            )
+                yield thkChunk(delta);
+            else if (ev === "response.output_item.added") {
+                const it = asObj(p.item);
+                const itemId =
+                    it && asString(it.type) === "function_call"
+                        ? (asString(it.id) ?? asString(it.call_id) ?? "")
+                        : "";
+                if (it && itemId)
+                    pending.set(itemId, {
+                        itemId,
+                        callId: asString(it.call_id) ?? itemId,
+                        name: asString(it.name) ?? "",
+                        args: "",
+                    });
+            } else if (ev === "response.function_call_arguments.delta") {
+                const e = pending.get(asString(p.item_id) ?? "");
+                if (e && delta) e.args += delta;
+            } else if (ev === "response.function_call_arguments.done") {
+                const c = emitCall(p, asString(p.item_id) ?? "");
+                if (c) yield c;
+            } else if (ev === "response.output_item.done") {
+                const it = asObj(p.item);
+                const t = asString(it?.type);
+                if (it && t === "function_call") {
+                    const c = emitCall(it, asString(it.id) ?? "");
+                    if (c) yield c;
+                } else if (it && t === "reasoning") {
+                    const id = asString(it.id);
+                    if (id) summaries.set(id, extractReasoningSummary(it));
+                    const c = emitReasoning(it);
+                    if (c) yield c;
+                }
+            } else if (ev === "response.completed" || ev === "response.incomplete") {
+                sawTerminal = true;
+                const resp = asObj(p.response);
+                for (const outItem of Array.isArray(resp?.output) ? resp.output : []) {
+                    const it = asObj(outItem);
+                    const c =
+                        it && asString(it.type) === "reasoning" ? emitReasoning(it) : undefined;
+                    if (c) yield c;
+                }
+                const u = asObj(resp?.usage);
+                if (u)
+                    yield usageChunk(
+                        asNumber(u.input_tokens) ?? 0,
+                        asNumber(u.output_tokens) ?? 0,
+                        asNumber(asObj(u.input_tokens_details)?.cached_tokens),
+                    );
+                if (ev === "response.incomplete") {
+                    const reason =
+                        asString(
+                            (asObj(resp?.incomplete_details) ?? asObj(p.incomplete_details))
+                                ?.reason,
+                        ) ?? "incomplete";
+                    for (const e of pending.values()) {
+                        if (!e.name || emittedCalls.has(e.callId)) continue;
+                        emittedCalls.add(e.callId);
+                        yield makeToolCallChunk(e.callId, e.name, e.args, {
+                            itemId: e.itemId,
+                            parseError: `Tool call truncated because response was incomplete (${reason})`,
+                        });
+                    }
+                    yield incChunk(reason);
+                }
+                if (!doneEmitted) {
+                    doneEmitted = true;
+                    yield DONE_CHUNK;
+                }
+            } else if (ev === "response.failed" || ev === "error") {
+                const errObj = asObj(p.error) ?? asObj(asObj(p.response)?.error);
+                throw E.classifyStreamError(
+                    asString(errObj?.message) ??
+                        asString(p.message) ??
+                        "OpenAI Responses stream error",
+                );
+            }
+        }
+        if (!sawTerminal)
+            throw new E.StreamInterruptedError(
+                "OpenAI Responses stream ended before response.completed",
+            );
+    }
+
+    private async *streamChat(req: ModelStreamRequest): AsyncIterable<ModelStreamChunk> {
+        let streamStarted = false;
+        try {
+            const sdkStream = await this.client.chat.completions.create(
+                buildChatPayload(
+                    req,
+                ) as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming,
+                { signal: req.signal },
+            );
+            streamStarted = true;
+            const pending = new Map<number, { id: string; name: string; args: string }>();
+            const idxById = new Map<string, number>();
+            const emitted = new Set<number>();
+            let nextIdx = 0;
+            let lastIdx = -1;
+            let sawAnyChunk = false;
+            let sawTerminal = false;
+            let truncated = false;
+            const flush = (): ModelStreamChunk[] =>
+                [...pending.keys()]
+                    .sort((a, b) => a - b)
+                    .flatMap((idx) => {
+                        const e = pending.get(idx);
+                        if (emitted.has(idx) || !e?.name) return [];
+                        emitted.add(idx);
+                        const parseError = truncated
+                            ? "Tool call truncated due to max output tokens (finish_reason=length)"
+                            : undefined;
+                        return [
+                            makeToolCallChunk(e.id || `call_${idx}`, e.name, e.args, {
+                                parseError,
+                            }),
+                        ];
+                    });
+            for await (const raw of sdkStream) {
+                sawAnyChunk = true;
+                const p = raw as unknown as Record<string, unknown>;
+                const choice = Array.isArray(p.choices) ? asObj(p.choices[0]) : undefined;
+                const d = asObj(choice?.delta);
+                if (d) {
+                    const reasoning = pickString(d, "reasoning_content", "reasoning");
+                    if (reasoning) yield thkChunk(reasoning);
+                    const content = asString(d.content);
+                    if (content) yield txtChunk(content);
+                    for (const tcRaw of Array.isArray(d.tool_calls) ? d.tool_calls : []) {
+                        const tc = asObj(tcRaw);
+                        if (!tc) continue;
+                        const explicit = asNumber(tc.index);
+                        const id = asString(tc.id);
+                        const idx =
+                            explicit ??
+                            (id
+                                ? (idxById.get(id) ?? nextIdx++)
+                                : lastIdx >= 0
+                                  ? lastIdx
+                                  : nextIdx++);
+                        if (explicit !== undefined && idx >= nextIdx) nextIdx = idx + 1;
+                        lastIdx = idx;
+                        const cur = pending.get(idx) ?? { id: "", name: "", args: "" };
+                        if (id) {
+                            cur.id = id;
+                            idxById.set(id, idx);
+                        }
+                        const fn = asObj(tc.function);
+                        const name = asString(fn?.name);
+                        if (name && name !== cur.name) cur.name = cur.name ? cur.name + name : name;
+                        const args = asString(fn?.arguments);
+                        if (args) cur.args += args;
+                        pending.set(idx, cur);
+                    }
+                }
+                const finish = asString(choice?.finish_reason);
+                if (finish) {
+                    if (finish === "error")
+                        throw new E.ModelProviderError("Provider finish_reason: error", {
+                            retryable: true,
+                        });
+                    sawTerminal = true;
+                    if (finish === "length") {
+                        truncated = true;
+                        yield* flush();
+                        yield incChunk("max_output_tokens");
+                    } else if (finish === "content_filter") yield incChunk("content_filter");
+                    else if (finish === "tool_calls" || finish === "stop") yield* flush();
+                }
+                const u = asObj(p.usage);
+                if (u)
+                    yield usageChunk(
+                        asNumber(u.prompt_tokens) ?? 0,
+                        asNumber(u.completion_tokens) ?? 0,
+                        asNumber(asObj(u.prompt_tokens_details)?.cached_tokens),
+                    );
+            }
+            if (sawAnyChunk && !sawTerminal)
+                throw new E.StreamInterruptedError(
+                    "OpenAI Chat Completions stream ended before finish_reason or [DONE]",
+                );
+            yield* flush();
+            yield DONE_CHUNK;
+        } catch (err: unknown) {
+            throw E.classifySdkError("OpenAI Chat Completions API", err, {
+                signal: req.signal,
+                streamStarted,
+                retriesExhausted: this.maxRetries > 0,
+            });
+        }
     }
 }

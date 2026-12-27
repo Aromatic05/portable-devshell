@@ -36,6 +36,13 @@ export const NATIVE_BUILTIN_MODEL_DESCRIPTORS: readonly C.ModelDescriptor[] = (
             ["none", "low", "medium", "high"],
             "medium",
         ],
+        [
+            "gemini-2.5-pro",
+            "Gemini 2.5 Pro",
+            1_000_000,
+            ["none", "low", "medium", "high"],
+            "medium",
+        ],
     ] as const
 ).map(([id, label, contextWindow, reasoningLevels, defaultEffort]) => ({
     id,
@@ -95,16 +102,24 @@ export function buildNativeModelDescriptors(
     return out;
 }
 export function parseModelsResponse(raw: unknown): C.ModelDescriptor[] {
-    if (!Core.isRecord(raw) || !Array.isArray(raw.data)) return [];
+    if (!Core.isRecord(raw)) return [];
+    const entries = Array.isArray(raw.data)
+        ? raw.data
+        : Array.isArray(raw.models)
+          ? raw.models
+          : undefined;
+    if (!entries) return [];
     const hasImg = (a: unknown) =>
         Array.isArray(a)
             ? a.some((x) => typeof x === "string" && x.toLowerCase() === "image")
             : undefined;
     const seen = new Set<string>();
     const out: C.ModelDescriptor[] = [];
-    for (const e of raw.data) {
-        const id = Core.isRecord(e) ? Core.asOptionalString(e.id) : undefined;
-        if (!Core.isRecord(e) || !id || seen.has(id)) continue;
+    for (const e of entries) {
+        if (!Core.isRecord(e)) continue;
+        const rawId = Core.asOptionalString(e.id) ?? Core.asOptionalString(e.name);
+        const id = rawId?.replace(/^models\//u, "");
+        if (!id || seen.has(id)) continue;
         seen.add(id);
         const b = NATIVE_BUILTIN_MODEL_DESCRIPTORS.find((d) => d.id === id);
         const ctx = Core.pickNumber(
@@ -113,8 +128,9 @@ export function parseModelsResponse(raw: unknown): C.ModelDescriptor[] {
             "contextWindow",
             "context_length",
             "max_input_tokens",
+            "inputTokenLimit",
         );
-        const r = Core.asBoolean(e.reasoning);
+        const r = Core.asBoolean(e.reasoning) ?? Core.asBoolean(e.thinking);
         const vision =
             Core.asBoolean(e.supports_vision) ??
             Core.asBoolean(e.supportsVision) ??
@@ -123,7 +139,10 @@ export function parseModelsResponse(raw: unknown): C.ModelDescriptor[] {
             b?.supportsVision;
         out.push({
             id,
-            label: Core.pickString(e, "display_name", "name", "label") ?? b?.label ?? id,
+            label:
+                Core.pickString(e, "display_name", "displayName", "name", "label") ??
+                b?.label ??
+                id,
             ...Core.compactObj({
                 description: Core.asOptionalString(e.description) ?? b?.description,
                 contextWindow:
@@ -152,9 +171,11 @@ export function resolveApiKey(
     const p = inst.apiProtocol ?? "openai-responses";
     return p === "anthropic-messages"
         ? get("ANTHROPIC_API_KEY")
-        : p === "openai-responses" || p === "openai-chat"
-          ? get("OPENAI_API_KEY")
-          : undefined;
+        : p === "google-gemini"
+          ? (get("GEMINI_API_KEY") ?? get("GOOGLE_API_KEY"))
+          : p === "openai-responses" || p === "openai-chat"
+            ? get("OPENAI_API_KEY")
+            : undefined;
 }
 export const defaultModelForInstance = (i: C.DriverInstanceConfig) =>
     i.model ??
@@ -163,4 +184,6 @@ export const defaultModelForInstance = (i: C.DriverInstanceConfig) =>
         ? "native-mock"
         : i.apiProtocol === "anthropic-messages"
           ? "claude-sonnet-4-6"
-          : "gpt-5.4");
+          : i.apiProtocol === "google-gemini"
+            ? "gemini-2.5-pro"
+            : "gpt-5.4");

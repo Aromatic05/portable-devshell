@@ -34,13 +34,13 @@ import {
     deserializeReplayMetadata,
     findKnownContextWindow,
     formatStepItemLine,
+    GoogleGeminiChannel,
     isRetryableModelError,
     MAX_INLINE_MEMORY_CHARS,
     NATIVE_DRIVER_CAPABILITIES,
     NativeDriver,
     OpenAiResponsesChannel,
     PARALLEL_SAFE_READ_ONLY_TOOLS,
-    parseSseStream,
     PLAN_MODE_READ_ONLY_TOOLS,
     runReplayScenario,
     serializeReplayMetadata,
@@ -1050,17 +1050,15 @@ test("OpenAiResponsesChannel: SSE parsing, 404 fallback + cancel, CRLF split, ab
         { type: "usage", inputTokens: 50, outputTokens: 12 },
         DONE,
     ]);
-    const crlf = mkStream([
-        "event: msg\r",
-        "\ndata: first\r\n\r",
-        "\nevent: msg\r\ndata: second\r\n\r\n",
-    ]);
-    const evs: Array<{ event?: string; data: string }> = [];
-    for await (const ev of parseSseStream(crlf)) evs.push(ev);
-    deq(evs, [
-        { event: "msg", data: "first" },
-        { event: "msg", data: "second" },
-    ]);
+    const chCrlf = mkOai(async () =>
+        sseRes([
+            "event: response.output_text.delta\r",
+            '\ndata: {"type":"response.output_text.delta","delta":"first"}\r\n\r',
+            '\nevent: response.output_text.delta\r\ndata: {"type":"response.output_text.delta","delta":"second"}\r\n\r\n',
+            'event: response.completed\r\ndata: {"type":"response.completed","response":{}}\r\n\r\n',
+        ]),
+    );
+    deq(await drain(chCrlf, { model: "gpt-5.4" }), [td("first"), td("second"), DONE]);
     const chEof = mkOai(
         async () =>
             sseRes([
@@ -1379,17 +1377,6 @@ test("Native v2: retries 429/529, short-circuits auth/billing/overflow, SSE idle
         );
         eq(tries, 1);
     }
-    const stalled = new ReadableStream<Uint8Array>({
-        start: (c) => c.enqueue(new TextEncoder().encode("event: ping\ndata: first\n\n")),
-    });
-    const seen: Array<{ event?: string; data: string }> = [];
-    await assert.rejects(
-        async () => {
-            for await (const ev of parseSseStream(stalled, undefined, 35)) seen.push(ev);
-        },
-        (e: unknown) => e instanceof StreamInterruptedError && e.retryable,
-    );
-    eq(seen.length, 1);
     const partialCases: Array<[ModelChannel, string]> = [
         [
             mkOai(async () => sseRes([evObj("response.output_text.delta", { delta: "partial" })]), {
@@ -2801,4 +2788,267 @@ test("Hardening: schema validation + scalar coercion, ds_file_edit changes appen
     eq(stubborn.result.status, "failed");
     match(stubborn.result.error ?? "", /Stopped turn after 3 repeated tool-loop guard triggers/i);
     ok(stubborn.toolInvocations.length <= 9);
+});
+
+test("GoogleGeminiChannel: streaming text/thinking/thoughtSignature round-trip, function calls, usage normalization, reasoningEffort, and GEMINI_API_KEY fallback", async () => {
+    const gemSse = (chunks: readonly Record<string, unknown>[]) =>
+        sseRes(chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`));
+
+    // 1. Multi-step NativeDriver turn with GoogleGeminiChannel: thought + thoughtSignature on thought AND functionCall + usage
+    const payloads: JsonObject[] = [];
+    const urls: string[] = [];
+    let callIdx = 0;
+    const stepResponses = [
+        () =>
+            gemSse([
+                {
+                    candidates: [
+                        {
+                            content: {
+                                role: "model",
+                                parts: [
+                                    {
+                                        text: "Inspecting file first.",
+                                        thought: true,
+                                        thoughtSignature: "sig_thought_1",
+                                    },
+                                ],
+                            },
+                        },
+                    ],
+                },
+                {
+                    candidates: [
+                        {
+                            content: {
+                                role: "model",
+                                parts: [
+                                    {
+                                        functionCall: {
+                                            id: "gem_call_1",
+                                            name: "ds_file_read",
+                                            args: { path: "src/main.ts" },
+                                        },
+                                        thoughtSignature: "sig_fn_1",
+                                    },
+                                ],
+                            },
+                            finishReason: "STOP",
+                        },
+                    ],
+                    usageMetadata: {
+                        promptTokenCount: 200,
+                        cachedContentTokenCount: 80,
+                        candidatesTokenCount: 15,
+                        thoughtsTokenCount: 25,
+                    },
+                },
+            ]),
+        () =>
+            gemSse([
+                {
+                    candidates: [
+                        {
+                            content: {
+                                role: "model",
+                                parts: [{ text: "Main exports hello()." }],
+                            },
+                            finishReason: "STOP",
+                        },
+                    ],
+                    usageMetadata: {
+                        promptTokenCount: 260,
+                        cachedContentTokenCount: 120,
+                        candidatesTokenCount: 10,
+                    },
+                },
+            ]),
+    ];
+
+    const gemDrv = new NativeDriver({
+        env: { GEMINI_API_KEY: "gem-env-key" },
+        fetchImpl: async (input, init) => {
+            urls.push(String(input));
+            payloads.push(JSON.parse(String(init?.body ?? "{}")) as JsonObject);
+            return stepResponses[Math.min(callIdx++, stepResponses.length - 1)]!();
+        },
+    });
+    const gemInst = mkInst({
+        apiProtocol: "google-gemini",
+        apiBaseUrl: "https://gemini.example.test",
+        model: "gemini-2.5-pro",
+    });
+
+    // Probe picks up GEMINI_API_KEY fallback and honors envKeys isolation
+    const gemHealth = await gemDrv.probe(gemInst);
+    eq(gemHealth.available, true);
+    eq(gemHealth.auth?.status, "authenticated");
+    eq(
+        (
+            await gemDrv.probe(
+                mkInst({ apiProtocol: "google-gemini", envKeys: ["CUSTOM_GEMINI_KEY"] }),
+            )
+        ).available,
+        false,
+    );
+
+    const gemRun = await runTurn(
+        gemDrv,
+        {
+            thread: mkThread("t-gem-1", { model: "gemini-2.5-pro" }),
+            reasoningEffort: "medium",
+            toolExecutor: mkExec([readTool], async () => ({
+                output: "export function hello() {}",
+            })),
+        },
+        gemInst,
+    );
+    eq(gemRun.res.status, "completed");
+    eq(gemRun.res.assistantText, "Main exports hello().");
+    eq(payloads.length, 2);
+    match(
+        urls[0]!,
+        /^https:\/\/gemini\.example\.test\/.*models\/gemini-2\.5-pro:streamGenerateContent/,
+    );
+    // Verify usage normalization: cachedContentTokenCount is already inside promptTokenCount, thoughtsTokenCount added to outputTokens
+    const gemUsage = evOf(gemRun.events, "token_usage");
+    deq(
+        [gemUsage[0]?.inputTokens, gemUsage[0]?.outputTokens, gemUsage[0]?.cachedTokens],
+        [200, 40, 80],
+    );
+    deq(
+        [gemUsage[1]?.inputTokens, gemUsage[1]?.outputTokens, gemUsage[1]?.cachedTokens],
+        [260, 10, 120],
+    );
+
+    // Step 2 payload must round-trip thoughtSignature on both thought part and functionCall part, plus functionResponse
+    const step2Contents = payloads[1]!.contents as Array<{
+        role: string;
+        parts: Array<Record<string, unknown>>;
+    }>;
+    const modelTurn = step2Contents.find((c) => c.role === "model");
+    ok(modelTurn);
+    deq(modelTurn.parts[0], {
+        text: "Inspecting file first.",
+        thought: true,
+        thoughtSignature: "sig_thought_1",
+    });
+    deq(modelTurn.parts[1], {
+        functionCall: {
+            id: "gem_call_1",
+            name: "ds_file_read",
+            args: { path: "src/main.ts" },
+        },
+        thoughtSignature: "sig_fn_1",
+    });
+    const fnRespTurn = step2Contents.at(-1);
+    eq(fnRespTurn?.role, "user");
+    deq(fnRespTurn?.parts[0], {
+        functionResponse: {
+            id: "gem_call_1",
+            name: "ds_file_read",
+            response: { output: "export function hello() {}" },
+        },
+    });
+
+    // 2. Gemini 3 uses thinkingLevel while Gemini 2.5 uses thinkingBudget; premature EOF throws StreamInterruptedError
+    const cfgPayloads: JsonObject[] = [];
+    const chGem = new GoogleGeminiChannel({
+        apiKey: "k",
+        baseUrl: "https://gemini.example.test",
+        maxRetries: 0,
+        fetchImpl: seqFetch(
+            [
+                () =>
+                    gemSse([
+                        {
+                            candidates: [
+                                {
+                                    content: { role: "model", parts: [{ text: "ok" }] },
+                                    finishReason: "STOP",
+                                },
+                            ],
+                        },
+                    ]),
+            ],
+            cfgPayloads,
+        ),
+    });
+    await drain(chGem, { model: "gemini-3-flash", reasoningEffort: "high" });
+    await drain(chGem, { model: "gemini-2.5-pro", reasoningEffort: "low" });
+    deq((cfgPayloads[0]?.generationConfig as JsonObject)?.thinkingConfig, {
+        includeThoughts: true,
+        thinkingLevel: "HIGH",
+    });
+    deq((cfgPayloads[1]?.generationConfig as JsonObject)?.thinkingConfig, {
+        includeThoughts: true,
+        thinkingBudget: 2048,
+    });
+
+    const chGemEof = new GoogleGeminiChannel({
+        apiKey: "k",
+        baseUrl: "https://gemini.example.test",
+        maxRetries: 0,
+        fetchImpl: async () =>
+            gemSse([{ candidates: [{ content: { role: "model", parts: [{ text: "cut" }] } }] }]),
+    });
+    await assert.rejects(
+        () => drain(chGemEof, { model: "gemini-2.5-pro" }),
+        (e: unknown) => e instanceof StreamInterruptedError,
+    );
+});
+
+test("SchemaValidator (Ajv): oneOf exclusivity, $ref/$defs, formats, key-order-independent const/enum, and immutable input coercion", () => {
+    // 1. oneOf rejects values matching 2 schemas, accepts exactly 1
+    const oneOfSchema: JsonObject = {
+        oneOf: [
+            { type: "object", required: ["file"], properties: { file: { type: "string" } } },
+            {
+                type: "object",
+                required: ["url"],
+                properties: { url: { type: "string", format: "uri" } },
+            },
+        ],
+    };
+    eq(validateAndCoerceToolArgs(oneOfSchema, { file: "a.ts" }).ok, true);
+    eq(validateAndCoerceToolArgs(oneOfSchema, { url: "https://example.test/a" }).ok, true);
+    const bothMatch = validateAndCoerceToolArgs(oneOfSchema, {
+        file: "a.ts",
+        url: "https://example.test/a",
+    });
+    eq(bothMatch.ok, false);
+    if (!bothMatch.ok) ok(bothMatch.errors.some((e) => /exactly one/i.test(e)));
+    eq(validateAndCoerceToolArgs(oneOfSchema, { url: "not-a-uri" }).ok, false);
+
+    // 2. $ref / $defs + scalar coercion without mutating caller input
+    const refSchema: JsonObject = {
+        $defs: {
+            positiveInt: { type: "integer", minimum: 1 },
+            pair: {
+                type: "object",
+                required: ["k", "v"],
+                properties: { k: { type: "string" }, v: { $ref: "#/$defs/positiveInt" } },
+            },
+        },
+        type: "object",
+        required: ["count", "item"],
+        properties: {
+            count: { $ref: "#/$defs/positiveInt" },
+            item: { $ref: "#/$defs/pair" },
+            meta: { const: { a: 1, b: 2 } },
+        },
+    };
+    const original: JsonObject = {
+        count: "7",
+        item: { k: "retries", v: "3" },
+        meta: { b: 2, a: 1 },
+    };
+    const res = validateAndCoerceToolArgs(refSchema, original);
+    eq(res.ok, true);
+    if (res.ok) {
+        deq(res.value, { count: 7, item: { k: "retries", v: 3 }, meta: { b: 2, a: 1 } });
+    }
+    // Caller input must remain unmutated
+    deq(original, { count: "7", item: { k: "retries", v: "3" }, meta: { b: 2, a: 1 } });
+    eq(validateAndCoerceToolArgs(refSchema, { count: "0", item: { k: "x", v: "1" } }).ok, false);
 });
