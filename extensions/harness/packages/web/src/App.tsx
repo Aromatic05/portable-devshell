@@ -196,7 +196,13 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
     const [diffQueryActive, setDiffQueryActive] = useState(false);
     const [comparedDiff, setComparedDiff] = useState<C.DiffFileRecord[] | undefined>();
     const [errorToast, setErrorToast] = useState<string | undefined>();
+    const [infoToast, setInfoToast] = useState<string | undefined>();
     const [undoToast, setUndoToast] = useState<{ id: number; message: string; undo: () => void }>();
+    useEffect(() => {
+        if (!infoToast) return undefined;
+        const timer = window.setTimeout(() => setInfoToast(undefined), 4_000);
+        return () => window.clearTimeout(timer);
+    }, [infoToast]);
     const [closedThreadIds, setClosedThreadIds] = useState<string[]>([]);
     const [externalDraft, setExternalDraft] = useState<{
         text: string;
@@ -1021,6 +1027,14 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
             copyClip(u.toString());
         } else copyClip(t.path);
     };
+    const copyTranscriptPath = useStableCallback((thread: C.ThreadRecord) => {
+        void safe(
+            client.exportThreadTranscript(thread.id).then((res) => {
+                copyClip(res.path);
+                setInfoToast(t("Copied transcript path: {path}", { path: res.path }));
+            }),
+        );
+    });
     const runScript = (s: C.ProjectScriptRecord) => {
         setTerminalOpen(true);
         setPendingScript(s.command);
@@ -1151,6 +1165,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 }
                 onMoveThreadProject={runSafe(client.moveThreadProject)}
                 onCopyThreadLink={copyThreadLink}
+                onCopyTranscriptPath={copyTranscriptPath}
                 onDeleteThread={runSafe(client.deleteThread)}
                 onCopyPath={copyClip}
                 onCloseMobile={() => setMobileSidebarOpen(false)}
@@ -1551,6 +1566,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                         )}
                         onCopyPath={copyClip}
                         onCopyThreadLink={copyThreadLink}
+                        onCopyTranscriptPath={copyTranscriptPath}
                     />
                 </Suspense>
             )}
@@ -1657,6 +1673,29 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 </Suspense>
             )}
 
+            {infoToast && (
+                <div className="toast-undo" role="status" data-testid="info-toast">
+                    <span
+                        className="mono"
+                        dir="ltr"
+                        style={{
+                            maxWidth: 420,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                        }}
+                    >
+                        {infoToast}
+                    </span>
+                    <IconBtn
+                        label={t("Dismiss")}
+                        title={t("Dismiss")}
+                        onClick={() => setInfoToast(undefined)}
+                    >
+                        <XIcon size={12} />
+                    </IconBtn>
+                </div>
+            )}
             {undoToast && (
                 <div className="toast-undo" role="status" data-testid="undo-toast">
                     <span>{undoToast.message}</span>

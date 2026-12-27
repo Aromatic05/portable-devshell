@@ -125,6 +125,14 @@ export interface WorkspaceFileContentResponse {
     truncated?: boolean;
 }
 
+export interface ThreadTranscriptExportResponse {
+    path: string;
+    format: "jsonl" | "md";
+    turnCount: number;
+    itemCount: number;
+    bytes: number;
+}
+
 export type UploadAttachmentInput =
     | {
           name: string;
@@ -599,6 +607,12 @@ export class HarnessClient {
         this.fetchJson(
             buildQueryPath(this.threadPath(threadId, "/file"), { path }),
         ) as Promise<WorkspaceFileContentResponse>;
+
+    exportThreadTranscript = (
+        threadId: string,
+        format: "jsonl" | "md" = "jsonl",
+    ): Promise<ThreadTranscriptExportResponse> =>
+        this.postThread(threadId, "/transcript-export", { format });
 
     async uploadAttachment(input: UploadAttachmentInput): Promise<AttachmentRecord> {
         let data: unknown;

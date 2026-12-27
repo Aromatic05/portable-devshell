@@ -1,5 +1,5 @@
 import { createHmac, randomUUID } from "node:crypto";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { extname, join, resolve } from "node:path";
@@ -721,7 +721,7 @@ export class HarnessDaemonServer {
         if (vcsM)
             return await this.#handleThreadVcs(req, res, decodeURIComponent(vcsM[1]!), vcsM[2]!);
         const subM =
-            /^\/api\/threads\/([^/]+)\/(files|file|exec|vcs|diff|items|ports|activity)$/u.exec(
+            /^\/api\/threads\/([^/]+)\/(files|file|exec|vcs|diff|items|ports|activity|transcript-export)$/u.exec(
                 route,
             );
         if (subM)
@@ -930,6 +930,28 @@ export class HarnessDaemonServer {
             }
             return;
         }
+        if (method === "POST" && action === "transcript-export") {
+            const thread = this.#orch.store.getThread(threadId);
+            if (!thread)
+                return writeErr(res, 404, "thread.not_found", `Thread "${threadId}" not found.`);
+            const r = await this.#readBodyOr400(req, res);
+            if (!r.ok) return;
+            const rawFmt =
+                isRecord(r.body) && r.body.format !== undefined ? r.body.format : "jsonl";
+            if (rawFmt !== "jsonl" && rawFmt !== "md")
+                return writeErr(
+                    res,
+                    400,
+                    "invalid_request",
+                    "POST /transcript-export 'format' must be 'jsonl' or 'md'.",
+                );
+            return await this.#runApi(
+                res,
+                () => this.#exportThreadTranscript(thread, rawFmt),
+                500,
+                ae,
+            );
+        }
         if (
             method === "GET" &&
             (action === "items" || action === "ports" || action === "activity")
@@ -988,6 +1010,69 @@ export class HarnessDaemonServer {
             );
         }
         writeErr(res, 404, "not_found", `Unknown route: ${action}`);
+    }
+    async #exportThreadTranscript(
+        thread: C.ThreadRecord,
+        format: "jsonl" | "md",
+    ): Promise<{
+        path: string;
+        format: "jsonl" | "md";
+        turnCount: number;
+        itemCount: number;
+        bytes: number;
+    }> {
+        const turns = this.#orch.store.listTurns(thread.id);
+        const items = this.#orch.store.listItems(thread.id);
+        const exportedAt = new Date().toISOString();
+        let body: string;
+        if (format === "jsonl") {
+            const lines = [
+                JSON.stringify({ type: "thread", exportedAt, thread }),
+                ...turns.map((turn) => JSON.stringify({ type: "turn", turn })),
+                ...items.map((item) => JSON.stringify({ type: "item", item })),
+            ];
+            body = `${lines.join("\n")}\n`;
+        } else {
+            const out: string[] = [
+                `# ${thread.title || thread.path}`,
+                "",
+                `- **Thread ID**: \`${thread.id}\``,
+                `- **Path**: \`${thread.path}\``,
+                `- **Driver**: \`${thread.driverKind}\`${thread.model ? ` (\`${thread.model}\`)` : ""}`,
+                `- **Exported At**: ${exportedAt}`,
+                "",
+            ];
+            for (const item of items) {
+                if (item.kind === "user_message") {
+                    out.push("## User", "", item.text, "");
+                } else if (item.kind === "assistant_message") {
+                    out.push("## Assistant", "", item.text, "");
+                } else if (item.kind === "tool_call") {
+                    out.push(`- Tool \`${item.toolName}\` (${item.status})`, "");
+                } else if (item.kind === "system_notice") {
+                    out.push(`> ${item.text}`, "");
+                }
+            }
+            body = `${out.join("\n").trimEnd()}\n`;
+        }
+        const safeSeg = (v: string) => v.replace(/[^A-Za-z0-9_-]/gu, "_").slice(0, 64) || "thread";
+        const dir = join(this.#dataDir, "transcripts");
+        await mkdir(dir, { recursive: true, mode: 0o700 });
+        const outPath = join(dir, `${safeSeg(thread.sid)}-${safeSeg(thread.id)}.${format}`);
+        const tmpPath = `${outPath}.${randomUUID()}.tmp`;
+        try {
+            await writeFile(tmpPath, body, { encoding: "utf8", mode: 0o600, flag: "wx" });
+            await rename(tmpPath, outPath);
+        } finally {
+            await rm(tmpPath, { force: true }).catch(() => {});
+        }
+        return {
+            path: outPath,
+            format,
+            turnCount: turns.length,
+            itemCount: items.length,
+            bytes: Buffer.byteLength(body, "utf8"),
+        };
     }
     async #handleAttachmentUpload(
         req: IncomingMessage,

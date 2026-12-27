@@ -62,6 +62,7 @@ export interface SidebarProps {
     onToggleUnread?: (threadId: string, unread: boolean) => void;
     onMoveThreadProject?: (threadId: string, projectId: string) => void;
     onCopyThreadLink?: (thread: C.ThreadRecord) => void;
+    onCopyTranscriptPath?: (thread: C.ThreadRecord) => void;
     onDeleteThread: (threadId: string) => void;
     onCopyPath: (path: string) => void;
     onCloseMobile: () => void;
@@ -351,6 +352,11 @@ function SidebarContextMenu({
                                 : p.onCopyPath(getThreadLink(t, p.projects)),
                     ],
                     [<Ic.CopyIcon size={13} />, tr("Copy Thread ID"), () => p.onCopyPath(t.id)],
+                    p.onCopyTranscriptPath && [
+                        <Ic.FileIcon size={13} />,
+                        tr("Copy Transcript Path"),
+                        () => p.onCopyTranscriptPath!(t),
+                    ],
                     "div",
                     t.lifecycle === "alive" && [
                         <Ic.ArchiveIcon size={13} />,

@@ -280,6 +280,8 @@ const ZH: Record<string, string> = {
     "Copy Path": "复制路径",
     "Copy Link": "复制链接",
     "Copy Thread ID": "复制会话 ID",
+    "Copy Transcript Path": "复制 Transcript 路径",
+    "Copied transcript path: {path}": "已复制 Transcript 路径：{path}",
     Archive: "归档",
     "Restore / Unarchive": "恢复 / 取消归档",
     "{count} subagent": "{count} 个子代理",

@@ -56,6 +56,7 @@ export interface CommandPaletteProps {
     hasClosedThread?: boolean;
     onCopyPath: (path: string) => void;
     onCopyThreadLink: (thread: C.ThreadRecord) => void;
+    onCopyTranscriptPath?: (thread: C.ThreadRecord) => void;
 }
 
 type PaletteView =
@@ -310,6 +311,7 @@ export function CommandPalette(props: CommandPaletteProps) {
         hasClosedThread = false,
         onCopyPath,
         onCopyThreadLink,
+        onCopyTranscriptPath,
     } = props;
 
     const [stack, setStack] = useState<PaletteView[]>([{ kind: "root" }]);
@@ -832,6 +834,19 @@ export function CommandPalette(props: CommandPaletteProps) {
                         <Ic.CopyIcon size={14} />,
                         closeThen(() => onCopyThreadLink(activeThread)),
                     ],
+                    ...(onCopyTranscriptPath
+                        ? ([
+                              [
+                                  "copy-transcript-path",
+                                  "Copy Transcript Path",
+                                  activeThread.path,
+                                  "copy transcript jsonl file path export",
+                                  <Ic.FileIcon size={14} />,
+                                  closeThen(() => onCopyTranscriptPath(activeThread)),
+                                  { monoSub: true },
+                              ],
+                          ] as typeof tRows)
+                        : []),
                 ];
                 tRows.forEach(([k, l, s, kw, ic, run, ex]) =>
                     list.push(

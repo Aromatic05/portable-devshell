@@ -1226,4 +1226,142 @@ describe("Harness Daemon Enhancements: ContextLifecycle, Ops, VCS, FTS5, UI Rend
         await h.run({ type: "settings.update", patch: { globalPrompt: "" } });
         eq(store.getGlobalSettings().globalPrompt, undefined);
     });
+
+    it("9. Transcript export: POST /api/threads/:id/transcript-export writes jsonl & md files", async (t) => {
+        const h = await createDaemonHarness(t, { server: true });
+        const { store } = h;
+        const pid = await h.mkProj("ExportProj");
+        const { threadId } = await h.mkThread(pid, { title: "Transcript Export Test" });
+        const thread = store.getThread(threadId)!;
+        const now = "2026-12-27T00:00:00.000Z";
+        const scope = { projectId: pid, sid: thread.sid, threadId };
+        store.appendEvent(
+            {
+                type: "turn.started",
+                turn: {
+                    id: "turn-exp-1",
+                    threadId,
+                    state: "running",
+                    inputText: "Hello transcript",
+                    mode: "followUp",
+                    startedAt: now,
+                },
+            },
+            scope,
+        );
+        store.appendEvent(
+            {
+                type: "turn.completed",
+                turn: {
+                    id: "turn-exp-1",
+                    threadId,
+                    state: "completed",
+                    inputText: "Hello transcript",
+                    mode: "followUp",
+                    startedAt: now,
+                    finishedAt: "2026-12-27T00:00:02.000Z",
+                },
+            },
+            scope,
+        );
+        store.appendEvent(
+            {
+                type: "item.appended",
+                item: {
+                    id: "item-exp-1",
+                    threadId,
+                    turnId: "turn-exp-1",
+                    seq: 1,
+                    kind: "user_message",
+                    text: "Hello transcript",
+                    createdAt: now,
+                },
+            },
+            scope,
+        );
+        store.appendEvent(
+            {
+                type: "item.appended",
+                item: {
+                    id: "item-exp-2",
+                    threadId,
+                    turnId: "turn-exp-1",
+                    seq: 2,
+                    kind: "assistant_message",
+                    text: "Exported answer body.",
+                    createdAt: "2026-12-27T00:00:01.000Z",
+                },
+            },
+            scope,
+        );
+
+        const res = await fetch(`${h.started!.url}/api/threads/${threadId}/transcript-export`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ format: "jsonl" }),
+        });
+        eq(res.status, 200);
+        const exported = (await res.json()) as {
+            path: string;
+            format: string;
+            turnCount: number;
+            itemCount: number;
+            bytes: number;
+        };
+        eq(exported.format, "jsonl");
+        eq(exported.turnCount, 1);
+        eq(exported.itemCount, 2);
+        ok(exported.path.endsWith(".jsonl"));
+        ok(exported.bytes > 0);
+        const content = await readFile(exported.path, "utf8");
+        const lines = content
+            .trim()
+            .split("\n")
+            .map((l) => JSON.parse(l) as { type: string });
+        deq(
+            lines.map((l) => l.type),
+            ["thread", "turn", "item", "item"],
+        );
+        ok(content.includes("Exported answer body."));
+
+        const mdRes = await fetch(`${h.started!.url}/api/threads/${threadId}/transcript-export`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ format: "md" }),
+        });
+        eq(mdRes.status, 200);
+        const mdExported = (await mdRes.json()) as { path: string; format: string };
+        eq(mdExported.format, "md");
+        ok(mdExported.path.endsWith(".md"));
+        const mdText = await readFile(mdExported.path, "utf8");
+        ok(mdText.includes("## User") && mdText.includes("Exported answer body."));
+
+        const badFmt = await fetch(`${h.started!.url}/api/threads/${threadId}/transcript-export`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ format: "xml" }),
+        });
+        eq(badFmt.status, 400);
+
+        const missing = await fetch(
+            `${h.started!.url}/api/threads/no-such-thread/transcript-export`,
+            {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({}),
+            },
+        );
+        eq(missing.status, 404);
+
+        const actRes = await fetch(`${h.started!.url}/api/threads/${threadId}/activity`);
+        eq(actRes.status, 200);
+        const actBody = (await actRes.json()) as {
+            subagents: unknown[];
+            backgroundTasks: unknown[];
+            ports: unknown[];
+            totalToolCalls: number;
+        };
+        ok(Array.isArray(actBody.subagents) && Array.isArray(actBody.backgroundTasks));
+        eq(actBody.totalToolCalls, 0);
+    });
 });
