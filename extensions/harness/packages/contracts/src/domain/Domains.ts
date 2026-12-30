@@ -1,0 +1,421 @@
+import type {
+    ApprovalProfile,
+    DriverKind,
+    ExecutionMode,
+    InteractMode,
+    JsonObject,
+    ReasoningEffort,
+} from "./Primitives.js";
+
+export interface CapabilityBoundary {
+    readonly allowedTools?: readonly string[];
+    readonly deniedTools?: readonly string[];
+    readonly allowedPaths?: readonly string[];
+    readonly readOnly?: boolean;
+    readonly maxDepth?: number;
+    readonly propagateToChildren?: boolean;
+}
+
+export interface DriverModelInfo {
+    readonly id: string;
+    readonly name?: string;
+    readonly contextWindow?: number;
+    readonly supportsSearchTool?: boolean;
+    readonly reasoningLevels?: readonly ReasoningEffort[];
+}
+
+export interface DriverPromptConfig {
+    readonly basePrompt?: string;
+    readonly appendix?: string;
+    readonly disabledSections?: readonly string[];
+}
+
+export interface DriverInstanceConfig {
+    readonly id: string;
+    readonly name: string;
+    readonly kind: DriverKind;
+    readonly enabled: boolean;
+    readonly accountTag?: string;
+    readonly command?: string;
+    readonly args?: readonly string[];
+    readonly env?: Record<string, string>;
+    readonly apiBaseUrl?: string;
+    readonly apiKey?: string;
+    readonly protocol?: "openai-responses" | "openai-chat" | "anthropic" | "google-gemini";
+    readonly defaultModel?: string;
+    readonly defaultExecutionMode?: ExecutionMode;
+    readonly defaultApprovalProfile?: ApprovalProfile;
+    readonly defaultReasoningEffort?: ReasoningEffort;
+    readonly promptConfig?: DriverPromptConfig;
+    readonly models: readonly DriverModelInfo[];
+    readonly customModels?: readonly DriverModelInfo[];
+    readonly modelsUpdatedAt?: string;
+    readonly version?: string;
+    readonly available?: boolean;
+    readonly authStatus?: string;
+    readonly capabilities?: readonly string[];
+    readonly createdAt: string;
+    readonly updatedAt: string;
+}
+
+export interface ProviderProbeResult {
+    readonly driverInstanceId: string;
+    readonly available: boolean;
+    readonly version?: string;
+    readonly authStatus?: string;
+    readonly detail?: string;
+    readonly capabilities?: readonly string[];
+}
+
+export interface DriverQuotaWindow {
+    readonly label: string;
+    readonly usedPct: number;
+    readonly resetsAt?: string;
+}
+
+export interface DriverQuotaSnapshot {
+    readonly driverInstanceId: string;
+    readonly accountKey: string;
+    readonly authenticated: boolean;
+    readonly plan?: string;
+    readonly windows: readonly DriverQuotaWindow[];
+    readonly updatedAt: string;
+}
+
+export function quotaKey(driverInstanceId: string, accountKey: string): string {
+    return `${driverInstanceId}\0${accountKey}`;
+}
+
+export interface FavoriteModel {
+    readonly driverInstanceId: string;
+    readonly modelId: string;
+    readonly createdAt: string;
+}
+
+export type TextGenTaskKind =
+    | "thread_title"
+    | "next_prompt"
+    | "commit_message"
+    | "branch_name"
+    | "pr_description"
+    | "handoff_summary";
+
+export interface WorktreeInfo {
+    readonly id: string;
+    readonly projectId: string;
+    readonly sessionId?: string;
+    readonly threadId?: string;
+    readonly path: string;
+    readonly branch: string;
+    readonly baseRef?: string;
+    readonly ownedByHarness?: boolean;
+    readonly createdAt: string;
+}
+
+export interface WorkspaceFileEntry {
+    readonly path: string;
+    readonly name: string;
+    readonly isDirectory: boolean;
+    readonly size?: number;
+}
+
+export interface DirectoryBrowseEntry {
+    readonly name: string;
+    readonly path: string;
+    readonly isDirectory: boolean;
+}
+
+export interface DirectoryBrowseResponse {
+    readonly instance: string;
+    readonly path: string;
+    readonly homePath?: string;
+    readonly parentPath?: string;
+    readonly exists: boolean;
+    readonly entries: readonly DirectoryBrowseEntry[];
+}
+
+export interface ListeningPortEntry {
+    readonly port: number;
+    readonly address?: string;
+    readonly pid?: number;
+    readonly process?: string;
+    readonly url: string;
+}
+
+export interface ThreadActivitySnapshot {
+    readonly sessionId: string;
+    readonly threadId: string;
+    readonly runningSubagents: number;
+    readonly activeTools: readonly string[];
+    readonly ports: readonly ListeningPortEntry[];
+    readonly backgroundTasks: readonly {
+        readonly id: string;
+        readonly label: string;
+        readonly status: string;
+    }[];
+}
+
+export interface GitDiffFile {
+    readonly path: string;
+    readonly oldPath?: string;
+    readonly status: "added" | "modified" | "deleted" | "renamed" | "untracked";
+    readonly staged: boolean;
+    readonly additions: number;
+    readonly deletions: number;
+    readonly patch?: string;
+}
+
+export interface GitStatusSnapshot {
+    readonly isRepo: boolean;
+    readonly branch?: string;
+    readonly upstream?: string;
+    readonly ahead?: number;
+    readonly behind?: number;
+    readonly files: readonly GitDiffFile[];
+}
+
+export interface CheckpointInfo {
+    readonly ref: string;
+    readonly turnId?: string;
+    readonly message?: string;
+    readonly createdAt: string;
+}
+
+export type MemoryScope = "global" | "project" | "session" | "thread";
+
+export interface MemoryEntry {
+    readonly id: string;
+    readonly scope: MemoryScope;
+    readonly projectId?: string;
+    readonly sessionId?: string;
+    readonly threadId?: string;
+    readonly key: string;
+    readonly title: string;
+    readonly content: string;
+    readonly tags?: readonly string[];
+    readonly pinned?: boolean;
+    readonly createdAt: string;
+    readonly updatedAt: string;
+}
+
+export interface BoardPost {
+    readonly id: string;
+    readonly sessionId: string;
+    readonly authorThreadId?: string;
+    readonly authorPath?: string;
+    readonly topic: string;
+    readonly body: string;
+    readonly createdAt: string;
+}
+
+export interface DiffComment {
+    readonly id: string;
+    readonly sessionId: string;
+    readonly filePath: string;
+    readonly lineStart: number;
+    readonly lineEnd?: number;
+    readonly side?: "old" | "new";
+    readonly body: string;
+    readonly resolved: boolean;
+    readonly createdAt: string;
+    readonly updatedAt: string;
+}
+
+export interface LinkedPr {
+    readonly id: string;
+    readonly sessionId: string;
+    readonly url: string;
+    readonly number?: number;
+    readonly title?: string;
+    readonly state: "open" | "merged" | "closed";
+    readonly headBranch?: string;
+    readonly baseBranch?: string;
+    readonly createdAt: string;
+    readonly updatedAt: string;
+}
+
+export interface SessionInboxState {
+    readonly sessionId: string;
+    readonly pinned: boolean;
+    readonly unread: boolean;
+    readonly groupId?: string;
+    readonly groupName?: string;
+    readonly snoozedUntil?: string;
+    readonly updatedAt: string;
+}
+
+export interface SkillInfo {
+    readonly name: string;
+    readonly description: string;
+    readonly path: string;
+    readonly source: "project" | "user" | "builtin";
+    readonly allowedTools?: readonly string[];
+    readonly userInvocable?: boolean;
+    readonly argumentHint?: string;
+    readonly tags?: readonly string[];
+    readonly disableModelInvocation?: boolean;
+}
+
+export type PermissionScope = "global" | "project" | "session" | "thread";
+export type PermissionDecision = "allow" | "deny" | "ask";
+
+export interface PermissionRule {
+    readonly id: string;
+    readonly scope: PermissionScope;
+    readonly projectId?: string;
+    readonly sessionId?: string;
+    readonly threadId?: string;
+    readonly toolPattern: string;
+    readonly commandPattern?: string;
+    readonly decision: PermissionDecision;
+    readonly note?: string;
+    readonly createdAt: string;
+}
+
+export interface GlobalSettings {
+    readonly defaultDriverInstanceId?: string;
+    readonly defaultModel?: string;
+    readonly defaultExecutionMode: ExecutionMode;
+    readonly defaultApprovalProfile: ApprovalProfile;
+    readonly defaultReasoningEffort?: ReasoningEffort;
+    readonly textGenDriverInstanceId?: string;
+    readonly textGenModel?: string;
+    readonly autoCompactThresholdPct: number;
+    readonly autoHandoffOnCacheExpiry: boolean;
+    readonly handoffMinTokens: number;
+    readonly defaultCacheTtlMinutes: number;
+    readonly locale: "zh" | "en";
+    readonly theme: "dark" | "light" | "system";
+    readonly desktopNotifications: boolean;
+    readonly customInstructions?: string;
+    readonly toolDiscoveryMode?: "progressive" | "eager";
+    readonly strictKeepWebSearch?: boolean;
+    readonly enableProgrammaticToolCalling?: boolean;
+    readonly defaultWorktree?: boolean;
+    readonly keepAwake?: boolean;
+    readonly autoTitle?: boolean;
+    readonly titleInstructions?: string;
+    readonly suggestedNextPrompt?: boolean;
+    readonly sendShortcut?: "enter" | "mod-enter";
+    readonly followUpBehavior?: "steer" | "queue";
+    readonly toolCallVisibility?: "compact" | "expanded" | "minimal";
+    readonly chatWidth?: "comfortable" | "wide" | "full";
+    readonly diffLayout?: "stacked" | "split";
+    readonly diffIgnoreWhitespace?: boolean;
+    readonly wordWrap?: boolean;
+    readonly timestampFormat?: "relative" | "absolute";
+    readonly confirmDestructive?: boolean;
+    readonly idleCompactionMinutes?: number;
+}
+
+export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = Object.freeze({
+    defaultExecutionMode: "local-hybrid",
+    defaultApprovalProfile: "workspace-auto",
+    autoCompactThresholdPct: 80,
+    autoHandoffOnCacheExpiry: true,
+    handoffMinTokens: 40_000,
+    defaultCacheTtlMinutes: 60,
+    locale: "zh",
+    theme: "dark",
+    desktopNotifications: true,
+    toolDiscoveryMode: "progressive",
+    strictKeepWebSearch: true,
+    enableProgrammaticToolCalling: false,
+    defaultWorktree: false,
+    keepAwake: true,
+    autoTitle: true,
+    suggestedNextPrompt: true,
+    sendShortcut: "enter",
+    followUpBehavior: "steer",
+    toolCallVisibility: "compact",
+    chatWidth: "comfortable",
+    diffLayout: "stacked",
+    diffIgnoreWhitespace: false,
+    wordWrap: true,
+    timestampFormat: "relative",
+    confirmDestructive: true,
+    idleCompactionMinutes: 0,
+});
+
+export type TriggerKind = "cron" | "interval" | "event" | "callback";
+
+export interface TriggerRecord {
+    readonly id: string;
+    readonly sessionId: string;
+    readonly threadId?: string;
+    readonly name: string;
+    readonly kind: TriggerKind;
+    readonly enabled: boolean;
+    readonly cronExpression?: string;
+    readonly intervalMs?: number;
+    readonly eventType?: string;
+    readonly callbackToken?: string;
+    readonly callbackSecret?: string;
+    readonly taskId?: string;
+    readonly prompt: string;
+    readonly isolated: boolean;
+    readonly once?: boolean;
+    readonly deliveryMode?: InteractMode;
+    readonly lastFiredAt?: string;
+    readonly nextFireAt?: string;
+    readonly createdAt: string;
+    readonly updatedAt: string;
+}
+
+export type BotPlatform = "telegram" | "webhook";
+export type BotRuntimeStatus = "running" | "error" | "unconfigured" | "stopped";
+export type BotEventSubscription = "turn.completed" | "approval.requested" | "turn.failed";
+export type ChannelReplyMode = "fallback" | "auto" | "explicit_only";
+
+export interface BotDeliveryRecord {
+    readonly timestamp: string;
+    readonly direction: "in" | "out";
+    readonly ok: boolean;
+    readonly statusCode?: number;
+    readonly summary: string;
+}
+
+export interface BotRecord {
+    readonly id: string;
+    readonly name: string;
+    readonly platform: BotPlatform;
+    readonly enabled: boolean;
+    readonly config: JsonObject;
+    readonly status?: BotRuntimeStatus;
+    readonly messagesIn?: number;
+    readonly messagesOut?: number;
+    readonly lastError?: string;
+    readonly recentDeliveries?: readonly BotDeliveryRecord[];
+    readonly createdAt: string;
+    readonly updatedAt: string;
+}
+
+export interface SessionPersona {
+    readonly sessionId: string;
+    readonly name: string;
+    readonly description?: string;
+    readonly systemPrompt?: string;
+    readonly avatar?: string;
+    readonly enabled?: boolean;
+    readonly updatedAt: string;
+}
+
+export interface BotTestResult {
+    readonly botId: string;
+    readonly ok: boolean;
+    readonly detail: string;
+    readonly status?: string;
+}
+
+export interface ChannelBinding {
+    readonly id: string;
+    readonly botId: string;
+    readonly sessionId: string;
+    readonly externalChatId: string;
+    readonly label?: string;
+    readonly replyMode?: ChannelReplyMode;
+    readonly inboundEnabled?: boolean;
+    readonly outboundEnabled?: boolean;
+    readonly enabled: boolean;
+    readonly createdAt: string;
+}
