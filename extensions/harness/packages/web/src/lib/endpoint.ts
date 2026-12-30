@@ -1,0 +1,49 @@
+import {
+    normalizeBasePath,
+    resolveHttpUrl,
+    resolveWsUrl,
+} from "@portable-devshell/harness-client-runtime";
+
+export interface EndpointConfig {
+    readonly baseUrl: string;
+    readonly basePath: string;
+}
+
+/**
+ * Detects baseUrl and proxy basePath (e.g. `/web/extensions/harness`) from window.location.
+ */
+export function detectEndpointConfig(): EndpointConfig {
+    if (typeof window === "undefined") {
+        return { baseUrl: "http://127.0.0.1:4190", basePath: "" };
+    }
+    const { origin, pathname } = window.location;
+    // Strip trailing filename like /index.html
+    const dir = pathname.replace(/\/[^/]*\.[^/]+$/u, "");
+    // Support proxied mount prefixes like /web/extensions/harness
+    const extMatch = dir.match(/^(\/.*?\/extensions\/harness)(?:\/|$)/u);
+    const basePath = extMatch ? normalizeBasePath(extMatch[1]) : normalizeBasePath(dir);
+    return { baseUrl: origin, basePath };
+}
+
+export function buildAttachmentUrl(
+    endpoint: EndpointConfig,
+    attachmentId: string,
+    explicitUrl?: string,
+): string {
+    if (explicitUrl && /^https?:\/\//u.test(explicitUrl)) return explicitUrl;
+    const path = explicitUrl?.startsWith("/")
+        ? explicitUrl
+        : `/api/attachments/${encodeURIComponent(attachmentId)}`;
+    return resolveHttpUrl(endpoint.baseUrl, path, endpoint.basePath);
+}
+
+export function buildTerminalWsUrl(
+    endpoint: EndpointConfig,
+    params: { readonly sessionId: string; readonly instance?: string; readonly workspace?: string },
+): string {
+    const qs = new URLSearchParams();
+    qs.set("sessionId", params.sessionId);
+    if (params.instance) qs.set("instance", params.instance);
+    if (params.workspace) qs.set("workspace", params.workspace);
+    return resolveWsUrl(endpoint.baseUrl, `/ws/terminal?${qs.toString()}`, endpoint.basePath);
+}
