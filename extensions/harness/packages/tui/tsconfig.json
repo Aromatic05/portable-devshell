@@ -1,0 +1,16 @@
+{
+    "extends": "../../../../tsconfig.base.json",
+    "compilerOptions": {
+        "jsx": "react-jsx",
+        "composite": true,
+        "outDir": "dist",
+        "rootDir": "src",
+        "tsBuildInfoFile": "dist/.tsbuildinfo",
+        "paths": {
+            "@portable-devshell/harness-contracts": ["../contracts/dist/index.d.ts"],
+            "@portable-devshell/harness-client-runtime": ["../client-runtime/dist/index.d.ts"]
+        }
+    },
+    "references": [{ "path": "../contracts" }, { "path": "../client-runtime" }],
+    "include": ["src/**/*.ts", "src/**/*.tsx"]
+}
