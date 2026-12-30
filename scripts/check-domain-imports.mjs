@@ -288,25 +288,25 @@ for (const driverName of harnessDriverNames) {
     });
 }
 
-// Harness intra-package domain boundaries.
+// Harness intra-package domain boundaries (v2: base -> domains -> gateways).
 rules.push(
     {
-        name: "harness-daemon-lower-layers-do-not-depend-on-orchestrator-or-server",
-        roots: [
-            domain("extensions/harness/packages/daemon/src/storage"),
-            domain("extensions/harness/packages/daemon/src/vcs"),
-            domain("extensions/harness/packages/daemon/src/kernel"),
-            domain("extensions/harness/packages/daemon/src/channels"),
-        ],
+        name: "harness-daemon-base-does-not-depend-on-domains-or-gateways",
+        roots: [domain("extensions/harness/packages/daemon/src/base")],
         forbidden: anyTarget(
-            pathTarget("extensions/harness/packages/daemon/src/orchestrator"),
-            pathTarget("extensions/harness/packages/daemon/src/server"),
+            pathTarget("extensions/harness/packages/daemon/src/domains"),
+            pathTarget("extensions/harness/packages/daemon/src/gateways"),
         ),
     },
     {
-        name: "harness-daemon-bridge-does-not-depend-on-server",
-        roots: [domain("extensions/harness/packages/daemon/src/bridge")],
-        forbidden: pathTarget("extensions/harness/packages/daemon/src/server"),
+        name: "harness-daemon-domains-do-not-depend-on-client-gateway",
+        roots: [domain("extensions/harness/packages/daemon/src/domains")],
+        forbidden: pathTarget("extensions/harness/packages/daemon/src/gateways/client"),
+    },
+    {
+        name: "harness-daemon-mcp-gateway-does-not-depend-on-client-gateway",
+        roots: [domain("extensions/harness/packages/daemon/src/gateways/mcp")],
+        forbidden: pathTarget("extensions/harness/packages/daemon/src/gateways/client"),
     },
     {
         name: "harness-tui-state-and-interaction-do-not-depend-on-view",

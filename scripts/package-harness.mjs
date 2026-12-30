@@ -289,8 +289,9 @@ async function smokeTestBundledDaemon(stagedDaemonCli, stagedDaemonDist) {
         const healthBody = await healthResponse.json();
         if (
             healthBody?.ok !== true ||
-            typeof healthBody?.eventLogId !== "string" ||
-            healthBody.eventLogId.length === 0
+            typeof healthBody?.protocolVersion !== "string" ||
+            healthBody.protocolVersion.length === 0 ||
+            typeof healthBody?.revision !== "number"
         ) {
             throw new Error(
                 `Staged harness daemon GET /api/health returned unexpected payload: ${JSON.stringify(healthBody)}`,
