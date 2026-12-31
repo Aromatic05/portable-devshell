@@ -354,7 +354,11 @@ export interface RpcMethods {
         { readonly written: boolean }
     >;
     "workspace.searchFiles": RpcReq<
-        WsTarget & { readonly query: string; readonly limit?: number },
+        WsTarget & {
+            readonly query: string;
+            readonly mode?: "filename" | "content" | "all";
+            readonly limit?: number;
+        },
         readonly WorkspaceFileEntry[]
     >;
     "workspace.gitStatus": RpcReq<WsTarget, GitStatusSnapshot>;

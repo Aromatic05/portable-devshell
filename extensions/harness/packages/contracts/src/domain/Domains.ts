@@ -117,6 +117,8 @@ export interface WorkspaceFileEntry {
     readonly name: string;
     readonly isDirectory: boolean;
     readonly size?: number;
+    readonly line?: number;
+    readonly snippet?: string;
 }
 
 export interface DirectoryBrowseEntry {

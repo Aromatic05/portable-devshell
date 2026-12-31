@@ -749,9 +749,16 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
         );
         const seen = new Set<string>();
         return hits.reduce<WorkspaceFileEntry[]>((acc, h) => {
-            if (!seen.has(h.path)) {
-                seen.add(h.path);
-                acc.push({ path: h.path, name: basename(h.path), isDirectory: false });
+            const key = mode === "content" ? `${h.path}:${h.line ?? 0}` : h.path;
+            if (!seen.has(key)) {
+                seen.add(key);
+                acc.push({
+                    path: h.path,
+                    name: basename(h.path),
+                    isDirectory: false,
+                    ...(h.line !== undefined ? { line: h.line } : {}),
+                    ...(h.text ? { snippet: h.text } : {}),
+                });
             }
             return acc;
         }, []);

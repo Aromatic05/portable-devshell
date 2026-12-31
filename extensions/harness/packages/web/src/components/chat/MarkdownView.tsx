@@ -29,26 +29,29 @@ function detectInlineFilePath(raw: string): string | null {
     const t = raw.trim();
     if (t.length < 3 || t.length > 260 || /[\s"'`\\|&;$*?<>()[\]{}]|:\/\/|^\/\//u.test(t))
         return null;
-    const path = t.replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/iu, "");
+    const lineMatch = t.match(/(?::(\d+)(?::\d+)?|#L(\d+)(?:-L?\d+)?)$/iu);
+    const lineNum = lineMatch ? Number(lineMatch[1] ?? lineMatch[2]) : undefined;
+    const path = lineMatch ? t.slice(0, lineMatch.index) : t;
     if (!path || path.endsWith("/") || /^v?\d+(?:\.\d+)+$/iu.test(path)) return null;
     const slash = path.lastIndexOf("/");
     const name = slash === -1 ? path : path.slice(slash + 1);
     const low = name.toLowerCase();
     const dot = name.lastIndexOf(".");
     if (!name) return null;
+    const result = lineNum && lineNum > 0 ? `${path}:${lineNum}` : path;
     if (slash !== -1) {
         return /^(?:\.{1,2}\/|\/)?(?:@?[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+$/u.test(path) &&
             (EXTLESS.has(low) ||
                 (dot > 0 &&
                     dot < name.length - 1 &&
                     /^[A-Za-z][A-Za-z0-9]{0,9}$/u.test(name.slice(dot + 1))))
-            ? path
+            ? result
             : null;
     }
     return !TECH_SKIP.has(low) &&
         (EXTLESS.has(low) ||
             (dot > 0 && dot < name.length - 1 && FILE_EXTS.has(low.slice(dot + 1))))
-        ? path
+        ? result
         : null;
 }
 

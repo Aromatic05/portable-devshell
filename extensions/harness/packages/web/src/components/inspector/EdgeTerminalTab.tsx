@@ -2,12 +2,12 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal, type ITheme } from "@xterm/xterm";
-import { memo, useCallback, useEffect, useRef } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 
 import { useHarness, useHarnessSelector, useI18n } from "../../context/HarnessContext.js";
 import { buildTerminalWsUrl } from "../../lib/endpoint.js";
 import styles from "../../styles/Inspector.module.css";
-import { RefreshIcon, StopIcon, TerminalIcon, TrashIcon, XIcon } from "../ui/Icons.js";
+import { PlusIcon, RefreshIcon, StopIcon, TerminalIcon, TrashIcon, XIcon } from "../ui/Icons.js";
 import { IconBtn, type BadgeVariant } from "../ui/Primitives.js";
 
 type TermConnState = "connecting" | "connected" | "unavailable" | "closed";
@@ -98,8 +98,9 @@ const TERM_STATUS_BADGE: Readonly<Record<TermConnState, readonly [BadgeVariant, 
     closed: ["neutral", "Exited"],
 };
 
-/** Edge Terminal tab (`@xterm/xterm` over `WS /ws/terminal`, R25 keep-alive). */
-export const EdgeTerminalTab = memo(function EdgeTerminalTab({
+const MAX_RECONNECT_ATTEMPTS = 5;
+
+const EdgeTerminalPane = memo(function EdgeTerminalPane({
     sessionId,
     threadId,
     visible,
@@ -123,6 +124,9 @@ export const EdgeTerminalTab = memo(function EdgeTerminalTab({
     const wsRef = useRef<WebSocket | null>(null);
     const connStateRef = useRef<TermConnState>("connecting");
     const lastSizeRef = useRef({ cols: 0, rows: 0 });
+    const reconnectTimerRef = useRef<number | null>(null);
+    const reconnectAttemptsRef = useRef(0);
+    const intentionalCloseRef = useRef(false);
 
     const badgeRef = useRef<HTMLSpanElement | null>(null);
     const ctrlCRef = useRef<HTMLButtonElement | null>(null);
@@ -259,6 +263,11 @@ export const EdgeTerminalTab = memo(function EdgeTerminalTab({
     }, [resolvedTheme]);
 
     const connectWs = useCallback(() => {
+        if (reconnectTimerRef.current !== null) {
+            window.clearTimeout(reconnectTimerRef.current);
+            reconnectTimerRef.current = null;
+        }
+        intentionalCloseRef.current = false;
         if (wsRef.current) {
             const prev = wsRef.current;
             wsRef.current = null;
@@ -281,6 +290,7 @@ export const EdgeTerminalTab = memo(function EdgeTerminalTab({
 
         ws.addEventListener("open", () => {
             if (wsRef.current !== ws) return;
+            reconnectAttemptsRef.current = 0;
             lastSizeRef.current = { cols: 0, rows: 0 };
             syncConnUi("connected");
             sendResize(true);
@@ -300,7 +310,10 @@ export const EdgeTerminalTab = memo(function EdgeTerminalTab({
                     term.write(msg.snapshot.data);
                 } else if (msg.kind === "output" && msg.frame?.data) term.write(msg.frame.data);
                 else if (typeof msg.data === "string") term.write(msg.data);
-                else if (msg.kind === "closed" || msg.kind === "exit") syncConnUi("closed");
+                else if (msg.kind === "closed" || msg.kind === "exit") {
+                    intentionalCloseRef.current = true;
+                    syncConnUi("closed");
+                }
             } catch {
                 term.write(ev.data);
             }
@@ -310,13 +323,30 @@ export const EdgeTerminalTab = memo(function EdgeTerminalTab({
         });
         ws.addEventListener("close", () => {
             if (wsRef.current !== ws) return;
-            syncConnUi(connStateRef.current === "connecting" ? "unavailable" : "closed");
+            const wasConnecting = connStateRef.current === "connecting";
+            syncConnUi(wasConnecting ? "unavailable" : "closed");
+            if (
+                !intentionalCloseRef.current &&
+                reconnectAttemptsRef.current < MAX_RECONNECT_ATTEMPTS
+            ) {
+                const delay = Math.min(1000 * 2 ** reconnectAttemptsRef.current, 10_000);
+                reconnectAttemptsRef.current += 1;
+                reconnectTimerRef.current = window.setTimeout(() => {
+                    reconnectTimerRef.current = null;
+                    connectWs();
+                }, delay);
+            }
         });
     }, [endpoint, project?.instance, project?.path, sendResize, sessionId, syncConnUi]);
 
     useEffect(() => {
         connectWs();
         return () => {
+            intentionalCloseRef.current = true;
+            if (reconnectTimerRef.current !== null) {
+                window.clearTimeout(reconnectTimerRef.current);
+                reconnectTimerRef.current = null;
+            }
             const ws = wsRef.current;
             wsRef.current = null;
             ws?.close();
@@ -341,6 +371,7 @@ export const EdgeTerminalTab = memo(function EdgeTerminalTab({
     return (
         <section
             className={`${styles.flexColFill} ${styles.terminalPane}`}
+            style={visible ? undefined : { display: "none" }}
             aria-label={t("Workspace terminal")}
             data-testid="terminal-tab-view"
         >
@@ -373,7 +404,13 @@ export const EdgeTerminalTab = memo(function EdgeTerminalTab({
                         <StopIcon size={10} />
                         <span>Ctrl+C</span>
                     </button>
-                    <IconBtn label={t("Reconnect terminal")} onClick={connectWs}>
+                    <IconBtn
+                        label={t("Reconnect terminal")}
+                        onClick={() => {
+                            reconnectAttemptsRef.current = 0;
+                            connectWs();
+                        }}
+                    >
                         <RefreshIcon size={12} />
                     </IconBtn>
                     <IconBtn
@@ -400,5 +437,99 @@ export const EdgeTerminalTab = memo(function EdgeTerminalTab({
                 onClick={() => termRef.current?.focus()}
             />
         </section>
+    );
+});
+
+interface TermTabItem {
+    readonly id: string;
+    readonly label: string;
+}
+
+/** Multi-terminal container (`@xterm/xterm` over `WS /ws/terminal`, R25 keep-alive). */
+export const EdgeTerminalTab = memo(function EdgeTerminalTab({
+    sessionId,
+    threadId,
+    visible,
+    onClose,
+}: {
+    readonly sessionId: string;
+    readonly threadId?: string;
+    readonly visible: boolean;
+    readonly onClose?: () => void;
+}) {
+    const { t } = useI18n();
+    const nextSeqRef = useRef(2);
+    const [tabs, setTabs] = useState<readonly TermTabItem[]>([{ id: "t1", label: "1" }]);
+    const [activeId, setActiveId] = useState("t1");
+
+    useEffect(() => {
+        nextSeqRef.current = 2;
+        setTabs([{ id: "t1", label: "1" }]);
+        setActiveId("t1");
+    }, [sessionId]);
+
+    const addTab = () => {
+        const seq = nextSeqRef.current++;
+        const id = `t${seq}`;
+        setTabs((prev) => [...prev, { id, label: String(seq) }]);
+        setActiveId(id);
+    };
+
+    const closeTab = (id: string) => {
+        setTabs((prev) => {
+            if (prev.length <= 1) return prev;
+            const next = prev.filter((item) => item.id !== id);
+            if (activeId === id) setActiveId(next[next.length - 1]!.id);
+            return next;
+        });
+    };
+
+    return (
+        <div className={styles.flexColFill}>
+            <div className={styles.termTabBar} role="tablist" aria-label={t("Terminal tabs")}>
+                {tabs.map((tab) => {
+                    const active = tab.id === activeId;
+                    return (
+                        <div
+                            key={tab.id}
+                            role="tab"
+                            aria-selected={active}
+                            className={`${styles.termTab}${active ? ` ${styles.termTabActive}` : ""}`}
+                            onClick={() => setActiveId(tab.id)}
+                        >
+                            <TerminalIcon size={11} />
+                            <span>
+                                {t("Terminal")} {tab.label}
+                            </span>
+                            {tabs.length > 1 && (
+                                <button
+                                    type="button"
+                                    className={styles.fileTabClose}
+                                    aria-label={t("Close")}
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        closeTab(tab.id);
+                                    }}
+                                >
+                                    <XIcon size={10} />
+                                </button>
+                            )}
+                        </div>
+                    );
+                })}
+                <IconBtn label={t("New terminal")} onClick={addTab}>
+                    <PlusIcon size={11} />
+                </IconBtn>
+            </div>
+            {tabs.map((tab) => (
+                <EdgeTerminalPane
+                    key={`${sessionId}:${tab.id}`}
+                    sessionId={sessionId}
+                    threadId={threadId}
+                    visible={visible && tab.id === activeId}
+                    onClose={onClose}
+                />
+            ))}
+        </div>
     );
 });

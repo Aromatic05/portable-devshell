@@ -43,18 +43,31 @@ const sortFiles = (list: readonly WorkspaceFileEntry[]) =>
 interface FilesLocalUi {
     readonly loadingList: boolean;
     readonly loadingFile: boolean;
+    readonly saving: boolean;
+    readonly searchMode: "filename" | "content";
+    readonly error?: string;
+}
+
+interface OpenFileTab {
+    readonly path: string;
+    readonly content: string;
+    readonly line?: number;
     readonly editing: boolean;
     readonly editDraft: string;
-    readonly saving: boolean;
-    readonly error?: string;
+}
+
+function parsePathWithLine(raw: string): { readonly path: string; readonly line?: number } {
+    const m = raw.match(/(?::(\d+)(?::\d+)?|#L(\d+)(?:-L?\d+)?)$/iu);
+    if (!m) return { path: raw };
+    const n = Number(m[1] ?? m[2]);
+    return { path: raw.slice(0, m.index), ...(n > 0 ? { line: n } : {}) };
 }
 
 const INIT_FILES_UI: FilesLocalUi = {
     loadingList: false,
     loadingFile: false,
-    editing: false,
-    editDraft: "",
     saving: false,
+    searchMode: "filename",
 };
 
 /** Workspace directory browser, syntax-highlighted previewer, inline editor, and `@file` citer. */
@@ -87,9 +100,50 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
     const runAction = useRunAction();
 
     const [ui, setUi] = useState<FilesLocalUi>(INIT_FILES_UI);
+    const [tabs, setTabs] = useState<readonly OpenFileTab[]>(() =>
+        filesUi.openFile
+            ? [
+                  {
+                      path: filesUi.openFile.path,
+                      content: filesUi.openFile.content,
+                      editing: false,
+                      editDraft: filesUi.openFile.content,
+                  },
+              ]
+            : [],
+    );
+    const [activePath, setActivePath] = useState<string | null>(filesUi.openFile?.path ?? null);
+    const [lineBand, setLineBand] = useState<{ readonly top: number; readonly height: number } | null>(
+        null,
+    );
     const loadSeq = useRef(0);
     const fileSeq = useRef(0);
+    const codeWrapRef = useRef<HTMLDivElement | null>(null);
+    const preRef = useRef<HTMLPreElement | null>(null);
     const patchUi = useCallback((p: Partial<FilesLocalUi>) => setUi((x) => ({ ...x, ...p })), []);
+    const updateTab = useCallback(
+        (path: string, patch: Partial<OpenFileTab>) =>
+            setTabs((prev) => prev.map((tab) => (tab.path === path ? { ...tab, ...patch } : tab))),
+        [],
+    );
+
+    useEffect(() => {
+        setTabs(
+            filesUi.openFile
+                ? [
+                      {
+                          path: filesUi.openFile.path,
+                          content: filesUi.openFile.content,
+                          editing: false,
+                          editDraft: filesUi.openFile.content,
+                      },
+                  ]
+                : [],
+        );
+        setActivePath(filesUi.openFile?.path ?? null);
+        // Reset local tabs only when switching sessions.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [sessionId]);
 
     const target = useMemo(
         () => ({ sessionId, ...(tid ? { threadId: tid } : {}) }),
@@ -124,14 +178,33 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
     );
 
     const openPath = useCallback(
-        async (path: string) => {
+        async (rawPath: string, explicitLine?: number) => {
+            const parsed = parsePathWithLine(rawPath);
+            const path = parsed.path;
+            const line = explicitLine ?? parsed.line;
+            const existing = tabs.find((tab) => tab.path === path);
+            if (existing) {
+                setActivePath(path);
+                if (line !== undefined) updateTab(path, { line });
+                patchFiles({ openFile: { path: existing.path, content: existing.content } });
+                return;
+            }
             const seq = ++fileSeq.current;
-            patchUi({ loadingFile: true, editing: false, error: undefined });
+            patchUi({ loadingFile: true, error: undefined });
             try {
                 const { content } = await client.workspace.readFile({ ...target, path });
                 if (fileSeq.current !== seq) return;
+                const nextTab: OpenFileTab = {
+                    path,
+                    content,
+                    ...(line !== undefined ? { line } : {}),
+                    editing: false,
+                    editDraft: content,
+                };
+                setTabs((prev) => [...prev.filter((tItem) => tItem.path !== path), nextTab]);
+                setActivePath(path);
                 patchFiles({ openFile: { path, content } });
-                patchUi({ loadingFile: false, editDraft: content });
+                patchUi({ loadingFile: false });
             } catch (err) {
                 if (fileSeq.current === seq)
                     patchUi({
@@ -140,7 +213,7 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
                     });
             }
         },
-        [client.workspace, patchFiles, patchUi, target],
+        [client.workspace, patchFiles, patchUi, tabs, target, updateTab],
     );
 
     useEffect(() => {
@@ -150,10 +223,12 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
         const timer = window.setTimeout(() => {
             patchUi({ loadingList: true, error: undefined });
             void client.workspace
-                .searchFiles({ ...target, query: q, limit: 120 })
+                .searchFiles({ ...target, query: q, mode: ui.searchMode, limit: 120 })
                 .then((entries) => {
                     if (loadSeq.current === seq) {
-                        patchFiles({ entries: sortFiles(entries) });
+                        patchFiles({
+                            entries: ui.searchMode === "content" ? entries : sortFiles(entries),
+                        });
                         patchUi({ loadingList: false });
                     }
                 })
@@ -166,7 +241,16 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
                 });
         }, 160);
         return () => window.clearTimeout(timer);
-    }, [client.workspace, filesUi.cwd, filesUi.filter, loadDir, patchFiles, patchUi, target]);
+    }, [
+        client.workspace,
+        filesUi.cwd,
+        filesUi.filter,
+        loadDir,
+        patchFiles,
+        patchUi,
+        target,
+        ui.searchMode,
+    ]);
 
     const reqFile = requestedFileBySession[sessionId];
     useEffect(() => {
@@ -180,17 +264,39 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
     }, [clearRequestedFile, openPath, projPath, reqFile, sessionId]);
 
     const saveFile = async () => {
-        const f = filesUi.openFile;
-        if (!f || ui.saving) return;
+        const tab = tabs.find((item) => item.path === activePath);
+        if (!tab || ui.saving) return;
         patchUi({ saving: true });
         const res = await runAction(
-            () => client.workspace.writeFile({ ...target, path: f.path, content: ui.editDraft }),
-            t("Saved {path}", { path: f.path }),
+            () => client.workspace.writeFile({ ...target, path: tab.path, content: tab.editDraft }),
+            t("Saved {path}", { path: tab.path }),
         );
         if (res?.written) {
-            patchFiles({ openFile: { path: f.path, content: ui.editDraft } });
-            patchUi({ saving: false, editing: false });
+            updateTab(tab.path, { content: tab.editDraft, editing: false });
+            patchFiles({ openFile: { path: tab.path, content: tab.editDraft } });
+            patchUi({ saving: false });
         } else patchUi({ saving: false });
+    };
+
+    const confirmDiscard = (tab: OpenFileTab) =>
+        !tab.editing ||
+        tab.editDraft === tab.content ||
+        window.confirm(t("Discard unsaved changes to {path}?", { path: tab.path }));
+
+    const closeTab = (path: string) => {
+        const tab = tabs.find((item) => item.path === path);
+        if (tab && !confirmDiscard(tab)) return;
+        const next = tabs.filter((item) => item.path !== path);
+        setTabs(next);
+        if (activePath === path) {
+            const fallback = next[next.length - 1] ?? null;
+            setActivePath(fallback?.path ?? null);
+            patchFiles({
+                openFile: fallback
+                    ? { path: fallback.path, content: fallback.content }
+                    : undefined,
+            });
+        }
     };
 
     const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -200,7 +306,9 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
         } else if (e.key === "Escape") {
             e.preventDefault();
             e.stopPropagation();
-            patchUi({ editing: false, editDraft: filesUi.openFile?.content ?? "" });
+            const tab = tabs.find((item) => item.path === activePath);
+            if (tab && confirmDiscard(tab))
+                updateTab(tab.path, { editing: false, editDraft: tab.content });
         }
     };
 
@@ -216,42 +324,106 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
         notify(t("Inserted {mention} into composer", { mention }), "info");
     };
 
-    const openFile = filesUi.openFile;
-    const truncated = Boolean(openFile && openFile.content.length > PREVIEW_CAP);
+    const activeTab = activePath ? (tabs.find((item) => item.path === activePath) ?? null) : null;
+    const truncated = Boolean(activeTab && activeTab.content.length > PREVIEW_CAP);
     const html = useMemo(() => {
-        if (!openFile || ui.editing) return "";
+        if (!activeTab || activeTab.editing) return "";
         const txt =
-            openFile.content.length > PREVIEW_CAP
-                ? openFile.content.slice(0, PREVIEW_CAP)
-                : openFile.content;
-        return highlightCodeHtml(txt, guessFileLanguage(openFile.path));
-    }, [openFile, ui.editing]);
+            activeTab.content.length > PREVIEW_CAP
+                ? activeTab.content.slice(0, PREVIEW_CAP)
+                : activeTab.content;
+        return highlightCodeHtml(txt, guessFileLanguage(activeTab.path));
+    }, [activeTab]);
 
-    if (openFile) {
-        const closeViewer = () => (
-            patchUi({ editing: false }),
-            patchFiles({ openFile: undefined })
-        );
-        const cancelEdit = () => patchUi({ editing: false, editDraft: openFile.content });
-        const startEdit = () => patchUi({ editing: true, editDraft: openFile.content });
+    useEffect(() => {
+        const line = activeTab?.line;
+        const pre = preRef.current;
+        const wrap = codeWrapRef.current;
+        if (!line || !pre || !wrap || activeTab?.editing) {
+            setLineBand(null);
+            return;
+        }
+        const cs = window.getComputedStyle(pre);
+        const lh = parseFloat(cs.lineHeight) || 18;
+        const padTop = parseFloat(cs.paddingTop) || 0;
+        const top = padTop + (line - 1) * lh;
+        setLineBand({ top, height: lh });
+        wrap.scrollTop = Math.max(0, top - lh * 4);
+    }, [activeTab?.editing, activeTab?.line, activeTab?.path, html]);
+
+    const tabBar = tabs.length > 0 && (
+        <div className={s.fileTabBar} role="tablist" aria-label={t("Open files")}>
+            {tabs.map((tab) => {
+                const isActive = tab.path === activePath;
+                const dirty = tab.editing && tab.editDraft !== tab.content;
+                const leaf = tab.path.split("/").pop() ?? tab.path;
+                return (
+                    <div
+                        key={tab.path}
+                        role="tab"
+                        aria-selected={isActive}
+                        title={tab.path}
+                        className={`${s.fileTab}${isActive ? ` ${s.fileTabActive}` : ""}`}
+                        onClick={() => {
+                            setActivePath(tab.path);
+                            patchFiles({ openFile: { path: tab.path, content: tab.content } });
+                        }}
+                    >
+                        <span className={s.mono}>{leaf}</span>
+                        {dirty && (
+                            <span className={s.fileDirtyDot} title={t("Unsaved changes")}>
+                                ●
+                            </span>
+                        )}
+                        <button
+                            type="button"
+                            className={s.fileTabClose}
+                            aria-label={t("Close")}
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                closeTab(tab.path);
+                            }}
+                        >
+                            <I.XIcon size={10} />
+                        </button>
+                    </div>
+                );
+            })}
+        </div>
+    );
+
+    if (activeTab) {
+        const backToTree = () => setActivePath(null);
+        const cancelEdit = () => {
+            if (confirmDiscard(activeTab))
+                updateTab(activeTab.path, { editing: false, editDraft: activeTab.content });
+        };
+        const startEdit = () =>
+            updateTab(activeTab.path, { editing: true, editDraft: activeTab.content });
+        const dirty = activeTab.editing && activeTab.editDraft !== activeTab.content;
         return (
             <section className={s.flexColFill} data-testid="sheet-files-viewer">
+                {tabBar}
                 <div className={s.fileViewerHeader}>
                     <div className={`${s.rowLeft} ${s.flex1}`}>
-                        <IconBtn label={t("Back to file tree")} onClick={closeViewer}>
+                        <IconBtn label={t("Back to file tree")} onClick={backToTree}>
                             <I.ArrowLeftIcon size={13} />
                         </IconBtn>
                         <span
                             className={`${s.diffFilePath} ${s.mono}`}
                             dir="ltr"
-                            title={openFile.path}
+                            title={activeTab.path}
                         >
-                            {openFile.path}
+                            {activeTab.path}
+                            {activeTab.line ? `:${activeTab.line}` : ""}
                         </span>
-                        {truncated && !ui.editing && <Tag variant="amber">{t("truncated")}</Tag>}
+                        {dirty && <Tag variant="amber">{t("modified")}</Tag>}
+                        {truncated && !activeTab.editing && (
+                            <Tag variant="amber">{t("truncated")}</Tag>
+                        )}
                     </div>
                     <div className={s.inlineActions}>
-                        {ui.editing ? (
+                        {activeTab.editing ? (
                             <>
                                 <span className={s.muted105}>
                                     {t("⌘/Ctrl+S save · Esc cancel")}
@@ -278,14 +450,14 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
                                 {tid && (
                                     <IconBtn
                                         label={t("Cite in composer")}
-                                        onClick={() => cite(openFile.path)}
+                                        onClick={() => cite(activeTab.path)}
                                     >
                                         <I.QuoteIcon size={12} />
                                     </IconBtn>
                                 )}
                                 <CopyButton
                                     iconOnly
-                                    text={openFile.path}
+                                    text={activeTab.path}
                                     ariaLabel={t("Copy file path")}
                                 />
                                 <Btn
@@ -304,22 +476,34 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
                     <div className={s.emptyPanelState}>
                         <span className={s.spinner} aria-hidden="true" /> {t("Reading file...")}
                     </div>
-                ) : ui.editing ? (
+                ) : activeTab.editing ? (
                     <textarea
                         className={s.fileEditor}
-                        value={ui.editDraft}
+                        value={activeTab.editDraft}
                         spellCheck={false}
-                        aria-label={openFile.path}
-                        onChange={(e) => patchUi({ editDraft: e.target.value })}
+                        aria-label={activeTab.path}
+                        onChange={(e) => updateTab(activeTab.path, { editDraft: e.target.value })}
                         onKeyDown={onKey}
                     />
                 ) : (
-                    <pre className={`${s.codeSurface} ${s.flex1}`} style={{ margin: 0 }}>
-                        <code
-                            className="hljs"
-                            dangerouslySetInnerHTML={{ __html: sanitizeHtml(html) }}
-                        />
-                    </pre>
+                    <div ref={codeWrapRef} className={s.fileCodeWrap}>
+                        {lineBand && (
+                            <div
+                                className={s.fileLineHighlight}
+                                style={{ top: lineBand.top, height: lineBand.height }}
+                            />
+                        )}
+                        <pre
+                            ref={preRef}
+                            className={`${s.codeSurface} ${s.flex1}`}
+                            style={{ margin: 0, overflow: "visible" }}
+                        >
+                            <code
+                                className="hljs"
+                                dangerouslySetInnerHTML={{ __html: sanitizeHtml(html) }}
+                            />
+                        </pre>
+                    </div>
                 )}
             </section>
         );
@@ -338,14 +522,30 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
 
     return (
         <section className={s.flexColFill} data-testid="sheet-files-panel">
+            {tabBar}
             <div className={s.toolbar}>
                 <SearchBox
                     className={s.flex1}
                     value={filesUi.filter}
-                    placeholder={t("Filter workspace files...")}
+                    placeholder={
+                        ui.searchMode === "content"
+                            ? t("Search inside files...")
+                            : t("Filter workspace files...")
+                    }
                     ariaLabel={t("Filter workspace files")}
                     onChange={(filter) => patchFiles({ filter })}
                 />
+                <Btn
+                    size="xs"
+                    variant={ui.searchMode === "content" ? "secondary" : "ghost"}
+                    onClick={() =>
+                        patchUi({
+                            searchMode: ui.searchMode === "filename" ? "content" : "filename",
+                        })
+                    }
+                >
+                    {t(ui.searchMode === "content" ? "Content" : "Files")}
+                </Btn>
                 <IconBtn label={t("Refresh")} onClick={() => void loadDir(crumbs.join("/"))}>
                     <I.RefreshIcon size={12} />
                 </IconBtn>
@@ -403,12 +603,14 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
                     <div className={s.fileList}>
                         {filesUi.entries.map((e) => {
                             const cleanPath = e.path.replace(/^(?:\.\/)+/u, "");
+                            const rowKey =
+                                e.line !== undefined ? `${cleanPath}:${e.line}` : cleanPath;
                             const onClick = () =>
                                 e.isDirectory
                                     ? patchFiles({ cwd: cleanPath, filter: "" })
-                                    : void openPath(cleanPath);
+                                    : void openPath(cleanPath, e.line);
                             return (
-                                <div key={cleanPath} className={s.fileRowWrap}>
+                                <div key={rowKey} className={s.fileRowWrap}>
                                     <button
                                         type="button"
                                         className={`${s.fileRow} ${s.flex1}`}
@@ -419,12 +621,20 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
                                         ) : (
                                             <I.FileIcon size={12} className="h-muted-icon" />
                                         )}
-                                        <span
-                                            className={`${s.ellipsis} ${s.flex1} ${s.mono}`}
-                                            dir="ltr"
-                                            title={cleanPath}
-                                        >
-                                            {filesUi.filter.trim() ? cleanPath : e.name}
+                                        <span className={`${s.ellipsis} ${s.flex1}`}>
+                                            <span
+                                                className={s.mono}
+                                                dir="ltr"
+                                                title={cleanPath}
+                                            >
+                                                {filesUi.filter.trim() ? cleanPath : e.name}
+                                                {e.line !== undefined ? `:${e.line}` : ""}
+                                            </span>
+                                            {e.snippet && (
+                                                <span className={s.fileSearchSnippet}>
+                                                    {e.snippet}
+                                                </span>
+                                            )}
                                         </span>
                                         {!e.isDirectory && e.size !== undefined && (
                                             <span className={`${s.muted105} ${s.tabularNums}`}>

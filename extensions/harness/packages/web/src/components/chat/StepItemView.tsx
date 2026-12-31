@@ -1,4 +1,4 @@
-import type { StepItem, Turn } from "@portable-devshell/harness-contracts";
+import type { GitDiffFile, StepItem, Turn } from "@portable-devshell/harness-contracts";
 import { memo, useEffect, useRef, useState } from "react";
 
 import {
@@ -27,7 +27,8 @@ import {
     RotateCcwIcon,
     SparklesIcon,
 } from "../ui/Icons.js";
-import { ConfirmButton, CopyButton, HighlightText } from "../ui/Primitives.js";
+import { Dialog } from "../ui/Dialog.js";
+import { Btn, CopyButton, HighlightText } from "../ui/Primitives.js";
 import { MarkdownView } from "./MarkdownView.js";
 import {
     DiffStats,
@@ -106,6 +107,8 @@ export interface StepItemViewProps {
 
 function AttachmentImage({ url, name }: { readonly url: string; readonly name: string }) {
     const [failed, setFailed] = useState(false);
+    const [lightboxOpen, setLightboxOpen] = useState(false);
+    const { t } = useI18n();
     if (failed) {
         return (
             <a
@@ -120,14 +123,164 @@ function AttachmentImage({ url, name }: { readonly url: string; readonly name: s
         );
     }
     return (
-        <a href={url} target="_blank" rel="noopener noreferrer">
-            <img
-                src={url}
-                alt={name}
-                className={styles.attachmentThumb}
-                onError={() => setFailed(true)}
-            />
-        </a>
+        <>
+            <button
+                type="button"
+                style={{ padding: 0, border: "none", background: "transparent", cursor: "zoom-in" }}
+                aria-label={name}
+                onClick={() => setLightboxOpen(true)}
+            >
+                <img
+                    src={url}
+                    alt={name}
+                    className={styles.attachmentThumb}
+                    onError={() => setFailed(true)}
+                />
+            </button>
+            {lightboxOpen && (
+                <Dialog
+                    open
+                    title={name}
+                    size="xl"
+                    onClose={() => setLightboxOpen(false)}
+                    footer={
+                        <a
+                            href={url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="h-btn h-btn-secondary h-btn-sm"
+                        >
+                            {t("Open in new tab")}
+                        </a>
+                    }
+                >
+                    <div style={{ display: "flex", justifyContent: "center" }}>
+                        <img
+                            src={url}
+                            alt={name}
+                            style={{ maxWidth: "100%", maxHeight: "72vh", objectFit: "contain" }}
+                        />
+                    </div>
+                </Dialog>
+            )}
+        </>
+    );
+}
+
+function RollbackButton({
+    sessionId,
+    threadId,
+    turn,
+}: {
+    readonly sessionId: string;
+    readonly threadId: string;
+    readonly turn: Turn;
+}) {
+    const { client } = useHarness();
+    const { t } = useI18n();
+    const runAction = useRunAction();
+    const [open, setOpen] = useState(false);
+    const [restoreFiles, setRestoreFiles] = useState(true);
+    const [diffs, setDiffs] = useState<readonly GitDiffFile[] | null>(null);
+    const [loading, setLoading] = useState(false);
+    const ref = turn.checkpointRef ?? "";
+
+    useEffect(() => {
+        if (!open) return;
+        let cancelled = false;
+        setLoading(true);
+        void client.workspace
+            .gitDiff({ sessionId, threadId })
+            .then((files) => {
+                if (!cancelled) {
+                    setDiffs(files);
+                    setLoading(false);
+                }
+            })
+            .catch(() => {
+                if (!cancelled) {
+                    setDiffs([]);
+                    setLoading(false);
+                }
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [client.workspace, open, sessionId, threadId]);
+
+    return (
+        <>
+            <button
+                type="button"
+                className={styles.assistantActionBtn}
+                title={`${t("Restore checkpoint")} (${ref.slice(0, 8)})`}
+                onClick={() => setOpen(true)}
+            >
+                <RotateCcwIcon size={12} />
+                <span>{t("Restore checkpoint")}</span>
+            </button>
+            {open && (
+                <Dialog
+                    open
+                    title={`${t("Restore checkpoint")} (${ref.slice(0, 8)})`}
+                    size="sm"
+                    onClose={() => setOpen(false)}
+                    footer={
+                        <>
+                            <Btn size="sm" variant="ghost" onClick={() => setOpen(false)}>
+                                {t("Cancel")}
+                            </Btn>
+                            <Btn
+                                size="sm"
+                                variant="danger"
+                                onClick={() => {
+                                    setOpen(false);
+                                    void runAction(
+                                        () =>
+                                            client.threads.rollback({
+                                                threadId,
+                                                turnId: turn.id,
+                                                restoreFiles,
+                                            }),
+                                        t("Restored checkpoint {ref}", { ref }),
+                                    );
+                                }}
+                            >
+                                {t("Confirm Restore")}
+                            </Btn>
+                        </>
+                    }
+                >
+                    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                        <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>
+                            <input
+                                type="checkbox"
+                                checked={restoreFiles}
+                                onChange={(e) => setRestoreFiles(e.target.checked)}
+                            />
+                            <span>{t("Also restore workspace files to this checkpoint")}</span>
+                        </label>
+                        {restoreFiles && (
+                            <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                                {loading ? (
+                                    t("Checking modified files...")
+                                ) : !diffs || diffs.length === 0 ? (
+                                    t("No uncommitted workspace changes detected.")
+                                ) : (
+                                    <ul style={{ margin: 0, paddingLeft: 16, maxHeight: 180, overflow: "auto" }}>
+                                        {diffs.map((f) => (
+                                            <li key={f.path} style={{ fontFamily: "var(--font-mono)", fontSize: 11.5 }}>
+                                                {f.path} (+{f.additions} / -{f.deletions})
+                                            </li>
+                                        ))}
+                                    </ul>
+                                )}
+                            </div>
+                        )}
+                    </div>
+                </Dialog>
+            )}
+        </>
     );
 }
 
@@ -318,26 +471,10 @@ export const StepItemView = memo(function StepItemView({
                                     </button>
                                 )}
                                 {canRestore && turn?.checkpointRef && (
-                                    <ConfirmButton
-                                        label={t("Restore checkpoint")}
-                                        confirmLabel={t("Confirm Restore")}
-                                        icon={<RotateCcwIcon size={12} />}
-                                        className={styles.assistantActionBtn}
-                                        title={`${t("Restore checkpoint")} (${turn.checkpointRef.slice(0, 8)})`}
-                                        resetKey={`${turn.id}:${item.id}`}
-                                        onConfirm={() =>
-                                            void runAction(
-                                                () =>
-                                                    client.threads.rollback({
-                                                        threadId,
-                                                        turnId: turn.id,
-                                                        restoreFiles: true,
-                                                    }),
-                                                t("Restored checkpoint {ref}", {
-                                                    ref: turn.checkpointRef!,
-                                                }),
-                                            )
-                                        }
+                                    <RollbackButton
+                                        sessionId={sessionId}
+                                        threadId={threadId}
+                                        turn={turn}
                                     />
                                 )}
                             </div>
