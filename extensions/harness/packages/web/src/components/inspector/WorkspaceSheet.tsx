@@ -446,7 +446,8 @@ export const WorkspaceSheet = memo(function WorkspaceSheet({
     const renderPanel = (kind: SheetMode, visible: boolean) => {
         if (kind === "files") return <WorkspaceFilesTab sessionId={sid} threadId={tid} />;
         if (kind === "diff") return <DiffPanel sessionId={sid} threadId={tid} visible={visible} />;
-        if (kind === "tasks") return <TasksPanel sessionId={sid} threadId={tid} visible={visible} />;
+        if (kind === "tasks")
+            return <TasksPanel sessionId={sid} threadId={tid} visible={visible} />;
         if (kind === "subagents") return <SubagentsPanel sessionId={sid} visible={visible} />;
         if (kind === "browser")
             return <BrowserPanel sessionId={sid} threadId={tid} visible={visible} />;

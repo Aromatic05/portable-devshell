@@ -1,7 +1,4 @@
-import type {
-    GlobalSettings,
-    MemoryEntry,
-} from "@portable-devshell/harness-contracts";
+import type { GlobalSettings, MemoryEntry } from "@portable-devshell/harness-contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -218,10 +215,6 @@ export function SettingsModal({
         [state.server.projects],
     );
     const drivers = useMemo(() => Object.values(state.server.drivers), [state.server.drivers]);
-    const sessions = useMemo(
-        () => Object.values(state.server.sessions).filter((x) => x.lifecycle === "alive"),
-        [state.server.sessions],
-    );
 
     // Switching global nav tab clears project scope so All Projects tabs (Memory, General, etc.) never silently hide records
     const setTab = (tab: SettingsTabId, projectId = "") => {

@@ -647,9 +647,7 @@ export function Composer({
     const handleReasoning = (effort: ReasoningEffort) => {
         if (isLaunchpad) patch({ launchReasoning: effort });
         else if (threadId && isOwned)
-            void runAction(() =>
-                client.threads.setConfig({ threadId, reasoningEffort: effort }),
-            );
+            void runAction(() => client.threads.setConfig({ threadId, reasoningEffort: effort }));
     };
     const handleApproval = (profile: ApprovalProfile) => {
         if (isLaunchpad) patch({ launchApproval: profile });

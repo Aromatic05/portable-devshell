@@ -134,31 +134,30 @@ export function InboxPopover({
         const q0 = item.questions?.[0];
         const multiQuestion = (item.questions?.length ?? 0) > 1;
         const opts = q0?.options ?? [];
-        const controls =
-            multiQuestion ? null : q0 && !q0.multiSelect && opts.length > 0 ? (
-                opts
-                    .slice(0, 4)
-                    .map((o) =>
-                        btn(
-                            o.label,
-                            () => answer(item.id, o.label, q0.id, o.value ?? o.label),
-                            undefined,
-                            o.value ?? o.label,
-                        ),
-                    )
-            ) : (
-                <form className="h-row h-grow" onSubmit={(e) => submitReply(item, e)}>
-                    <Input
-                        name="answer"
-                        className="h-grow"
-                        aria-label={t("Reply to agent question")}
-                        placeholder={t("Type your reply and press Enter…")}
-                    />
-                    <Btn type="submit" size="xs" variant="primary">
-                        {t("Send")}
-                    </Btn>
-                </form>
-            );
+        const controls = multiQuestion ? null : q0 && !q0.multiSelect && opts.length > 0 ? (
+            opts
+                .slice(0, 4)
+                .map((o) =>
+                    btn(
+                        o.label,
+                        () => answer(item.id, o.label, q0.id, o.value ?? o.label),
+                        undefined,
+                        o.value ?? o.label,
+                    ),
+                )
+        ) : (
+            <form className="h-row h-grow" onSubmit={(e) => submitReply(item, e)}>
+                <Input
+                    name="answer"
+                    className="h-grow"
+                    aria-label={t("Reply to agent question")}
+                    placeholder={t("Type your reply and press Enter…")}
+                />
+                <Btn type="submit" size="xs" variant="primary">
+                    {t("Send")}
+                </Btn>
+            </form>
+        );
         return card(
             item,
             <span className={s.inboxRowTitle}>{q0?.question || item.title || t("Question")}</span>,

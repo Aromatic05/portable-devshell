@@ -175,9 +175,7 @@ export const TasksPanel = memo(function TasksPanel({
                                         type="button"
                                         className={`${s.fileRow} ${s.flex1}`}
                                         style={
-                                            active
-                                                ? { background: "var(--bg-hover)" }
-                                                : undefined
+                                            active ? { background: "var(--bg-hover)" } : undefined
                                         }
                                         onClick={() => setSelectedId(task.id)}
                                     >
@@ -189,9 +187,7 @@ export const TasksPanel = memo(function TasksPanel({
                                             {task.name}
                                         </span>
                                         {task.processCount !== undefined && (
-                                            <span className={s.muted105}>
-                                                {task.processCount}p
-                                            </span>
+                                            <span className={s.muted105}>{task.processCount}p</span>
                                         )}
                                         {task.memoryBytes !== undefined && (
                                             <span className={s.muted105}>

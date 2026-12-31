@@ -212,7 +212,11 @@ const BOT_SECRET_KEYS = new Set(["token", "botToken", "secret", "webhookSecret",
 export function sanitizeBot(bot: BotRecord): BotRecord {
     const cleanConfig: Record<string, JsonValue> = {};
     for (const [key, val] of Object.entries(bot.config)) {
-        if (BOT_SECRET_KEYS.has(key) && typeof val === "string" && !/^[A-Z][A-Z0-9_]+$/u.test(val)) {
+        if (
+            BOT_SECRET_KEYS.has(key) &&
+            typeof val === "string" &&
+            !/^[A-Z][A-Z0-9_]+$/u.test(val)
+        ) {
             continue;
         }
         cleanConfig[key] = val;

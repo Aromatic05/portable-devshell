@@ -252,7 +252,14 @@ function RollbackButton({
                     }
                 >
                     <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                        <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>
+                        <label
+                            style={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: 6,
+                                fontSize: 12.5,
+                            }}
+                        >
                             <input
                                 type="checkbox"
                                 checked={restoreFiles}
@@ -267,9 +274,22 @@ function RollbackButton({
                                 ) : !diffs || diffs.length === 0 ? (
                                     t("No file differences from this checkpoint.")
                                 ) : (
-                                    <ul style={{ margin: 0, paddingLeft: 16, maxHeight: 180, overflow: "auto" }}>
+                                    <ul
+                                        style={{
+                                            margin: 0,
+                                            paddingLeft: 16,
+                                            maxHeight: 180,
+                                            overflow: "auto",
+                                        }}
+                                    >
                                         {diffs.map((f) => (
-                                            <li key={f.path} style={{ fontFamily: "var(--font-mono)", fontSize: 11.5 }}>
+                                            <li
+                                                key={f.path}
+                                                style={{
+                                                    fontFamily: "var(--font-mono)",
+                                                    fontSize: 11.5,
+                                                }}
+                                            >
                                                 {f.path} (+{f.additions} / -{f.deletions})
                                             </li>
                                         ))}

@@ -99,7 +99,9 @@ function readCallbackSecret(headers: Headers): string | undefined {
         headers.get("x-callback-secret")?.trim() || headers.get("x-webhook-secret")?.trim();
     if (direct) return direct;
     const auth = headers.get("authorization")?.trim();
-    return auth?.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() || undefined : undefined;
+    return auth?.toLowerCase().startsWith("bearer ")
+        ? auth.slice(7).trim() || undefined
+        : undefined;
 }
 
 async function readBoundedBody(req: Request, maxBytes: number): Promise<Uint8Array> {

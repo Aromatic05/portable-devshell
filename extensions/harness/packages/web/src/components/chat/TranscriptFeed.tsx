@@ -20,12 +20,7 @@ import {
     summarizeToolGroupSemantic,
 } from "../../lib/format.js";
 import styles from "../../styles/Chat.module.css";
-import {
-    ArrowDownIcon,
-    MessageSquareIcon,
-    QuoteIcon,
-    SparklesIcon,
-} from "../ui/Icons.js";
+import { ArrowDownIcon, MessageSquareIcon, QuoteIcon, SparklesIcon } from "../ui/Icons.js";
 import { HandoffInlineBar } from "./HandoffInlineBar.js";
 import { InteractionBar } from "./InteractionBar.js";
 import { SemanticToolCallView } from "./SemanticToolCallView.js";

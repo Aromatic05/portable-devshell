@@ -499,15 +499,10 @@ async function executeSlashCommand(
                 await openThread(ctx, forked.session.id, forked.thread.id, "session");
                 return ok(ctx, `Forked session -> "${forked.session.title}"`);
             }
-            case "side":
-            {
+            case "side": {
                 const sess = needSession();
                 clear();
-                if (
-                    !parsed.rawArgs &&
-                    thread?.role === "sidechat" &&
-                    sess.activeThreadId
-                ) {
+                if (!parsed.rawArgs && thread?.role === "sidechat" && sess.activeThreadId) {
                     await openThread(ctx, sess.id, sess.activeThreadId, "session");
                     return ok(ctx, "Returned to main chat");
                 }

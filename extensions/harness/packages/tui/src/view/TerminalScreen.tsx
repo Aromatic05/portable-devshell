@@ -374,11 +374,7 @@ function InteractionBar({
             </Text>
             {q?.options?.map((o, i) => {
                 const val = o.value ?? o.label;
-                const mark = q.multiSelect
-                    ? selectedValues.includes(val)
-                        ? "[x] "
-                        : "[ ] "
-                    : "";
+                const mark = q.multiSelect ? (selectedValues.includes(val) ? "[x] " : "[ ] ") : "";
                 return (
                     <Text key={`${o.value ?? o.label}-${i}`}>
                         [{i + 1}] {mark}
@@ -578,26 +574,19 @@ export const TerminalScreen: React.FC<TerminalScreenProps> = ({ client, onQuit }
         [state, activeSession],
     );
     const expandedSet = useMemo(() => new Set(tui.expandedIds), [tui.expandedIds]);
-    const {
-        lines,
-        collapsibles,
-        waitingText,
-        hasMore,
-        oldestSeq,
-        olderThreadId,
-        isUnloadedEra,
-    } = useMemo(
-        () =>
-            buildTranscript(
-                state,
-                activeSession?.id,
-                activeThread,
-                Math.max(40, size.columns - 2),
-                expandedSet,
-                loadingOlder,
-            ),
-        [state, activeSession?.id, activeThread, size.columns, expandedSet, loadingOlder],
-    );
+    const { lines, collapsibles, waitingText, hasMore, oldestSeq, olderThreadId, isUnloadedEra } =
+        useMemo(
+            () =>
+                buildTranscript(
+                    state,
+                    activeSession?.id,
+                    activeThread,
+                    Math.max(40, size.columns - 2),
+                    expandedSet,
+                    loadingOlder,
+                ),
+            [state, activeSession?.id, activeThread, size.columns, expandedSet, loadingOlder],
+        );
 
     const slashOpen =
         tui.overlay === "none" && shouldShowSlashMenu(draftText, tui.slashMenuDismissed);
@@ -829,10 +818,7 @@ export const TerminalScreen: React.FC<TerminalScreenProps> = ({ client, onQuit }
         }
 
         if (key.return) {
-            if (
-                activeInteraction?.kind === "question" &&
-                !draftText.trim().startsWith("/")
-            ) {
+            if (activeInteraction?.kind === "question" && !draftText.trim().startsWith("/")) {
                 const text = draftText.trim();
                 if (text) {
                     commitQuestionAnswer(text, true);

@@ -389,7 +389,13 @@ impl TaskCgroup {
         let parent = Self::self_cgroup_dir()?;
         let safe: String = name
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '-' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                    c
+                } else {
+                    '-'
+                }
+            })
             .take(64)
             .collect();
         let dir = parent.join(format!("devshell-task-{safe}"));
@@ -404,7 +410,11 @@ impl TaskCgroup {
     pub fn pids(&self) -> Vec<u32> {
         std::fs::read_to_string(self.dir.join("cgroup.procs"))
             .ok()
-            .map(|s| s.lines().filter_map(|l| l.trim().parse::<u32>().ok()).collect())
+            .map(|s| {
+                s.lines()
+                    .filter_map(|l| l.trim().parse::<u32>().ok())
+                    .collect()
+            })
             .unwrap_or_default()
     }
 

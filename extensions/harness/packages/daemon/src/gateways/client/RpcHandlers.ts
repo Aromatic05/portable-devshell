@@ -8,7 +8,6 @@ import {
     type BootstrapSnapshot,
     type ExecutionMode,
     type GitDiffFile,
-    type InteractMode,
     type JsonObject,
     type LinkedPr,
     type PermissionDecision,
@@ -1110,21 +1109,21 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
     m("automation.createTrigger", (p) =>
         sanitizeTrigger(
             automation.createTrigger(
-            pickOpt(
-                p,
-                ["threadId", "deliveryMode", "callbackSecret", "taskId"],
-                ["intervalMs"],
-                ["enabled", "isolated", "once"],
-                {
-                    sessionId: rpcReqStr(p, "sessionId"),
-                    name: rpcReqStr(p, "name"),
-                    kind: rpcReqStr(p, "kind") as TriggerKind,
-                    prompt: rpcReqStr(p, "prompt"),
-                    cronExpression: optRaw(p, "cronExpression"),
-                    eventType: optRaw(p, "eventType"),
-                    callbackToken: optRaw(p, "callbackToken"),
-                },
-            ),
+                pickOpt(
+                    p,
+                    ["threadId", "deliveryMode", "callbackSecret", "taskId"],
+                    ["intervalMs"],
+                    ["enabled", "isolated", "once"],
+                    {
+                        sessionId: rpcReqStr(p, "sessionId"),
+                        name: rpcReqStr(p, "name"),
+                        kind: rpcReqStr(p, "kind") as TriggerKind,
+                        prompt: rpcReqStr(p, "prompt"),
+                        cronExpression: optRaw(p, "cronExpression"),
+                        eventType: optRaw(p, "eventType"),
+                        callbackToken: optRaw(p, "callbackToken"),
+                    },
+                ),
             ),
         ),
     );

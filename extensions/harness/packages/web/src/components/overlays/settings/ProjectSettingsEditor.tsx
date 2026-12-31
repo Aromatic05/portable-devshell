@@ -15,13 +15,11 @@ import {
 } from "../../../context/HarnessContext.js";
 import type { InstanceInfo } from "../../../lib/format.js";
 import styles from "../../../styles/Overlays.module.css";
-import { PlusIcon, TrashIcon } from "../../ui/Icons.js";
 import {
     Btn,
     ConfirmButton,
     EmptyState,
     Field,
-    IconBtn,
     Input,
     SearchBox,
     SectionCard,
@@ -31,8 +29,7 @@ import {
     Textarea,
 } from "../../ui/Primitives.js";
 
-export type ProjectSubTab =
-    "general" | "instructions" | "memory" | "permissions" | "danger";
+export type ProjectSubTab = "general" | "instructions" | "memory" | "permissions" | "danger";
 
 export interface ProjectEditorState {
     readonly subTab: ProjectSubTab;
@@ -128,7 +125,9 @@ export function ProjectSettingsEditor({
         setUi({ memEditId: undefined });
         void client.memory
             .list({ scope: "project", projectId: pid, limit: 500 })
-            .then((memories) => alive && setUi({ memories: Array.isArray(memories) ? memories : [] }))
+            .then(
+                (memories) => alive && setUi({ memories: Array.isArray(memories) ? memories : [] }),
+            )
             .catch(() => {});
         return () => {
             alive = false;

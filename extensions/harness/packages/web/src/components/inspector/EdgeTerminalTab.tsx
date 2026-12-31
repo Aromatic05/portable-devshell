@@ -102,7 +102,6 @@ const MAX_RECONNECT_ATTEMPTS = 5;
 
 const EdgeTerminalPane = memo(function EdgeTerminalPane({
     sessionId,
-    threadId,
     visible,
     onClose,
 }: {
@@ -451,10 +450,7 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
                     >
                         <RefreshIcon size={12} />
                     </IconBtn>
-                    <IconBtn
-                        label={t("Clear terminal")}
-                        onClick={() => termRef.current?.clear()}
-                    >
+                    <IconBtn label={t("Clear terminal")} onClick={() => termRef.current?.clear()}>
                         <TrashIcon size={12} />
                     </IconBtn>
                     {onClose && (

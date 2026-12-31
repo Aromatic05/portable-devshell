@@ -149,7 +149,6 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
         );
         setActivePath(filesUi.openFile?.path ?? null);
         // Reset local tabs only when switching sessions.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [sessionId]);
 
     const target = useMemo(
@@ -302,9 +301,7 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
             const fallback = next[next.length - 1] ?? null;
             setActivePath(fallback?.path ?? null);
             patchFiles({
-                openFile: fallback
-                    ? { path: fallback.path, content: fallback.content }
-                    : undefined,
+                openFile: fallback ? { path: fallback.path, content: fallback.content } : undefined,
             });
         }
     };
@@ -682,11 +679,7 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
                                             <I.FileIcon size={12} className="h-muted-icon" />
                                         )}
                                         <span className={`${s.ellipsis} ${s.flex1}`}>
-                                            <span
-                                                className={s.mono}
-                                                dir="ltr"
-                                                title={cleanPath}
-                                            >
+                                            <span className={s.mono} dir="ltr" title={cleanPath}>
                                                 {filesUi.filter.trim() ? cleanPath : e.name}
                                                 {e.line !== undefined ? `:${e.line}` : ""}
                                             </span>

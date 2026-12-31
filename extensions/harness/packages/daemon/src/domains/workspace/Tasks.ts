@@ -280,7 +280,11 @@ export class WorkspaceTaskManager {
         if (this.#tasks.size <= MAX_TASKS) return;
         const done = [...this.#tasks.values()]
             .filter((t) => t.record.status !== "running")
-            .sort((a, b) => (a.record.endedAt ?? a.record.startedAt) - (b.record.endedAt ?? b.record.startedAt));
+            .sort(
+                (a, b) =>
+                    (a.record.endedAt ?? a.record.startedAt) -
+                    (b.record.endedAt ?? b.record.startedAt),
+            );
         for (const t of done) {
             if (this.#tasks.size <= MAX_TASKS) break;
             this.#tasks.delete(t.record.id);
