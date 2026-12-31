@@ -1058,6 +1058,16 @@
 .botsEmptyTitle {
     margin: 0;
     font-size: 13px;
+    font-weight: 500;
+    color: var(--text-primary);
+}
+.botsEmptyDesc {
+    margin: 0;
+    max-width: 360px;
+    text-align: center;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--text-muted);
 }
 .botsFlatList {
     display: flex;
@@ -1128,6 +1138,12 @@
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
     gap: 12px;
+}
+.botsPromptEditor {
+    min-height: 220px;
+    resize: none;
+    line-height: 1.55;
+    padding: 10px 12px;
 }
 .botsDetailSection {
     display: flex;

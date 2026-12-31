@@ -845,6 +845,87 @@ export const ZH: Record<string, string> = {
     "Save Memory": "保存记忆",
     "Bound to project: {name}": "绑定到项目：{name}",
     "No project-scoped memories yet.": "暂无项目级记忆。",
+    "No global memories yet.": "暂无全局记忆。",
+    "Global Memory": "全局记忆",
+    "New Global Memory": "新建全局记忆",
+    "Edit Global Memory": "编辑全局记忆",
+    "New Project Memory": "新建项目记忆",
+    "Edit Project Memory": "编辑项目记忆",
+    "Stored under project {name} and automatically injected into sessions in this project.":
+        "保存在项目「{name}」下，并在该项目的所有会话中自动注入给代理。",
+    "Shared across all projects and automatically injected into every session.":
+        "跨所有项目共享，并在每个会话中自动注入给代理。",
+    "Unique identifier used for lookup and updates, e.g. coding-style":
+        "用于检索与覆盖更新的唯一键名，例如 coding-style",
+    "Human-readable label; defaults to key if left empty": "便于阅读的展示名称，留空则默认使用键名",
+    "Optional keywords to group and search memories, e.g. rust, ci":
+        "可选，用英文逗号分隔的关键词，方便归类检索，例如 rust, ci",
+    "Persistent context, rules, or background facts injected for agents (supports Markdown).":
+        "持久化注入给代理的详细背景、约束或规范（支持多行 Markdown）。",
+    "Not configured": "未配置",
+    "Edit Instructions": "编辑指令",
+    "Edit Global Instructions": "编辑全局指令",
+    "Edit Base System Prompt": "编辑基础系统提示词",
+    "Edit Agent Appendix": "编辑引擎追加提示词",
+    "Edit Title Instructions": "编辑标题生成指令",
+    "Injected for all projects and engines after the base system prompt and before project instructions.":
+        "跨所有项目与引擎生效，注入在基础系统提示词之后、项目系统指令之前。",
+    "Applies only to {name}, placed at the very top of the system prompt. Leave empty to omit.":
+        "仅对「{name}」生效，置于系统提示词最顶部；留空则不额外注入。",
+    "Applies only to {name}, appended at the very end after memory and skills.":
+        "仅对「{name}」生效，追加在系统提示词最末尾（记忆与技能之后）。",
+    "Markdown rules scoped to project {name}, injected into every session under this project.":
+        "绑定到项目「{name}」的 Markdown 规范与架构约束，仅在该项目会话中生效。",
+    "Guides the utility model on thread title style, language, or length. Leave empty for default.":
+        "指导辅助模型如何生成会话标题（如风格、语言、字数）；留空则使用默认规则。",
+    "Optional system prompt or persona injected on every turn of this bot session.":
+        "可选的系统提示词或人设说明，会在该机器人会话每次执行时注入给代理。",
+    "No project instructions configured yet.": "尚未配置项目系统指令。",
+    "No global instructions configured yet.": "尚未配置全局指令。",
+    "Using built-in default working guidelines.": "使用内置默认工作准则。",
+    "No agent appendix configured.": "尚未配置引擎追加提示词。",
+    "Edit Base System Prompt — {name}": "编辑基础系统提示词 — {name}",
+    "Edit Agent Appendix — {name}": "编辑引擎追加提示词 — {name}",
+    "Edit Project Instructions — {name}": "编辑项目系统指令 — {name}",
+    "Shared across all agents and projects. Injected into every session unless disabled per agent. Avoid duplicating repository-specific rules here.":
+        "跨所有代理与项目共享，除非在引擎配置中关闭，否则会注入每个会话。请避免在此重复填写特定仓库的规则。",
+    "Markdown supported. Leave empty to clear global instructions.":
+        "支持 Markdown，留空即可清除全局指令。",
+    "Replaces the built-in default working guidelines for {name}. Leave empty to use the built-in default.":
+        "覆盖「{name}」的内置默认工作准则；留空则使用内置默认配置。",
+    "Applied at the start of every turn for this provider.": "在该提供方的每一轮对话开始时注入。",
+    "Appended after Global Instructions and Project Instructions for {name}. Use this for provider-specific tone, tool rules, or constraints.":
+        "追加在「{name}」的全局指令与项目指令之后，适用于提供方专属语气、工具策略或约束。",
+    "No need to repeat Global Instructions here.": "无需在此重复全局指令。",
+    "Injected into every agent turn inside {name}. Describe repository architecture, testing rules, or domain conventions.":
+        "会注入项目「{name}」中的每一轮代理对话，用于说明架构约束、测试规范或业务约定。",
+    "Markdown supported. Applied only to sessions in this project.":
+        "支持 Markdown，仅作用于当前项目下的会话。",
+    "Applied automatically whenever a new thread title is generated.":
+        "在自动生成新会话标题时生效。",
+    "Create a bot session to run autonomous tasks or bind it to a messaging channel.":
+        "创建机器人会话以执行自主任务，或将其绑定到外部消息通道。",
+    "Connect Telegram or an HTTP webhook to route external messages into a bot session.":
+        "接入 Telegram 或 HTTP Webhook，将外部消息自动路由到机器人会话。",
+    "Display name shown in the Bots list and sidebar.": "在机器人列表和侧边栏中显示的名称。",
+    "Project directory for this session. Scratch uses an isolated temporary workspace.":
+        "该会话运行的项目目录；Scratch 将使用隔离的临时工作区。",
+    "Agent provider used to execute turns.": "用于执行对话轮次的代理提供方。",
+    "Leave as default to inherit the provider's model.": "保持默认即可继承该提供方的默认模型。",
+    "Controls whether tool calls run automatically or pause for approval.":
+        "控制工具调用是自动执行还是暂停等待审批。",
+    "Display name for this messaging channel.": "该消息通道的显示名称。",
+    "Transport protocol used to send and receive messages.": "用于收发消息的通道协议。",
+    "Token issued by @BotFather. Leave blank when editing to keep the current token.":
+        "由 @BotFather 颁发的令牌；编辑时留空则保留当前令牌。",
+    "Optional custom Telegram Bot API endpoint. Leave blank for the official API.":
+        "可选的自定义 Telegram Bot API 地址，留空则使用官方接口。",
+    "Endpoint receiving outgoing bot replies via HTTP POST.":
+        "通过 HTTP POST 接收机器人回复的目标地址。",
+    "Used to sign and verify webhook requests. Supports $ENV_VAR or a literal value.":
+        "用于签名与校验 Webhook 请求，支持环境变量名（$ENV_VAR）或字面值。",
+    "Incoming messages from this channel are routed to the selected bot session.":
+        "来自此通道的入站消息将路由至所选的机器人会话。",
     "No saved memories match this filter.": "没有符合筛选条件的记忆。",
     "Project memory saved": "项目记忆已保存",
     "Memory updated": "记忆已更新",

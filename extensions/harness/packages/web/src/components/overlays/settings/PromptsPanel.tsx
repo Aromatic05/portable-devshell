@@ -1,5 +1,5 @@
 import type { JsonObject, SkillInfo } from "@portable-devshell/harness-contracts";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import {
     useHarness,
@@ -8,12 +8,11 @@ import {
     useRunAction,
 } from "../../../context/HarnessContext.js";
 import styles from "../../../styles/Overlays.module.css";
-import { ChevronRightIcon, RefreshIcon, SparklesIcon } from "../../ui/Icons.js";
+import { ArrowLeftIcon, ChevronRightIcon, RefreshIcon, SparklesIcon } from "../../ui/Icons.js";
 import {
     Btn,
     EmptyState,
     Field,
-    SectionCard,
     Segmented,
     SelectMenu,
     Switch,
@@ -28,12 +27,10 @@ const PROMPT_SECTIONS = [
     ["skills", "Workspace Skills", "Discovered repository skills index"],
 ] as const;
 
+type EditingTarget = "global" | "base" | "appendix";
+
 export interface PromptsPanelState {
-    readonly globalDraft?: string;
     readonly selectedDriverId: string;
-    readonly baseDraft?: string;
-    readonly appendixDraft?: string;
-    readonly disabledSectionsDraft?: readonly string[];
     readonly previewThreadId: string;
     readonly previewMode: "parts" | "raw";
     readonly previewData?: {
@@ -70,6 +67,9 @@ export function PromptsPanel({
     const { t } = useI18n();
     const run = useRunAction();
 
+    const [editing, setEditing] = useState<EditingTarget | null>(null);
+    const [draftText, setDraftText] = useState("");
+
     const drivers = useMemo(() => Object.values(state.server.drivers), [state.server.drivers]);
     const threads = useMemo(
         () =>
@@ -86,11 +86,10 @@ export function PromptsPanel({
         ? ui.previewThreadId
         : (state.ui.route.threadId ?? threads[0]?.id ?? "");
 
-    const globalText = ui.globalDraft ?? state.server.settings.customInstructions ?? "";
-    const baseText = ui.baseDraft ?? activeDriver?.promptConfig?.basePrompt ?? "";
-    const appendixText = ui.appendixDraft ?? activeDriver?.promptConfig?.appendix ?? "";
-    const disabledSections =
-        ui.disabledSectionsDraft ?? activeDriver?.promptConfig?.disabledSections ?? [];
+    const globalText = state.server.settings.customInstructions ?? "";
+    const baseText = activeDriver?.promptConfig?.basePrompt ?? "";
+    const appendixText = activeDriver?.promptConfig?.appendix ?? "";
+    const disabledSections = activeDriver?.promptConfig?.disabledSections ?? [];
 
     useEffect(() => {
         let alive = true;
@@ -127,37 +126,55 @@ export function PromptsPanel({
         setUi,
     ]);
 
-    const saveGlobal = () =>
-        void run(async () => {
-            await client.settings.update({ customInstructions: globalText });
-            setUi({ globalDraft: undefined });
-        }, t("Global instructions saved"));
+    const openEditor = (target: EditingTarget) => {
+        if (target === "global") setDraftText(globalText);
+        else if (target === "base") setDraftText(baseText);
+        else setDraftText(appendixText);
+        setEditing(target);
+    };
 
-    const saveAgent = () =>
-        activeDriver &&
+    const saveEditor = () => {
+        if (!editing) return;
+        if (editing === "global") {
+            void run(async () => {
+                await client.settings.update({ customInstructions: draftText });
+                setEditing(null);
+            }, t("Global instructions saved"));
+            return;
+        }
+        if (!activeDriver) return;
+        const nextBase = editing === "base" ? draftText : baseText;
+        const nextAppendix = editing === "appendix" ? draftText : appendixText;
+        void run(async () => {
+            await client.providers.update({
+                driverInstanceId: activeDriver.id,
+                promptConfig: {
+                    ...(nextBase.trim() ? { basePrompt: nextBase.trim() } : {}),
+                    ...(nextAppendix.trim() ? { appendix: nextAppendix.trim() } : {}),
+                    ...(disabledSections.length > 0
+                        ? { disabledSections: [...disabledSections] }
+                        : {}),
+                },
+            });
+            setEditing(null);
+        }, t("Agent prompt saved"));
+    };
+
+    const toggleSection = (key: string, enabled: boolean) => {
+        if (!activeDriver) return;
+        const next = enabled
+            ? disabledSections.filter((x) => x !== key)
+            : Array.from(new Set([...disabledSections, key]));
         void run(async () => {
             await client.providers.update({
                 driverInstanceId: activeDriver.id,
                 promptConfig: {
                     ...(baseText.trim() ? { basePrompt: baseText.trim() } : {}),
                     ...(appendixText.trim() ? { appendix: appendixText.trim() } : {}),
-                    ...(disabledSections.length > 0
-                        ? { disabledSections: [...disabledSections] }
-                        : {}),
+                    ...(next.length > 0 ? { disabledSections: next } : {}),
                 },
             });
-            setUi({
-                baseDraft: undefined,
-                appendixDraft: undefined,
-                disabledSectionsDraft: undefined,
-            });
-        }, t("Agent prompt saved"));
-
-    const toggleSection = (key: string, enabled: boolean) => {
-        const next = enabled
-            ? disabledSections.filter((x) => x !== key)
-            : Array.from(new Set([...disabledSections, key]));
-        setUi({ disabledSectionsDraft: next });
+        });
     };
 
     const refreshPreview = () =>
@@ -201,84 +218,206 @@ export function PromptsPanel({
     );
     const previewText = ui.previewData?.systemPrompt ?? ui.previewData?.composedText ?? "";
 
-    return (
-        <>
-            <SectionCard
-                title={t("Global Instructions")}
-                subtitle={t(
-                    "Shared across all agents and projects. Avoid duplicating repository-specific rules here.",
-                )}
-                actions={
-                    <Btn size="xs" variant="primary" onClick={saveGlobal}>
-                        {t("Save Global Instructions")}
+    if (editing !== null) {
+        const driverName = activeDriver?.name ?? "";
+        const meta =
+            editing === "global"
+                ? {
+                      title: t("Edit Global Instructions"),
+                      banner: t(
+                          "Shared across all agents and projects. Injected into every session unless disabled per agent. Avoid duplicating repository-specific rules here.",
+                      ),
+                      label: t("Global Instructions"),
+                      hint: t("Markdown supported. Leave empty to clear global instructions."),
+                      placeholder: t(
+                          "e.g. Always be concise, prefer explicit types, and run tests after edits...",
+                      ),
+                  }
+                : editing === "base"
+                  ? {
+                        title: t("Edit Base System Prompt — {name}", { name: driverName }),
+                        banner: t(
+                            "Replaces the built-in default working guidelines for {name}. Leave empty to use the built-in default.",
+                            { name: driverName },
+                        ),
+                        label: t("Base System Prompt (optional override)"),
+                        hint: t("Applied at the start of every turn for this provider."),
+                        placeholder: t("Leave empty to use built-in default working guidelines..."),
+                    }
+                  : {
+                        title: t("Edit Agent Appendix — {name}", { name: driverName }),
+                        banner: t(
+                            "Appended after Global Instructions and Project Instructions for {name}. Use this for provider-specific tone, tool rules, or constraints.",
+                            { name: driverName },
+                        ),
+                        label: t("Agent Appendix"),
+                        hint: t("No need to repeat Global Instructions here."),
+                        placeholder: t(
+                            "Engine-specific instructions (no need to repeat Global Instructions)...",
+                        ),
+                    };
+
+        return (
+            <div className={styles.editorView}>
+                <div className={styles.editorHeader}>
+                    <Btn
+                        size="xs"
+                        variant="ghost"
+                        icon={<ArrowLeftIcon size={13} />}
+                        onClick={() => setEditing(null)}
+                    >
+                        {t("Back")}
                     </Btn>
-                }
-            >
-                <Textarea
-                    rows={3}
-                    value={globalText}
-                    placeholder={t(
-                        "e.g. Always be concise, prefer explicit types, and run tests after edits...",
-                    )}
-                    onChange={(e) => setUi({ globalDraft: e.target.value })}
-                />
+                    <h3 className={styles.editorTitle}>{meta.title}</h3>
+                    <div className={styles.row}>
+                        <Btn size="xs" variant="ghost" onClick={() => setEditing(null)}>
+                            {t("Cancel")}
+                        </Btn>
+                        <Btn size="xs" variant="primary" onClick={saveEditor}>
+                            {t("Save")}
+                        </Btn>
+                    </div>
+                </div>
+
+                <div className={styles.editorBanner}>{meta.banner}</div>
+
+                <Field label={meta.label} hint={meta.hint}>
+                    <Textarea
+                        className={styles.longTextEditorTall}
+                        value={draftText}
+                        placeholder={meta.placeholder}
+                        onChange={(e) => setDraftText(e.target.value)}
+                    />
+                </Field>
+
                 <div className="h-between">
                     <span className={`${styles.muted} h-mono`}>
                         {t("{chars} chars · ~{tokens} tokens", {
-                            chars: globalText.length,
-                            tokens: Math.ceil(globalText.length / 4),
+                            chars: draftText.length,
+                            tokens: Math.ceil(draftText.length / 4),
                         })}
                     </span>
+                    {draftText.length > 0 && (
+                        <Btn size="xs" variant="ghost" onClick={() => setDraftText("")}>
+                            {t("Clear")}
+                        </Btn>
+                    )}
                 </div>
-            </SectionCard>
+            </div>
+        );
+    }
 
-            <SectionCard
-                title={t("Per-Agent Prompt Parts")}
-                actions={
-                    <Btn size="xs" variant="primary" disabled={!activeDriver} onClick={saveAgent}>
-                        {t("Save Agent Prompt")}
-                    </Btn>
-                }
-            >
-                <Field label={t("Select Agent Provider")}>
-                    <SelectMenu
-                        className={styles.settingsFullSelect}
-                        value={activeDriverId}
-                        ariaLabel={t("Select Agent Provider")}
-                        options={drivers.map((d) => ({ value: d.id, label: d.name }))}
-                        onChange={(v) =>
-                            setUi({
-                                selectedDriverId: v,
-                                baseDraft: undefined,
-                                appendixDraft: undefined,
-                                disabledSectionsDraft: undefined,
-                            })
-                        }
-                    />
-                </Field>
-                <div className={styles.settingsGrid2}>
-                    <Field label={t("Base System Prompt (optional override)")}>
-                        <Textarea
-                            rows={3}
-                            value={baseText}
-                            placeholder={t(
-                                "Leave empty to use built-in default working guidelines...",
+    return (
+        <div className="h-col" style={{ gap: 20 }}>
+            <section className={styles.flatPane}>
+                <div className={styles.flatPaneHead}>
+                    <div className="h-col" style={{ gap: 2 }}>
+                        <h3 className={styles.flatPaneTitle}>{t("Global Instructions")}</h3>
+                        <span className={styles.muted}>
+                            {t(
+                                "Shared across all agents and projects. Avoid duplicating repository-specific rules here.",
                             )}
-                            onChange={(e) => setUi({ baseDraft: e.target.value })}
-                        />
-                    </Field>
-                    <Field label={t("Agent Appendix")}>
-                        <Textarea
-                            rows={3}
-                            value={appendixText}
-                            placeholder={t(
-                                "Engine-specific instructions (no need to repeat Global Instructions)...",
-                            )}
-                            onChange={(e) => setUi({ appendixDraft: e.target.value })}
-                        />
-                    </Field>
+                        </span>
+                    </div>
+                    <div className={styles.row}>
+                        {globalText.trim() && (
+                            <span className={`${styles.muted} h-mono`}>
+                                {t("~{tokens} tokens", {
+                                    tokens: Math.ceil(globalText.length / 4),
+                                })}
+                            </span>
+                        )}
+                        <Btn
+                            size="xs"
+                            variant={globalText.trim() ? "secondary" : "primary"}
+                            onClick={() => openEditor("global")}
+                        >
+                            {t("Edit")}
+                        </Btn>
+                    </div>
                 </div>
-                <div className="h-col" style={{ gap: 6 }}>
+                {globalText.trim() ? (
+                    <div className={styles.readonlyDoc}>{globalText}</div>
+                ) : (
+                    <div className={styles.muted}>
+                        {t("No global instructions configured yet.")}
+                    </div>
+                )}
+            </section>
+
+            <section className={styles.flatPane}>
+                <div className={styles.flatPaneHead}>
+                    <h3 className={styles.flatPaneTitle}>{t("Per-Agent Prompt Parts")}</h3>
+                    <div style={{ minWidth: 200 }}>
+                        <SelectMenu
+                            className={styles.settingsFullSelect}
+                            value={activeDriverId}
+                            ariaLabel={t("Select Agent Provider")}
+                            options={drivers.map((d) => ({ value: d.id, label: d.name }))}
+                            onChange={(v) => setUi({ selectedDriverId: v })}
+                        />
+                    </div>
+                </div>
+
+                <div className={styles.flatList}>
+                    <div className={styles.flatRow}>
+                        <div className={styles.flatRowMain}>
+                            <div className={styles.row}>
+                                <strong>{t("Base System Prompt (optional override)")}</strong>
+                                {baseText.trim() && (
+                                    <Tag mono>
+                                        {t("~{tokens} tokens", {
+                                            tokens: Math.ceil(baseText.length / 4),
+                                        })}
+                                    </Tag>
+                                )}
+                            </div>
+                            <div className={styles.flatRowPreview}>
+                                {baseText.trim()
+                                    ? baseText
+                                    : t("Using built-in default working guidelines.")}
+                            </div>
+                        </div>
+                        <Btn
+                            size="xs"
+                            variant="secondary"
+                            disabled={!activeDriver}
+                            onClick={() => openEditor("base")}
+                        >
+                            {t("Edit")}
+                        </Btn>
+                    </div>
+
+                    <div className={styles.flatRow}>
+                        <div className={styles.flatRowMain}>
+                            <div className={styles.row}>
+                                <strong>{t("Agent Appendix")}</strong>
+                                {appendixText.trim() && (
+                                    <Tag mono>
+                                        {t("~{tokens} tokens", {
+                                            tokens: Math.ceil(appendixText.length / 4),
+                                        })}
+                                    </Tag>
+                                )}
+                            </div>
+                            <div className={styles.flatRowPreview}>
+                                {appendixText.trim()
+                                    ? appendixText
+                                    : t("No agent appendix configured.")}
+                            </div>
+                        </div>
+                        <Btn
+                            size="xs"
+                            variant="secondary"
+                            disabled={!activeDriver}
+                            onClick={() => openEditor("appendix")}
+                        >
+                            {t("Edit")}
+                        </Btn>
+                    </div>
+                </div>
+
+                <div className="h-col" style={{ gap: 6, marginTop: 4 }}>
                     <span className="h-field-label">{t("Context Module Toggles")}</span>
                     <div className={styles.promptSectionGrid}>
                         {PROMPT_SECTIONS.map(([key, label, desc]) => {
@@ -301,12 +440,16 @@ export function PromptsPanel({
                         })}
                     </div>
                 </div>
-            </SectionCard>
+            </section>
 
-            <SectionCard
-                title={t("Composed Prompt Preview")}
-                subtitle={t("~{tokens} tokens", { tokens: Math.ceil(previewText.length / 4) })}
-                actions={
+            <section className={styles.flatPane}>
+                <div className={styles.flatPaneHead}>
+                    <div className="h-col" style={{ gap: 2 }}>
+                        <h3 className={styles.flatPaneTitle}>{t("Composed Prompt Preview")}</h3>
+                        <span className={`${styles.muted} h-mono`}>
+                            {t("~{tokens} tokens", { tokens: Math.ceil(previewText.length / 4) })}
+                        </span>
+                    </div>
                     <div className={styles.row}>
                         <Segmented
                             value={ui.previewMode}
@@ -325,8 +468,7 @@ export function PromptsPanel({
                             {t("Refresh")}
                         </Btn>
                     </div>
-                }
-            >
+                </div>
                 {threads.length > 0 && (
                     <SelectMenu
                         className={styles.settingsFullSelect}
@@ -342,25 +484,35 @@ export function PromptsPanel({
                 {ui.loadingPreview && effectiveParts.length === 0 ? (
                     <div className={styles.muted}>{t("Loading...")}</div>
                 ) : ui.previewMode === "parts" && effectiveParts.length > 0 ? (
-                    effectiveParts.map((part, i) => (
-                        <div key={`${part.source}:${i}`} className={styles.itemCard}>
-                            <div className="h-between">
-                                <Tag variant="blue" mono>
-                                    {part.source}
-                                </Tag>
-                                <span className={`${styles.muted} h-mono`}>
-                                    {t("~{tokens} tokens", {
-                                        tokens: Math.ceil(part.content.length / 4),
-                                    })}
-                                </span>
+                    <div className={styles.flatList}>
+                        {effectiveParts.map((part, i) => (
+                            <div
+                                key={`${part.source}:${i}`}
+                                className="h-col"
+                                style={{
+                                    gap: 6,
+                                    padding: "10px 0",
+                                    borderBottom: "1px solid var(--border-hairline)",
+                                }}
+                            >
+                                <div className="h-between">
+                                    <Tag variant="blue" mono>
+                                        {part.source}
+                                    </Tag>
+                                    <span className={`${styles.muted} h-mono`}>
+                                        {t("~{tokens} tokens", {
+                                            tokens: Math.ceil(part.content.length / 4),
+                                        })}
+                                    </span>
+                                </div>
+                                <pre className={styles.codePreview}>{part.content}</pre>
                             </div>
-                            <pre className={styles.codePreview}>{part.content}</pre>
-                        </div>
-                    ))
+                        ))}
+                    </div>
                 ) : (
                     <pre className={styles.codePreview}>{previewText || t("(empty)")}</pre>
                 )}
-            </SectionCard>
+            </section>
 
             <details className={styles.skillsDetails}>
                 <summary className={styles.skillsSummary}>
@@ -386,41 +538,51 @@ export function PromptsPanel({
                     {skillList.length === 0 ? (
                         <EmptyState icon={<SparklesIcon size={18} />} title={t("No matches")} />
                     ) : (
-                        skillList.map((sk) => {
-                            const open = ui.openSkill?.name === sk.name;
-                            return (
-                                <div key={`${sk.source}:${sk.name}`} className={styles.itemCard}>
-                                    <div className={styles.itemHead}>
-                                        <button
-                                            type="button"
-                                            className="h-row h-grow"
-                                            onClick={() => toggleSkill(sk.name)}
-                                        >
-                                            <strong className="h-ellipsis">${sk.name}</strong>
-                                            <Tag>{sk.source}</Tag>
-                                        </button>
-                                        <Btn
-                                            size="xs"
-                                            variant="ghost"
-                                            onClick={() => toggleSkill(sk.name)}
-                                        >
-                                            {open ? t("Hide") : t("Details")}
-                                        </Btn>
+                        <div className={styles.flatList}>
+                            {skillList.map((sk) => {
+                                const open = ui.openSkill?.name === sk.name;
+                                return (
+                                    <div
+                                        key={`${sk.source}:${sk.name}`}
+                                        className="h-col"
+                                        style={{
+                                            gap: 6,
+                                            padding: "10px 0",
+                                            borderBottom: "1px solid var(--border-hairline)",
+                                        }}
+                                    >
+                                        <div className={styles.itemHead}>
+                                            <button
+                                                type="button"
+                                                className="h-row h-grow"
+                                                onClick={() => toggleSkill(sk.name)}
+                                            >
+                                                <strong className="h-ellipsis">${sk.name}</strong>
+                                                <Tag>{sk.source}</Tag>
+                                            </button>
+                                            <Btn
+                                                size="xs"
+                                                variant="ghost"
+                                                onClick={() => toggleSkill(sk.name)}
+                                            >
+                                                {open ? t("Hide") : t("Details")}
+                                            </Btn>
+                                        </div>
+                                        {sk.description && (
+                                            <div className={styles.muted}>{sk.description}</div>
+                                        )}
+                                        {open && (
+                                            <pre className={styles.codePreview}>
+                                                {ui.openSkill?.content}
+                                            </pre>
+                                        )}
                                     </div>
-                                    {sk.description && (
-                                        <div className={styles.muted}>{sk.description}</div>
-                                    )}
-                                    {open && (
-                                        <pre className={styles.codePreview}>
-                                            {ui.openSkill?.content}
-                                        </pre>
-                                    )}
-                                </div>
-                            );
-                        })
+                                );
+                            })}
+                        </div>
                     )}
                 </div>
             </details>
-        </>
+        </div>
     );
 }

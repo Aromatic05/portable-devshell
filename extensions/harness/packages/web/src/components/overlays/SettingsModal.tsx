@@ -47,6 +47,7 @@ import {
     Tag,
     Textarea,
 } from "../ui/Primitives.js";
+import { MemoryPanel } from "./settings/MemoryPanel.js";
 import {
     INITIAL_PROJECT_STATE,
     ProjectSettingsEditor,
@@ -136,12 +137,8 @@ interface SettingsUiState {
     readonly loadingInstances: boolean;
     readonly memories: readonly MemoryEntry[];
     readonly loadingMemories: boolean;
-    readonly memQuery: string;
-    readonly memEditId?: string;
-    readonly memKey: string;
-    readonly memTitle: string;
-    readonly memContent: string;
-    readonly memTags: string;
+    readonly titleInstructionsOpen: boolean;
+    readonly titleInstructionsDraft: string;
     readonly prompts: PromptsPanelState;
     readonly provider: ProviderEditorState;
     readonly project: ProjectEditorState;
@@ -154,11 +151,8 @@ const INITIAL_UI: SettingsUiState = {
     loadingInstances: false,
     memories: [],
     loadingMemories: false,
-    memQuery: "",
-    memKey: "",
-    memTitle: "",
-    memContent: "",
-    memTags: "",
+    titleInstructionsOpen: false,
+    titleInstructionsDraft: "",
     prompts: INITIAL_PROMPTS_STATE,
     provider: INITIAL_PROVIDER_STATE,
     project: INITIAL_PROJECT_STATE,
@@ -219,6 +213,7 @@ export function SettingsModal({
     // Switching global nav tab clears project scope so All Projects tabs (Memory, General, etc.) never silently hide records
     const setTab = (tab: SettingsTabId, projectId = "") => {
         if (projectId) setProject((p) => ({ ...p, subTab: "general" }));
+        if (ui.titleInstructionsOpen) patchUi({ titleInstructionsOpen: false });
         client.setSettingsIntent({ tab, ...(projectId ? { projectId } : {}) });
     };
     const setScopedProject = (projectId: string) => {
@@ -279,42 +274,6 @@ export function SettingsModal({
     const requestClose = () =>
         dirty && !ui.confirmDiscardClose ? patchUi({ confirmDiscardClose: true }) : onClose();
     const upd = (patch: Partial<GlobalSettings>) => void run(() => client.settings.update(patch));
-
-    const saveMemory = () => {
-        if (!ui.memKey.trim() || !ui.memContent.trim()) return;
-        const tags = ui.memTags
-            .split(",")
-            .map((x) => x.trim())
-            .filter(Boolean);
-        void run(async () => {
-            await client.memory.upsert({
-                ...(ui.memEditId ? { id: ui.memEditId } : {}),
-                scope: "global",
-                key: ui.memKey.trim(),
-                title: ui.memTitle.trim() || ui.memKey.trim(),
-                content: ui.memContent.trim(),
-                ...(tags.length ? { tags } : {}),
-            });
-            await loadGlobalMemories();
-            patchUi({
-                memEditId: undefined,
-                memKey: "",
-                memTitle: "",
-                memContent: "",
-                memTags: "",
-            });
-        }, t("Memory updated"));
-    };
-
-    const filteredMemories = useMemo(() => {
-        const q = ui.memQuery.trim().toLowerCase();
-        if (!q) return ui.memories;
-        return ui.memories.filter((m) =>
-            `${m.title} ${m.key} ${m.content} ${(m.tags ?? []).join(" ")}`
-                .toLowerCase()
-                .includes(q),
-        );
-    }, [ui.memories, ui.memQuery]);
 
     const searchQ = ui.search.trim().toLowerCase();
     const hits = useMemo<readonly SearchHit[]>(() => {
@@ -652,7 +611,95 @@ export function SettingsModal({
                             />
                         ) : (
                             <>
-                                {activeTab === "general" && (
+                                {activeTab === "general" && ui.titleInstructionsOpen && (
+                                    <div className={styles.editorView}>
+                                        <div className={styles.editorHeader}>
+                                            <Btn
+                                                size="xs"
+                                                variant="ghost"
+                                                icon={<ArrowLeftIcon size={13} />}
+                                                onClick={() =>
+                                                    patchUi({ titleInstructionsOpen: false })
+                                                }
+                                            >
+                                                {t("Back")}
+                                            </Btn>
+                                            <h3 className={styles.editorTitle}>
+                                                {t("Edit Title Instructions")}
+                                            </h3>
+                                            <div className={styles.row}>
+                                                <Btn
+                                                    size="xs"
+                                                    variant="ghost"
+                                                    onClick={() =>
+                                                        patchUi({ titleInstructionsOpen: false })
+                                                    }
+                                                >
+                                                    {t("Cancel")}
+                                                </Btn>
+                                                <Btn
+                                                    size="xs"
+                                                    variant="primary"
+                                                    onClick={() => {
+                                                        const v = ui.titleInstructionsDraft.trim();
+                                                        if (v !== (s.titleInstructions ?? "")) {
+                                                            upd({ titleInstructions: v });
+                                                        }
+                                                        patchUi({ titleInstructionsOpen: false });
+                                                    }}
+                                                >
+                                                    {t("Save")}
+                                                </Btn>
+                                            </div>
+                                        </div>
+                                        <div className={styles.editorBanner}>
+                                            {t(
+                                                "Guides the utility model on thread title style, language, or length. Leave empty for default.",
+                                            )}
+                                        </div>
+                                        <Field
+                                            label={t("Title Generation Instructions")}
+                                            hint={t(
+                                                "Applied automatically whenever a new thread title is generated.",
+                                            )}
+                                        >
+                                            <Textarea
+                                                className={styles.longTextEditor}
+                                                value={ui.titleInstructionsDraft}
+                                                placeholder={t(
+                                                    "e.g. Keep under 6 words, use imperative verbs",
+                                                )}
+                                                onChange={(e) =>
+                                                    patchUi({
+                                                        titleInstructionsDraft: e.target.value,
+                                                    })
+                                                }
+                                            />
+                                        </Field>
+                                        <div className="h-between">
+                                            <span className={`${styles.muted} h-mono`}>
+                                                {t("{chars} chars · ~{tokens} tokens", {
+                                                    chars: ui.titleInstructionsDraft.length,
+                                                    tokens: Math.ceil(
+                                                        ui.titleInstructionsDraft.length / 4,
+                                                    ),
+                                                })}
+                                            </span>
+                                            {ui.titleInstructionsDraft.length > 0 && (
+                                                <Btn
+                                                    size="xs"
+                                                    variant="ghost"
+                                                    onClick={() =>
+                                                        patchUi({ titleInstructionsDraft: "" })
+                                                    }
+                                                >
+                                                    {t("Clear")}
+                                                </Btn>
+                                            )}
+                                        </div>
+                                    </div>
+                                )}
+                                {activeTab === "general" && !ui.titleInstructionsOpen && (
                                     <>
                                         <SectionCard
                                             title={t("General & Defaults")}
@@ -943,19 +990,28 @@ export function SettingsModal({
                                                     "Optional custom guidance appended when generating thread titles.",
                                                 )}
                                                 control={
-                                                    <Input
-                                                        style={{ width: 220 }}
-                                                        placeholder={t(
-                                                            "e.g. Keep under 6 words, use imperative verbs",
-                                                        )}
-                                                        defaultValue={s.titleInstructions ?? ""}
-                                                        key={`ti:${s.titleInstructions ?? ""}`}
-                                                        onBlur={(e) => {
-                                                            const v = e.target.value.trim();
-                                                            if (v !== (s.titleInstructions ?? ""))
-                                                                upd({ titleInstructions: v });
-                                                        }}
-                                                    />
+                                                    <div className={styles.row}>
+                                                        <span
+                                                            className={`${styles.muted} h-ellipsis`}
+                                                            style={{ maxWidth: 180 }}
+                                                        >
+                                                            {s.titleInstructions?.trim() ||
+                                                                t("Default")}
+                                                        </span>
+                                                        <Btn
+                                                            size="xs"
+                                                            variant="secondary"
+                                                            onClick={() =>
+                                                                patchUi({
+                                                                    titleInstructionsOpen: true,
+                                                                    titleInstructionsDraft:
+                                                                        s.titleInstructions ?? "",
+                                                                })
+                                                            }
+                                                        >
+                                                            {t("Edit")}
+                                                        </Btn>
+                                                    </div>
                                                 }
                                             />
                                             <SettingRow
@@ -1186,151 +1242,13 @@ export function SettingsModal({
                                 )}
 
                                 {activeTab === "memory" && (
-                                    <SectionCard
-                                        title={t("Memory")}
-                                        subtitle={`${filteredMemories.length} / ${ui.memories.length}`}
-                                        actions={
-                                            <Btn
-                                                size="xs"
-                                                icon={<RefreshIcon size={12} />}
-                                                disabled={ui.loadingMemories}
-                                                onClick={() => void loadGlobalMemories()}
-                                            >
-                                                {t("Refresh")}
-                                            </Btn>
-                                        }
-                                    >
-                                        <SearchBox
-                                            value={ui.memQuery}
-                                            placeholder={t("Search memory keys, content, tags...")}
-                                            onChange={(memQuery) => patchUi({ memQuery })}
-                                        />
-                                        <div className={styles.settingsGrid2}>
-                                            <Input
-                                                placeholder={t("Key")}
-                                                value={ui.memKey}
-                                                onChange={(e) =>
-                                                    patchUi({ memKey: e.target.value })
-                                                }
-                                            />
-                                            <Input
-                                                placeholder={t("Title")}
-                                                value={ui.memTitle}
-                                                onChange={(e) =>
-                                                    patchUi({ memTitle: e.target.value })
-                                                }
-                                            />
-                                        </div>
-                                        <Input
-                                            placeholder={t("Tags (comma separated)")}
-                                            value={ui.memTags}
-                                            onChange={(e) => patchUi({ memTags: e.target.value })}
-                                        />
-                                        <Textarea
-                                            rows={2}
-                                            placeholder={t("Details persisted for agents...")}
-                                            value={ui.memContent}
-                                            onChange={(e) =>
-                                                patchUi({ memContent: e.target.value })
-                                            }
-                                        />
-                                        <div className="h-between">
-                                            {ui.memEditId ? (
-                                                <Btn
-                                                    size="xs"
-                                                    variant="ghost"
-                                                    onClick={() =>
-                                                        patchUi({
-                                                            memEditId: undefined,
-                                                            memKey: "",
-                                                            memTitle: "",
-                                                            memContent: "",
-                                                            memTags: "",
-                                                        })
-                                                    }
-                                                >
-                                                    {t("Cancel")}
-                                                </Btn>
-                                            ) : (
-                                                <span />
-                                            )}
-                                            <Btn size="xs" variant="primary" onClick={saveMemory}>
-                                                {t("Save Memory")}
-                                            </Btn>
-                                        </div>
-                                        {ui.loadingMemories && ui.memories.length === 0 ? (
-                                            <div className={styles.muted}>{t("Loading...")}</div>
-                                        ) : filteredMemories.length === 0 ? (
-                                            <div className={styles.muted}>
-                                                {t("No saved memories match this filter.")}
-                                            </div>
-                                        ) : (
-                                            filteredMemories.map((m) => (
-                                                <div key={m.id} className={styles.itemCard}>
-                                                    <div className={styles.itemHead}>
-                                                        <span
-                                                            className={styles.row}
-                                                            style={{
-                                                                flexWrap: "wrap",
-                                                                minWidth: 0,
-                                                            }}
-                                                        >
-                                                            <strong>{m.title}</strong>
-                                                            <Tag mono>{m.key}</Tag>
-                                                        </span>
-                                                        <div className={styles.row}>
-                                                            <Btn
-                                                                size="xs"
-                                                                variant="ghost"
-                                                                onClick={() =>
-                                                                    patchUi({
-                                                                        memEditId: m.id,
-                                                                        memKey: m.key,
-                                                                        memTitle: m.title,
-                                                                        memContent: m.content,
-                                                                        memTags: (
-                                                                            m.tags ?? []
-                                                                        ).join(", "),
-                                                                    })
-                                                                }
-                                                            >
-                                                                {t("Edit")}
-                                                            </Btn>
-                                                            <ConfirmButton
-                                                                iconOnly
-                                                                onConfirm={() =>
-                                                                    void run(async () => {
-                                                                        await client.memory.delete({
-                                                                            memoryId: m.id,
-                                                                        });
-                                                                        patchUi({
-                                                                            memories:
-                                                                                ui.memories.filter(
-                                                                                    (x) =>
-                                                                                        x.id !==
-                                                                                        m.id,
-                                                                                ),
-                                                                        });
-                                                                    })
-                                                                }
-                                                            />
-                                                        </div>
-                                                    </div>
-                                                    <div className={styles.muted}>{m.content}</div>
-                                                    {m.tags && m.tags.length > 0 && (
-                                                        <div
-                                                            className={styles.row}
-                                                            style={{ flexWrap: "wrap", gap: 4 }}
-                                                        >
-                                                            {m.tags.map((tg) => (
-                                                                <Tag key={tg}>#{tg}</Tag>
-                                                            ))}
-                                                        </div>
-                                                    )}
-                                                </div>
-                                            ))
-                                        )}
-                                    </SectionCard>
+                                    <MemoryPanel
+                                        scope="global"
+                                        memories={ui.memories}
+                                        loading={ui.loadingMemories}
+                                        onReload={loadGlobalMemories}
+                                        onChangeMemories={(memories) => patchUi({ memories })}
+                                    />
                                 )}
 
                                 {activeTab === "environments" && (

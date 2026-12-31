@@ -565,6 +565,11 @@ export function BotsView({
                             {botSessions.length === 0 ? (
                                 <div className={shell.botsEmpty}>
                                     <p className={shell.botsEmptyTitle}>{t("No sessions yet")}</p>
+                                    <p className={shell.botsEmptyDesc}>
+                                        {t(
+                                            "Create a bot session to run autonomous tasks or bind it to a messaging channel.",
+                                        )}
+                                    </p>
                                     <Btn
                                         variant="primary"
                                         icon={<PlusIcon size={13} />}
@@ -601,8 +606,16 @@ export function BotsView({
                                         return (
                                             <div
                                                 key={s.id}
+                                                role="button"
+                                                tabIndex={0}
                                                 className={shell.botsFlatRow}
                                                 onClick={() => openEditSession(s.id)}
+                                                onKeyDown={(e) => {
+                                                    if (e.key === "Enter" || e.key === " ") {
+                                                        e.preventDefault();
+                                                        openEditSession(s.id);
+                                                    }
+                                                }}
                                             >
                                                 <div className={shell.botsFlatMain}>
                                                     <span className={shell.botsFlatTitle}>
@@ -660,6 +673,11 @@ export function BotsView({
                                     <p className={shell.botsEmptyTitle}>
                                         {t("No channels configured yet")}
                                     </p>
+                                    <p className={shell.botsEmptyDesc}>
+                                        {t(
+                                            "Connect Telegram or an HTTP webhook to route external messages into a bot session.",
+                                        )}
+                                    </p>
                                     <Btn
                                         variant="primary"
                                         icon={<PlusIcon size={13} />}
@@ -676,8 +694,16 @@ export function BotsView({
                                         return (
                                             <div
                                                 key={bot.id}
+                                                role="button"
+                                                tabIndex={0}
                                                 className={shell.botsFlatRow}
                                                 onClick={() => openEditChannel(bot)}
+                                                onKeyDown={(e) => {
+                                                    if (e.key === "Enter" || e.key === " ") {
+                                                        e.preventDefault();
+                                                        openEditChannel(bot);
+                                                    }
+                                                }}
                                             >
                                                 <div className={shell.botsFlatMain}>
                                                     <div className={shell.botsFlatTitleRow}>
@@ -747,7 +773,10 @@ export function BotsView({
                             </div>
 
                             <div className={shell.botsFormGrid}>
-                                <Field label={t("Name")}>
+                                <Field
+                                    label={t("Name")}
+                                    hint={t("Display name shown in the Bots list and sidebar.")}
+                                >
                                     <Input
                                         value={sessDraft.name}
                                         placeholder={t("Release Monitor Bot")}
@@ -757,7 +786,12 @@ export function BotsView({
                                         }}
                                     />
                                 </Field>
-                                <Field label={t("Workspace")}>
+                                <Field
+                                    label={t("Workspace")}
+                                    hint={t(
+                                        "Project directory for this session. Scratch uses an isolated temporary workspace.",
+                                    )}
+                                >
                                     <SelectMenu
                                         value={sessDraft.projectId}
                                         options={projectOptions}
@@ -767,7 +801,10 @@ export function BotsView({
                                         }}
                                     />
                                 </Field>
-                                <Field label={t("Driver")}>
+                                <Field
+                                    label={t("Driver")}
+                                    hint={t("Agent provider used to execute turns.")}
+                                >
                                     <SelectMenu
                                         value={sessDraft.driverId}
                                         options={driverOptions}
@@ -781,7 +818,10 @@ export function BotsView({
                                         }}
                                     />
                                 </Field>
-                                <Field label={t("Default Model")}>
+                                <Field
+                                    label={t("Default Model")}
+                                    hint={t("Leave as default to inherit the provider's model.")}
+                                >
                                     <SelectMenu
                                         value={sessDraft.model}
                                         options={modelOptions}
@@ -791,7 +831,12 @@ export function BotsView({
                                         }}
                                     />
                                 </Field>
-                                <Field label={t("Permission Profile")}>
+                                <Field
+                                    label={t("Permission Profile")}
+                                    hint={t(
+                                        "Controls whether tool calls run automatically or pause for approval.",
+                                    )}
+                                >
                                     <SelectMenu
                                         value={sessDraft.approval}
                                         options={approvalOptions}
@@ -803,19 +848,32 @@ export function BotsView({
                                 </Field>
                             </div>
 
-                            <Field label={t("Prompt (optional)")}>
-                                <Textarea
-                                    rows={3}
-                                    value={sessDraft.prompt}
-                                    placeholder={t(
-                                        "You are an autonomous assistant monitoring repository health...",
+                            <div className={shell.botsDetailSection}>
+                                <Field
+                                    label={t("Prompt (optional)")}
+                                    hint={t(
+                                        "Optional system prompt or persona injected on every turn of this bot session.",
                                     )}
-                                    onChange={(e) => {
-                                        setSavedNotice(false);
-                                        setSessDraft((p) => ({ ...p, prompt: e.target.value }));
-                                    }}
-                                />
-                            </Field>
+                                >
+                                    <Textarea
+                                        className={shell.botsPromptEditor}
+                                        value={sessDraft.prompt}
+                                        placeholder={t(
+                                            "You are an autonomous assistant monitoring repository health...",
+                                        )}
+                                        onChange={(e) => {
+                                            setSavedNotice(false);
+                                            setSessDraft((p) => ({ ...p, prompt: e.target.value }));
+                                        }}
+                                    />
+                                </Field>
+                                <span className={`${shell.botsFlatMeta} h-mono`}>
+                                    {t("{chars} chars · ~{tokens} tokens", {
+                                        chars: sessDraft.prompt.length,
+                                        tokens: Math.ceil(sessDraft.prompt.length / 4),
+                                    })}
+                                </span>
+                            </div>
 
                             {editingSession && (
                                 <div className={shell.botsDetailSection}>
@@ -908,7 +966,10 @@ export function BotsView({
                             </div>
 
                             <div className={shell.botsFormGrid}>
-                                <Field label={t("Name")}>
+                                <Field
+                                    label={t("Name")}
+                                    hint={t("Display name for this messaging channel.")}
+                                >
                                     <Input
                                         value={chanDraft.name}
                                         placeholder="Telegram Bot"
@@ -918,7 +979,12 @@ export function BotsView({
                                         }}
                                     />
                                 </Field>
-                                <Field label={t("Platform")}>
+                                <Field
+                                    label={t("Platform")}
+                                    hint={t(
+                                        "Transport protocol used to send and receive messages.",
+                                    )}
+                                >
                                     <SelectMenu
                                         value={chanDraft.platform}
                                         disabled={Boolean(editingChannel)}
@@ -935,7 +1001,12 @@ export function BotsView({
 
                                 {chanDraft.platform === "telegram" ? (
                                     <>
-                                        <Field label="Bot Token">
+                                        <Field
+                                            label="Bot Token"
+                                            hint={t(
+                                                "Token issued by @BotFather. Leave blank when editing to keep the current token.",
+                                            )}
+                                        >
                                             <Input
                                                 type="password"
                                                 dir="ltr"
@@ -954,7 +1025,12 @@ export function BotsView({
                                                 }}
                                             />
                                         </Field>
-                                        <Field label="API Base URL">
+                                        <Field
+                                            label="API Base URL"
+                                            hint={t(
+                                                "Optional custom Telegram Bot API endpoint. Leave blank for the official API.",
+                                            )}
+                                        >
                                             <Input
                                                 dir="ltr"
                                                 value={chanDraft.apiBaseUrl}
@@ -971,7 +1047,12 @@ export function BotsView({
                                     </>
                                 ) : (
                                     <>
-                                        <Field label={t("Outbound Webhook URL")}>
+                                        <Field
+                                            label={t("Outbound Webhook URL")}
+                                            hint={t(
+                                                "Endpoint receiving outgoing bot replies via HTTP POST.",
+                                            )}
+                                        >
                                             <Input
                                                 dir="ltr"
                                                 value={chanDraft.outboundUrl}
@@ -985,7 +1066,12 @@ export function BotsView({
                                                 }}
                                             />
                                         </Field>
-                                        <Field label={t("Shared Secret (env var or value)")}>
+                                        <Field
+                                            label={t("Shared Secret (env var or value)")}
+                                            hint={t(
+                                                "Used to sign and verify webhook requests. Supports $ENV_VAR or a literal value.",
+                                            )}
+                                        >
                                             <Input
                                                 type="password"
                                                 dir="ltr"
@@ -1025,6 +1111,11 @@ export function BotsView({
 
                             <div className={shell.botsDetailSection}>
                                 <span className={shell.botsSectionLabel}>{t("Bound Session")}</span>
+                                <span className={shell.botsFlatMeta}>
+                                    {t(
+                                        "Incoming messages from this channel are routed to the selected bot session.",
+                                    )}
+                                </span>
                                 <div className={shell.botsBindRow}>
                                     <div className={shell.botsBindSelect}>
                                         <SelectMenu
