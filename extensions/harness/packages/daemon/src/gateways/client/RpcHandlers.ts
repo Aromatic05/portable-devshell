@@ -34,16 +34,17 @@ import {
     type ChangeBus,
     type Store,
 } from "../../base/index.js";
-import type {
-    AutomationDispatchInput,
-    AutomationDomain,
+import {
+    sanitizeTrigger,
+    type AutomationDispatchInput,
+    type AutomationDomain,
 } from "../../domains/automation/AutomationDomain.js";
 import type { BoardDomain } from "../../domains/board/BoardDomain.js";
-import type { ChannelDomain } from "../../domains/channel/ChannelDomain.js";
+import { sanitizeBot, type ChannelDomain } from "../../domains/channel/ChannelDomain.js";
 import type { InboxDomain } from "../../domains/inbox/InboxDomain.js";
 import type { MemoryDomain } from "../../domains/memory/MemoryDomain.js";
 import type { ProjectDomain } from "../../domains/project/ProjectDomain.js";
-import type { ProviderDomain } from "../../domains/provider/ProviderDomain.js";
+import { sanitizeDriver, type ProviderDomain } from "../../domains/provider/ProviderDomain.js";
 import type { ReviewDomain } from "../../domains/review/ReviewDomain.js";
 import type { SessionDomain } from "../../domains/session/SessionDomain.js";
 import type { SettingsPolicyDomain } from "../../domains/settings/SettingsPolicyDomain.js";
@@ -321,7 +322,7 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
             >[]
         ).map(rowToThread),
         inbox: inbox.list(),
-        drivers: providers.listDrivers(),
+        drivers: providers.listDrivers().map(sanitizeDriver),
         favoriteModels: providers.listFavoriteModels(),
         quotas: providers.listQuotas(),
         settings: settings.getSettings(),
@@ -720,8 +721,17 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
 
     // ─── Providers ───────────────────────────────────────────────────────────
 
-    m("providers.create", (p) => providers.createDriver(reqFields(p, ["name", "kind"])));
-    m("providers.update", patchBy("driverInstanceId", providers.updateDriver.bind(providers)));
+    m("providers.create", (p) =>
+        sanitizeDriver(providers.createDriver(reqFields(p, ["name", "kind"]))),
+    );
+    m(
+        "providers.update",
+        patchBy("driverInstanceId", (id, patch) =>
+            sanitizeDriver(
+                providers.updateDriver(id, patch as Parameters<ProviderDomain["updateDriver"]>[1]),
+            ),
+        ),
+    );
     m("providers.delete", delBy("driverInstanceId", providers.deleteDriver.bind(providers)));
     m("providers.refreshModels", (p, ctx) =>
         providers.refreshModels(rpcReqStr(p, "driverInstanceId"), ctx.signal),
@@ -1136,10 +1146,11 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
 
     // ─── Automation, Channels, Search & Export ───────────────────────────────
     q("automation.listTriggers", (p) =>
-        automation.listTriggers(pickOpt(p, ["sessionId"], ["limit"])),
+        automation.listTriggers(pickOpt(p, ["sessionId"], ["limit"])).map(sanitizeTrigger),
     );
     m("automation.createTrigger", (p) =>
-        automation.createTrigger(
+        sanitizeTrigger(
+            automation.createTrigger(
             pickOpt(
                 p,
                 ["threadId", "deliveryMode", "callbackSecret", "taskId"],
@@ -1155,15 +1166,30 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
                     callbackToken: optRaw(p, "callbackToken"),
                 },
             ),
+            ),
         ),
     );
-    m("automation.updateTrigger", patchBy("triggerId", automation.updateTrigger.bind(automation)));
+    m(
+        "automation.updateTrigger",
+        patchBy("triggerId", (id, patch) =>
+            sanitizeTrigger(
+                automation.updateTrigger(
+                    id,
+                    patch as Parameters<AutomationDomain["updateTrigger"]>[1],
+                ),
+            ),
+        ),
+    );
     m("automation.deleteTrigger", delBy("triggerId", automation.deleteTrigger.bind(automation)));
     m("automation.fireTrigger", (p) => {
         const triggerId = rpcReqStr(p, "triggerId");
         const trigger = automation.getTrigger(triggerId) ?? notFound("Trigger", triggerId);
         if (trigger.kind === "callback" && trigger.callbackToken) {
-            return { fired: automation.handleCallback(trigger.callbackToken).ok };
+            return {
+                fired: automation.handleCallback(trigger.callbackToken, undefined, {
+                    skipSecretCheck: true,
+                }).ok,
+            };
         }
         const firedAt = new Date().toISOString();
         const updated = commitDomainTx(store, bus, "automation", "trigger.fired", () => {
@@ -1194,9 +1220,16 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
         return { fired: true };
     });
 
-    q("channels.listBots", () => channels.listBots());
-    m("channels.createBot", (p) => channels.createBot(reqFields(p, ["name", "platform"])));
-    m("channels.updateBot", patchBy("botId", channels.updateBot.bind(channels)));
+    q("channels.listBots", () => channels.listBots().map(sanitizeBot));
+    m("channels.createBot", (p) =>
+        sanitizeBot(channels.createBot(reqFields(p, ["name", "platform"]))),
+    );
+    m(
+        "channels.updateBot",
+        patchBy("botId", (id, patch) =>
+            sanitizeBot(channels.updateBot(id, patch as Parameters<ChannelDomain["updateBot"]>[1])),
+        ),
+    );
     m("channels.deleteBot", delBy("botId", channels.deleteBot.bind(channels)));
     m("channels.testBot", (p, ctx) => channels.testBot(rpcReqStr(p, "botId"), ctx.signal));
     q("channels.getPersona", (p) => channels.getPersona(rpcReqStr(p, "sessionId")) ?? null);

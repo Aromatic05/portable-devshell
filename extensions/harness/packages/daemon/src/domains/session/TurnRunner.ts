@@ -37,6 +37,7 @@ import type { ProjectedSync } from "./ProjectedSync.js";
 import { ev, newId, settleElapsedMs, type SessionStore } from "./SessionStore.js";
 
 const NATIVE_SPAWN_TOOLS = new Set(["agent", "task", "spawn_agent", "collab", "subagent"]);
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 export interface SendMessageResult {
     readonly sessionId: string;
@@ -244,10 +245,15 @@ export class TurnRunner {
         this.clearTimerForThread(threadId);
         const delayMs = Math.max(0, Date.parse(resetAtIso) - this.deps.s.nowFn().getTime());
         if (!Number.isFinite(delayMs)) return;
+        const waitMs = Math.min(delayMs, MAX_TIMEOUT_MS);
         const timer = setTimeout(() => {
             this.autoResumeTimers.delete(threadId);
+            if (Date.parse(resetAtIso) > this.deps.s.nowFn().getTime() + 1000) {
+                this.scheduleUsageLimitResume(threadId, resetAtIso);
+                return;
+            }
             void this.drainNextQueuedTurn(threadId);
-        }, delayMs);
+        }, waitMs);
         timer.unref();
         this.autoResumeTimers.set(threadId, timer);
     }

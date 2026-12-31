@@ -82,13 +82,30 @@ function isJsonRpcRequest(value: unknown): value is JsonRpcRequest {
     return id === undefined || id === null || typeof id === "string" || typeof id === "number";
 }
 
+function collectPathStrings(value: unknown, out: string[]): void {
+    if (typeof value === "string" && value.trim()) {
+        out.push(value.trim());
+    } else if (Array.isArray(value)) {
+        for (const entry of value) collectPathStrings(entry, out);
+    } else if (isObjectRecord(value)) {
+        for (const key of ["path", "filePath", "targetPath", "cwd"]) {
+            collectPathStrings(value[key], out);
+        }
+    }
+}
+
 function isPathOutsideWorkspace(workspacePath: string | undefined, input: JsonValue): boolean {
     if (!workspacePath || !isObjectRecord(input)) return false;
-    const raw = input.path ?? input.filePath ?? input.targetPath ?? input.cwd;
-    if (typeof raw !== "string" || !raw.trim().startsWith("/")) return false;
+    const candidates: string[] = [];
+    for (const key of ["path", "filePath", "targetPath", "cwd", "paths", "files"]) {
+        collectPathStrings(input[key], candidates);
+    }
+    if (candidates.length === 0) return false;
     const ws = resolve(workspacePath);
-    const target = resolve(raw.trim());
-    return target !== ws && !target.startsWith(`${ws}${sep}`);
+    return candidates.some((raw) => {
+        const target = resolve(ws, raw);
+        return target !== ws && !target.startsWith(`${ws}${sep}`);
+    });
 }
 
 function signatureOfListing(listing: ScopeToolListing): string {
@@ -434,7 +451,9 @@ export class McpGateway {
         const url = new URL(req.url ?? "/mcp/bridge", `http://${req.headers.host ?? "127.0.0.1"}`);
         const method = (req.method ?? "GET").toUpperCase();
         const controller = new AbortController();
-        req.on("close", () => controller.abort());
+        res.on("close", () => {
+            if (!res.writableEnded) controller.abort();
+        });
 
         const headers = new Headers();
         for (const [key, val] of Object.entries(req.headers)) {

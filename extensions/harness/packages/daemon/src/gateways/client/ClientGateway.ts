@@ -80,6 +80,46 @@ const ACTIVE_ATTACHMENT_MIMES = new Set([
     "application/javascript",
 ]);
 
+const DEFAULT_ATTACHMENT_MAX_BYTES = 50 * 1024 * 1024;
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+function isAllowedLocalOrigin(origin: string | undefined, hostHeader: string | undefined): boolean {
+    if (!origin) return true;
+    try {
+        const parsed = new URL(origin);
+        if (hostHeader && parsed.host.toLowerCase() === hostHeader.toLowerCase()) return true;
+        return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+    } catch {
+        return false;
+    }
+}
+
+function readCallbackSecret(headers: Headers): string | undefined {
+    const direct =
+        headers.get("x-callback-secret")?.trim() || headers.get("x-webhook-secret")?.trim();
+    if (direct) return direct;
+    const auth = headers.get("authorization")?.trim();
+    return auth?.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() || undefined : undefined;
+}
+
+async function readBoundedBody(req: Request, maxBytes: number): Promise<Uint8Array> {
+    const reader = req.body?.getReader();
+    if (!reader) return new Uint8Array(0);
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > maxBytes) {
+            await reader.cancel().catch(() => {});
+            throw new Error(`Attachment exceeds maximum size of ${maxBytes} bytes`);
+        }
+        chunks.push(value);
+    }
+    return Buffer.concat(chunks, total);
+}
+
 const normalizePrefix = (raw: string | string[] | null | undefined): string => {
     const s = (Array.isArray(raw) ? raw[0] : raw)?.trim() ?? "";
     return !s || s === "/" ? "" : (s.startsWith("/") ? s : `/${s}`).replace(/\/+$/u, "");
@@ -222,6 +262,8 @@ export class ClientGateway {
     private readonly rpcClients = new Set<WebSocket>();
     private readonly terminalClients = new Set<WebSocket>();
     private readonly inflightRpc = new Set<AbortController>();
+    private readonly rpcAbortBySocket = new WeakMap<WebSocket, Set<AbortController>>();
+    private readonly attachmentMaxBytes: number;
     private unsubChanges?: () => void;
     private unsubTransient?: () => void;
 
@@ -234,6 +276,7 @@ export class ClientGateway {
         this.domains = options.domains;
         this.bus = options.domains.bus;
         this.onDrain = options.onDrain;
+        this.attachmentMaxBytes = options.attachmentMaxBytes ?? DEFAULT_ATTACHMENT_MAX_BYTES;
         this.attachments = new AttachmentStore({
             dir: options.attachmentsDir,
             ...(options.attachmentMaxBytes !== undefined
@@ -397,6 +440,18 @@ export class ClientGateway {
             if (this.draining) return errJson(c, "daemon.draining", "Daemon is draining", 503);
             try {
                 const ct = c.req.header("content-type") ?? "";
+                const cl = Number(c.req.header("content-length"));
+                const maxAllowed = ct.includes("multipart/form-data")
+                    ? this.attachmentMaxBytes + 65_536
+                    : this.attachmentMaxBytes;
+                if (Number.isFinite(cl) && cl > maxAllowed) {
+                    return errJson(
+                        c,
+                        "attachments.upload_failed",
+                        `Attachment exceeds maximum size of ${this.attachmentMaxBytes} bytes`,
+                        413,
+                    );
+                }
                 let name = c.req.header("x-filename")?.trim() || "attachment.bin";
                 let mimeType = ct.split(";")[0]?.trim() || "application/octet-stream";
                 let data: Uint8Array;
@@ -405,12 +460,20 @@ export class ClientGateway {
                     if (!(file instanceof Blob)) {
                         return errJson(c, "attachments.missing_file", "Field 'file' required", 400);
                     }
+                    if (file.size > this.attachmentMaxBytes) {
+                        return errJson(
+                            c,
+                            "attachments.upload_failed",
+                            `Attachment exceeds maximum size of ${this.attachmentMaxBytes} bytes`,
+                            413,
+                        );
+                    }
                     const named = file as Blob & { readonly name?: string };
                     if (typeof named.name === "string" && named.name.trim()) name = named.name;
                     mimeType = file.type || "application/octet-stream";
                     data = new Uint8Array(await file.arrayBuffer());
                 } else {
-                    data = new Uint8Array(await c.req.arrayBuffer());
+                    data = await readBoundedBody(c.req.raw, this.attachmentMaxBytes);
                 }
                 return c.json(await this.attachments.save({ name, mimeType, data }), 201);
             } catch (error) {
@@ -462,29 +525,23 @@ export class ClientGateway {
             return c.json(res, res.status as 200 | 202 | 400 | 401 | 404 | 409 | 503);
         });
 
-        const handleCallback = async (c: Context) => {
+        app.post("/api/callbacks/:callbackId", async (c: Context) => {
             if (this.draining) return c.json({ ok: false, error: "daemon.draining" }, 503);
             let payload: JsonValue | undefined;
-            if (c.req.method === "GET") {
-                const qObj: Record<string, JsonValue> = {};
-                new URL(c.req.url).searchParams.forEach((v, k) => (qObj[k] = v));
-                if (Object.keys(qObj).length > 0) payload = qObj;
-            } else {
-                try {
-                    const raw = await c.req.text();
-                    if (raw.trim()) payload = JSON.parse(raw) as JsonValue;
-                } catch {
-                    return c.json({ ok: false, error: "Invalid JSON callback body" }, 400);
-                }
+            try {
+                const raw = await c.req.text();
+                if (raw.trim()) payload = JSON.parse(raw) as JsonValue;
+            } catch {
+                return c.json({ ok: false, error: "Invalid JSON callback body" }, 400);
             }
+            const secret = readCallbackSecret(c.req.raw.headers);
             const res = this.domains.automation.handleCallback(
                 c.req.param("callbackId") ?? "",
                 payload,
+                secret ? { secret } : undefined,
             );
-            return c.json(res, res.status as 200 | 202 | 400 | 404 | 409 | 503);
-        };
-        app.get("/api/callbacks/:callbackId", handleCallback);
-        app.post("/api/callbacks/:callbackId", handleCallback);
+            return c.json(res, res.status as 200 | 202 | 400 | 401 | 404 | 409 | 503);
+        });
 
         app.get("*", (c) => this.serveWebStatic(c.req.raw));
         return app;
@@ -565,6 +622,8 @@ export class ClientGateway {
             if (!provided || !safeTokenEquals(this.token, provided)) {
                 return rejectUpgrade(socket, 401, "Unauthorized");
             }
+        } else if (!isAllowedLocalOrigin(req.headers.origin, req.headers.host)) {
+            return rejectUpgrade(socket, 403, "Forbidden origin");
         }
         const path = resolvedPath(url.pathname, req.headers["x-forwarded-prefix"]);
         if (path === "/rpc") {
@@ -580,7 +639,13 @@ export class ClientGateway {
 
     private attachRpcSocket(ws: WebSocket): void {
         this.rpcClients.add(ws);
-        ws.on("close", () => this.rpcClients.delete(ws));
+        const inflight = new Set<AbortController>();
+        this.rpcAbortBySocket.set(ws, inflight);
+        ws.on("close", () => {
+            this.rpcClients.delete(ws);
+            for (const ctrl of inflight) ctrl.abort();
+            inflight.clear();
+        });
         ws.on("error", () => this.rpcClients.delete(ws));
         ws.on("message", (raw) => void this.handleRpcMessage(ws, raw));
     }
@@ -605,8 +670,8 @@ export class ClientGateway {
 
         const ctrl = new AbortController();
         this.inflightRpc.add(ctrl);
-        const onClose = () => ctrl.abort();
-        ws.once("close", onClose);
+        const socketInflight = this.rpcAbortBySocket.get(ws);
+        socketInflight?.add(ctrl);
 
         let response: RpcResponseEnvelope;
         try {
@@ -623,7 +688,7 @@ export class ClientGateway {
         } catch (error) {
             response = { type: "res", id: env.id, ok: false, error: toRpcErrorShape(error).error };
         } finally {
-            ws.off("close", onClose);
+            socketInflight?.delete(ctrl);
             this.inflightRpc.delete(ctrl);
         }
         safeWsSend(ws, JSON.stringify(response));

@@ -207,6 +207,19 @@ const rowToBot = (r: Record<string, unknown>): BotRecord => ({
     updatedAt: String(r.updated_at),
 });
 
+const BOT_SECRET_KEYS = new Set(["token", "botToken", "secret", "webhookSecret", "secretToken"]);
+
+export function sanitizeBot(bot: BotRecord): BotRecord {
+    const cleanConfig: Record<string, JsonValue> = {};
+    for (const [key, val] of Object.entries(bot.config)) {
+        if (BOT_SECRET_KEYS.has(key) && typeof val === "string" && !/^[A-Z][A-Z0-9_]+$/u.test(val)) {
+            continue;
+        }
+        cleanConfig[key] = val;
+    }
+    return { ...bot, config: cleanConfig };
+}
+
 const rowToPersona = (r: Record<string, unknown>): SessionPersona =>
     compactObject({
         sessionId: String(r.session_id),
@@ -492,20 +505,12 @@ export class ChannelDomain {
                 readConfigStr(bot.config, ["apiBaseUrl", "apiRoot"]) || "https://api.telegram.org";
             let parsedBase: URL;
             try {
-                parsedBase = new URL(rawApiBase);
-            } catch {
+                parsedBase = (await assertSafeUrl(rawApiBase)).url;
+            } catch (error) {
                 return {
                     botId: bot.id,
                     ok: false,
-                    detail: `Invalid Telegram API base URL: ${rawApiBase}`,
-                    status: "invalid_url",
-                };
-            }
-            if (parsedBase.protocol !== "http:" && parsedBase.protocol !== "https:") {
-                return {
-                    botId: bot.id,
-                    ok: false,
-                    detail: `Unsupported Telegram API URL protocol "${parsedBase.protocol}"`,
+                    detail: Errors.message(error),
                     status: "invalid_url",
                 };
             }

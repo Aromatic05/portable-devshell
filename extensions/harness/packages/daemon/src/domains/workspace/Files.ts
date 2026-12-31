@@ -67,6 +67,23 @@ export function resolveTargetPath(isLocal: boolean, root: string, targetPath?: s
     return candidate;
 }
 
+async function assertRealPathInside(
+    absRoot: string,
+    absPath: string,
+    allowMissingLeaf = false,
+): Promise<void> {
+    const realRoot = await realpath(absRoot).catch(() => absRoot);
+    const realTarget = await realpath(absPath).catch(async () => {
+        if (!allowMissingLeaf) return undefined;
+        return realpath(dirname(absPath)).catch(() => undefined);
+    });
+    if (!realTarget) return;
+    const rel = relative(realRoot, realTarget);
+    if (rel.startsWith("..") || isAbsolute(rel)) {
+        throw new Error(`Path "${absPath}" escapes workspace root "${absRoot}" via symlink.`);
+    }
+}
+
 /**
  * Ensures `dirPath` exists on local or remote instances using an existing parent `cwd`
  * (never a nonexistent target path) and fails loudly on non-zero exit.
@@ -274,6 +291,7 @@ export async function listWorkspaceFiles(
     if (pool.isLocalInstance(target.instance)) {
         const absRoot = resolve(target.path);
         const dirPath = resolveTargetPath(true, absRoot, relPath);
+        await assertRealPathInside(absRoot, dirPath);
         const dirents = await readdir(dirPath, { withFileTypes: true });
         const entries: WorkspaceFileEntry[] = [];
         for (const entry of dirents) {
@@ -326,6 +344,7 @@ export async function readWorkspaceFile(
     if (pool.isLocalInstance(target.instance)) {
         const absRoot = resolve(target.path);
         const absPath = resolveTargetPath(true, absRoot, filePath);
+        await assertRealPathInside(absRoot, absPath);
         const raw = await fsReadFile(absPath);
         const truncated = raw.byteLength > maxBytes;
         return {
@@ -375,6 +394,7 @@ export async function writeWorkspaceFile(
     if (pool.isLocalInstance(target.instance)) {
         const absRoot = resolve(target.path);
         const absPath = resolveTargetPath(true, absRoot, filePath);
+        await assertRealPathInside(absRoot, absPath, true);
         const parent = dirname(absPath);
         if (createParents) await mkdir(parent, { recursive: true });
         const tmpPath = join(parent, `.harness-tmp-${randomUUID()}`);

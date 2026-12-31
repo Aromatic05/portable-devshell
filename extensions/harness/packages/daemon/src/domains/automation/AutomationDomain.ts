@@ -221,6 +221,12 @@ const rowToTrigger = (r: Record<string, unknown>): TriggerRecord =>
         updatedAt: String(r.updated_at),
     }) as TriggerRecord;
 
+export function sanitizeTrigger(trigger: TriggerRecord): TriggerRecord {
+    if (!trigger.callbackSecret) return trigger;
+    const { callbackSecret: _, ...rest } = trigger;
+    return rest;
+}
+
 function matchesEventPattern(pattern: string, ev: ChangeEventEnvelope): boolean {
     const p = pattern.trim();
     if (!p || p === "*" || p === ev.kind || p === `${ev.topic}.${ev.kind}`) return true;
@@ -454,10 +460,20 @@ export class AutomationDomain {
         });
     }
 
-    handleCallback(callbackToken: string, payload?: JsonValue): CallbackResult {
+    handleCallback(
+        callbackToken: string,
+        payload?: JsonValue,
+        options?: { readonly secret?: string; readonly skipSecretCheck?: boolean },
+    ): CallbackResult {
         if (this.closed) return { ok: false, status: 503, error: "Automation domain is closed" };
         const trg = this.getTriggerByCallbackToken(callbackToken);
         if (!trg) return { ok: false, status: 404, error: "Callback trigger not found" };
+        if (trg.callbackSecret && !options?.skipSecretCheck) {
+            const provided = options?.secret?.trim();
+            if (!provided || !safeTokenEquals(trg.callbackSecret, provided)) {
+                return { ok: false, status: 401, error: "Invalid callback secret" };
+            }
+        }
         if (!trg.enabled) {
             return {
                 ok: false,

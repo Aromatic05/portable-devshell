@@ -226,7 +226,7 @@ function rowToFavoriteModel(row: Record<string, unknown>): FavoriteModel {
     };
 }
 
-function sanitizeDriverForEvent(driver: DriverInstanceConfig): object {
+export function sanitizeDriver(driver: DriverInstanceConfig): DriverInstanceConfig {
     return compactObject({
         id: driver.id,
         name: driver.name,
@@ -252,7 +252,7 @@ function sanitizeDriverForEvent(driver: DriverInstanceConfig): object {
         hasApiKey: driver.apiKey !== undefined ? true : undefined,
         createdAt: driver.createdAt,
         updatedAt: driver.updatedAt,
-    });
+    }) as DriverInstanceConfig;
 }
 
 function defaultCliCommandForKind(kind: DriverKind): string {
@@ -450,7 +450,7 @@ export class ProviderDomain {
                     now,
                 );
             const driver = this.getDriverInstance(id)!;
-            return { value: driver, payload: { driver: sanitizeDriverForEvent(driver) } };
+            return { value: driver, payload: { driver: sanitizeDriver(driver) } };
         });
     }
 
@@ -496,7 +496,7 @@ export class ProviderDomain {
             return {
                 value: driver,
                 payload: {
-                    driver: sanitizeDriverForEvent(driver),
+                    driver: sanitizeDriver(driver),
                     ...(prunedFavorites.length > 0 ? { prunedFavorites } : {}),
                 },
             };
@@ -603,7 +603,7 @@ export class ProviderDomain {
                 return {
                     value: { driverInstanceId, models: freshModels, prunedFavorites },
                     payload: {
-                        driver: sanitizeDriverForEvent(updated),
+                        driver: sanitizeDriver(updated),
                         prunedFavorites: [...prunedFavorites],
                     },
                 };
@@ -839,7 +839,7 @@ export class ProviderDomain {
                     .stmt("UPDATE drivers SET metadata_json = ?, updated_at = ? WHERE id = ?")
                     .run(serializeMetadata(nextMeta), now, instance.id);
                 const updated = this.getDriverInstance(instance.id)!;
-                return { value: updated, payload: { driver: sanitizeDriverForEvent(updated) } };
+                return { value: updated, payload: { driver: sanitizeDriver(updated) } };
             });
 
             return result;
