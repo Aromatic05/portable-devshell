@@ -225,16 +225,18 @@ fn spawn_with(
     drop(opened.slave);
     let pid = Pid::from_raw(process.id() as i32);
     #[cfg(target_os = "linux")]
-    let cgroup = {
-        let cg = devshell_worker_core::platform::TaskCgroup::create(&format!(
-            "pty-{}",
-            process.id()
-        ));
-        if let Some(ref cg) = cg {
-            let _ = cg.attach_pid(process.id());
+    let cgroup = devshell_worker_core::platform::TaskCgroup::create(&format!(
+        "pty-{}",
+        process.id()
+    ))
+    .and_then(|cg| {
+        if cg.attach_pid(process.id()).is_ok() {
+            Some(cg)
+        } else {
+            cg.remove_if_empty();
+            None
         }
-        cg
-    };
+    });
     #[cfg(target_os = "linux")]
     let waiter_cgroup = cgroup.clone();
     let exit = Arc::new(ExitLatch::default());
@@ -253,7 +255,7 @@ fn spawn_with(
             } else {
                 #[cfg(target_os = "linux")]
                 if let Some(ref cg) = waiter_cgroup {
-                    cg.kill_and_remove();
+                    cg.remove_if_empty();
                 }
                 Ok(())
             };

@@ -422,6 +422,14 @@ impl TaskCgroup {
                 let _ = kill(Pid::from_raw(pid as i32), Signal::SIGKILL);
             }
         }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(150);
+        while !self.pids().is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let _ = std::fs::remove_dir(&self.dir);
+    }
+
+    pub fn remove_if_empty(&self) {
         let _ = std::fs::remove_dir(&self.dir);
     }
 }
