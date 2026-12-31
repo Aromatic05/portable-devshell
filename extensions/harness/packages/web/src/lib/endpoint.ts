@@ -39,11 +39,19 @@ export function buildAttachmentUrl(
 
 export function buildTerminalWsUrl(
     endpoint: EndpointConfig,
-    params: { readonly sessionId: string; readonly instance?: string; readonly workspace?: string },
+    params: {
+        readonly sessionId: string;
+        readonly instance?: string;
+        readonly workspace?: string;
+        readonly terminalId?: string;
+        readonly generation?: number;
+    },
 ): string {
     const qs = new URLSearchParams();
     qs.set("sessionId", params.sessionId);
     if (params.instance) qs.set("instance", params.instance);
     if (params.workspace) qs.set("workspace", params.workspace);
+    if (params.terminalId) qs.set("terminalId", params.terminalId);
+    if (params.generation !== undefined) qs.set("generation", String(params.generation));
     return resolveWsUrl(endpoint.baseUrl, `/ws/terminal?${qs.toString()}`, endpoint.basePath);
 }

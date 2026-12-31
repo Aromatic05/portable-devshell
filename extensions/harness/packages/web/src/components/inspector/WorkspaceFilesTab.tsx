@@ -14,6 +14,7 @@ import {
 import { formatBytes } from "../../lib/format.js";
 import { highlightCodeHtml, sanitizeHtml } from "../../lib/markdown.js";
 import s from "../../styles/Inspector.module.css";
+import { Dialog } from "../ui/Dialog.js";
 import * as I from "../ui/Icons.js";
 import { Btn, CopyButton, IconBtn, SearchBox, Tag } from "../ui/Primitives.js";
 
@@ -116,6 +117,10 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
     const [lineBand, setLineBand] = useState<{ readonly top: number; readonly height: number } | null>(
         null,
     );
+    const [pendingDiscard, setPendingDiscard] = useState<{
+        readonly path: string;
+        readonly onConfirm: () => void;
+    } | null>(null);
     const loadSeq = useRef(0);
     const fileSeq = useRef(0);
     const codeWrapRef = useRef<HTMLDivElement | null>(null);
@@ -183,12 +188,13 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
             const path = parsed.path;
             const line = explicitLine ?? parsed.line;
             const existing = tabs.find((tab) => tab.path === path);
-            if (existing) {
+            if (existing?.editing) {
                 setActivePath(path);
                 if (line !== undefined) updateTab(path, { line });
                 patchFiles({ openFile: { path: existing.path, content: existing.content } });
                 return;
             }
+            if (existing) setActivePath(path);
             const seq = ++fileSeq.current;
             patchUi({ loadingFile: true, error: undefined });
             try {
@@ -201,7 +207,11 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
                     editing: false,
                     editDraft: content,
                 };
-                setTabs((prev) => [...prev.filter((tItem) => tItem.path !== path), nextTab]);
+                setTabs((prev) =>
+                    prev.some((tItem) => tItem.path === path)
+                        ? prev.map((tItem) => (tItem.path === path ? nextTab : tItem))
+                        : [...prev, nextTab],
+                );
                 setActivePath(path);
                 patchFiles({ openFile: { path, content } });
                 patchUi({ loadingFile: false });
@@ -278,14 +288,12 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
         } else patchUi({ saving: false });
     };
 
-    const confirmDiscard = (tab: OpenFileTab) =>
-        !tab.editing ||
-        tab.editDraft === tab.content ||
-        window.confirm(t("Discard unsaved changes to {path}?", { path: tab.path }));
+    const runWithDiscardGuard = (tab: OpenFileTab, action: () => void) => {
+        if (!tab.editing || tab.editDraft === tab.content) return action();
+        setPendingDiscard({ path: tab.path, onConfirm: action });
+    };
 
-    const closeTab = (path: string) => {
-        const tab = tabs.find((item) => item.path === path);
-        if (tab && !confirmDiscard(tab)) return;
+    const performCloseTab = (path: string) => {
         const next = tabs.filter((item) => item.path !== path);
         setTabs(next);
         if (activePath === path) {
@@ -299,6 +307,12 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
         }
     };
 
+    const closeTab = (path: string) => {
+        const tab = tabs.find((item) => item.path === path);
+        if (!tab) return;
+        runWithDiscardGuard(tab, () => performCloseTab(path));
+    };
+
     const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
         if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
             e.preventDefault();
@@ -307,8 +321,10 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
             e.preventDefault();
             e.stopPropagation();
             const tab = tabs.find((item) => item.path === activePath);
-            if (tab && confirmDiscard(tab))
-                updateTab(tab.path, { editing: false, editDraft: tab.content });
+            if (tab)
+                runWithDiscardGuard(tab, () =>
+                    updateTab(tab.path, { editing: false, editDraft: tab.content }),
+                );
         }
     };
 
@@ -392,17 +408,53 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
         </div>
     );
 
+    const discardDialog = pendingDiscard && (
+        <Dialog
+            open
+            title={t("Unsaved changes")}
+            size="sm"
+            onClose={() => setPendingDiscard(null)}
+            footer={
+                <>
+                    <Btn size="sm" variant="ghost" onClick={() => setPendingDiscard(null)}>
+                        {t("Cancel")}
+                    </Btn>
+                    <Btn
+                        size="sm"
+                        variant="danger"
+                        onClick={() => {
+                            const fn = pendingDiscard.onConfirm;
+                            setPendingDiscard(null);
+                            fn();
+                        }}
+                    >
+                        {t("Discard")}
+                    </Btn>
+                </>
+            }
+        >
+            <p style={{ margin: 0, fontSize: 13 }}>
+                {t("Discard unsaved changes to {path}?", { path: pendingDiscard.path })}
+            </p>
+        </Dialog>
+    );
+
     if (activeTab) {
         const backToTree = () => setActivePath(null);
-        const cancelEdit = () => {
-            if (confirmDiscard(activeTab))
-                updateTab(activeTab.path, { editing: false, editDraft: activeTab.content });
-        };
+        const cancelEdit = () =>
+            runWithDiscardGuard(activeTab, () =>
+                updateTab(activeTab.path, { editing: false, editDraft: activeTab.content }),
+            );
         const startEdit = () =>
-            updateTab(activeTab.path, { editing: true, editDraft: activeTab.content });
+            updateTab(activeTab.path, {
+                editing: true,
+                editDraft: activeTab.content,
+                line: undefined,
+            });
         const dirty = activeTab.editing && activeTab.editDraft !== activeTab.content;
         return (
             <section className={s.flexColFill} data-testid="sheet-files-viewer">
+                {discardDialog}
                 {tabBar}
                 <div className={s.fileViewerHeader}>
                     <div className={`${s.rowLeft} ${s.flex1}`}>
@@ -496,7 +548,7 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
                         <pre
                             ref={preRef}
                             className={`${s.codeSurface} ${s.flex1}`}
-                            style={{ margin: 0, overflow: "visible" }}
+                            style={{ margin: 0, overflow: "visible", whiteSpace: "pre" }}
                         >
                             <code
                                 className="hljs"
@@ -522,6 +574,7 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
 
     return (
         <section className={s.flexColFill} data-testid="sheet-files-panel">
+            {discardDialog}
             {tabBar}
             <div className={s.toolbar}>
                 <SearchBox

@@ -9,11 +9,14 @@ import { mergeTargetEnv } from "./Files.js";
 import type { WorkspaceTarget } from "./Types.js";
 
 const MAX_LOG_BYTES = 256 * 1024;
+const MAX_TASKS = 50;
+const STOP_KILL_GRACE_MS = 3_000;
 
 interface ManagedTask {
     record: WorkspaceTaskRecord;
     child?: ChildProcess;
     cgroupDir?: string;
+    killTimer?: NodeJS.Timeout;
     output: string;
 }
 
@@ -83,11 +86,17 @@ function killTaskCgroup(dir: string): void {
             }
         }
     }
-    try {
-        rmdirSync(dir);
-    } catch {
-        // ignore
-    }
+    const tryRmdir = (attempt: number) => {
+        try {
+            rmdirSync(dir);
+        } catch {
+            if (attempt < 4) {
+                const timer = setTimeout(() => tryRmdir(attempt + 1), 30 * (attempt + 1));
+                timer.unref();
+            }
+        }
+    };
+    tryRmdir(0);
 }
 
 /** Manages long-running workspace tasks/services with Linux cgroup v2 isolation + killpg fallback. */
@@ -96,8 +105,18 @@ export class WorkspaceTaskManager {
 
     start(
         target: WorkspaceTarget,
-        input: { readonly name?: string; readonly command: string; readonly sessionId?: string },
+        input: {
+            readonly name?: string;
+            readonly command: string;
+            readonly sessionId?: string;
+            readonly isLocal?: boolean;
+        },
     ): WorkspaceTaskRecord {
+        if (input.isLocal === false) {
+            throw new Error(
+                `Background workspace tasks are only supported on local instances (got "${target.instance}").`,
+            );
+        }
         const id = `task_${randomUUID().slice(0, 10)}`;
         const command = input.command.trim();
         const name = input.name?.trim() || command.slice(0, 48);
@@ -128,6 +147,7 @@ export class WorkspaceTaskManager {
             output: "",
         };
         this.#tasks.set(id, managed);
+        this.#evictCompleted();
 
         const append = (chunk: Buffer) => {
             const next = managed.output + chunk.toString("utf8");
@@ -137,6 +157,10 @@ export class WorkspaceTaskManager {
         child.stdout?.on("data", append);
         child.stderr?.on("data", append);
         child.on("exit", (code) => {
+            if (managed.killTimer) {
+                clearTimeout(managed.killTimer);
+                managed.killTimer = undefined;
+            }
             if (managed.record.status === "running") {
                 managed.record = {
                     ...managed.record,
@@ -152,6 +176,10 @@ export class WorkspaceTaskManager {
             managed.child = undefined;
         });
         child.on("error", (err) => {
+            if (managed.killTimer) {
+                clearTimeout(managed.killTimer);
+                managed.killTimer = undefined;
+            }
             append(Buffer.from(`\n[spawn error] ${err.message}\n`));
             managed.record = {
                 ...managed.record,
@@ -201,15 +229,23 @@ export class WorkspaceTaskManager {
             }
             const pid = managed.child?.pid ?? managed.record.pid;
             if (pid) {
-                try {
-                    process.kill(process.platform === "win32" ? pid : -pid, "SIGTERM");
-                } catch {
+                const killTarget = (sig: NodeJS.Signals) => {
                     try {
-                        process.kill(pid, "SIGKILL");
+                        process.kill(process.platform === "win32" ? pid : -pid, sig);
                     } catch {
-                        // ignore
+                        try {
+                            process.kill(pid, sig);
+                        } catch {
+                            // ignore
+                        }
                     }
-                }
+                };
+                killTarget("SIGTERM");
+                managed.killTimer = setTimeout(() => {
+                    managed.killTimer = undefined;
+                    killTarget("SIGKILL");
+                }, STOP_KILL_GRACE_MS);
+                managed.killTimer.unref();
             }
             managed.child = undefined;
         }
@@ -231,6 +267,17 @@ export class WorkspaceTaskManager {
 
     dispose(): void {
         for (const id of this.#tasks.keys()) this.stop(id);
+    }
+
+    #evictCompleted(): void {
+        if (this.#tasks.size <= MAX_TASKS) return;
+        const done = [...this.#tasks.values()]
+            .filter((t) => t.record.status !== "running")
+            .sort((a, b) => (a.record.endedAt ?? a.record.startedAt) - (b.record.endedAt ?? b.record.startedAt));
+        for (const t of done) {
+            if (this.#tasks.size <= MAX_TASKS) break;
+            this.#tasks.delete(t.record.id);
+        }
     }
 
     #snapshot(t: ManagedTask): WorkspaceTaskRecord {

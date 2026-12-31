@@ -380,7 +380,7 @@ function InteractionBar({
                         : "[ ] "
                     : "";
                 return (
-                    <Text key={o.label}>
+                    <Text key={`${o.value ?? o.label}-${i}`}>
                         [{i + 1}] {mark}
                         {o.label}
                         {o.description ? ` — ${o.description}` : ""}
@@ -610,10 +610,20 @@ export const TerminalScreen: React.FC<TerminalScreenProps> = ({ client, onQuit }
     const outputAll = tui.commandOutput ? tui.commandOutput.body.split("\n") : [];
     const outputShown = outputAll.slice(0, OUTPUT_MAX_LINES);
     const outputHidden = Math.max(0, outputAll.length - outputShown.length);
+    const activeQStep = qState.id === activeInteraction?.id ? qState.step : 0;
+    const activeQAnswers = qState.id === activeInteraction?.id ? qState.answers : {};
+    const activeQMulti = qState.id === activeInteraction?.id ? qState.multi : {};
+    const activeQuestions = activeInteraction?.questions ?? [];
+    const currentQuestion = activeQuestions[activeQStep] ?? activeQuestions[0];
+    const interactionRows = activeInteraction
+        ? activeInteraction.kind === "approval"
+            ? 5
+            : 4 + (currentQuestion?.options?.length ?? 0)
+        : 0;
     const chromeRows =
         7 +
         Number(Boolean(waitingText)) +
-        (activeInteraction ? 5 : 0) +
+        interactionRows +
         Number(Boolean(tui.notice)) +
         (tui.commandOutput ? 3 + outputShown.length + Number(outputHidden > 0) : 0) +
         (slashOpen ? 2 + Math.max(1, slashWindow.slice.length) : 0);
@@ -653,12 +663,6 @@ export const TerminalScreen: React.FC<TerminalScreenProps> = ({ client, onQuit }
                 setLoadingOlder(false);
             });
     };
-
-    const activeQStep = qState.id === activeInteraction?.id ? qState.step : 0;
-    const activeQAnswers = qState.id === activeInteraction?.id ? qState.answers : {};
-    const activeQMulti = qState.id === activeInteraction?.id ? qState.multi : {};
-    const activeQuestions = activeInteraction?.questions ?? [];
-    const currentQuestion = activeQuestions[activeQStep] ?? activeQuestions[0];
 
     const commitQuestionAnswer = (answerText: string, clearDraftText = false) => {
         if (!activeInteraction) return;

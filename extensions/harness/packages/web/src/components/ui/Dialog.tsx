@@ -6,6 +6,8 @@ import { XIcon } from "./Icons.js";
 
 export type DialogSize = "sm" | "md" | "lg" | "xl";
 
+const OPEN_DIALOG_STACK: symbol[] = [];
+
 export interface DialogProps {
     readonly open: boolean;
     readonly title: string;
@@ -37,6 +39,8 @@ export function Dialog(p: DialogProps) {
         children,
     } = p;
     const { t } = useI18n();
+    const idRef = useRef<symbol | null>(null);
+    if (!idRef.current) idRef.current = Symbol("dialog");
     const dialogRef = useRef<HTMLDivElement | null>(null);
     const prevFocusRef = useRef<HTMLElement | null>(null);
     const backdropDownRef = useRef(false);
@@ -60,7 +64,10 @@ export function Dialog(p: DialogProps) {
 
     useEffect(() => {
         if (!open) return undefined;
+        const id = idRef.current!;
+        OPEN_DIALOG_STACK.push(id);
         const onKey = (e: KeyboardEvent): void => {
+            if (OPEN_DIALOG_STACK[OPEN_DIALOG_STACK.length - 1] !== id) return;
             if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
             if (e.key === "Escape") {
                 e.preventDefault();
@@ -90,7 +97,11 @@ export function Dialog(p: DialogProps) {
             }
         };
         window.addEventListener("keydown", onKey);
-        return () => window.removeEventListener("keydown", onKey);
+        return () => {
+            window.removeEventListener("keydown", onKey);
+            const idx = OPEN_DIALOG_STACK.lastIndexOf(id);
+            if (idx !== -1) OPEN_DIALOG_STACK.splice(idx, 1);
+        };
     }, [open]);
 
     if (!open) return null;

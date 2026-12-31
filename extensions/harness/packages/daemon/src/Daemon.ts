@@ -765,6 +765,7 @@ export class HarnessDaemon {
         await this.channels.close();
         this.inbox.close();
         this.providers.dispose();
+        this.workspace.dispose();
         for (const unregister of this.unregisterTools.splice(0)) unregister();
         this.mcpGateway.dispose();
         await this.pool.close();

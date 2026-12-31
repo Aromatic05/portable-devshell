@@ -846,6 +846,7 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
             ...(rpcOptStr(p, "name") ? { name: rpcOptStr(p, "name") } : {}),
             command: rpcReqStr(p, "command"),
             ...(sessionId ? { sessionId } : {}),
+            isLocal: workspace.pool.isLocalInstance(target.instance),
         });
     });
     q("workspace.readTaskOutput", (p) =>

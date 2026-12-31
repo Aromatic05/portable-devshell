@@ -190,7 +190,7 @@ function RollbackButton({
         let cancelled = false;
         setLoading(true);
         void client.workspace
-            .gitDiff({ sessionId, threadId })
+            .gitDiff({ sessionId, threadId, ...(ref ? { baseRef: ref } : {}) })
             .then((files) => {
                 if (!cancelled) {
                     setDiffs(files);
@@ -265,7 +265,7 @@ function RollbackButton({
                                 {loading ? (
                                     t("Checking modified files...")
                                 ) : !diffs || diffs.length === 0 ? (
-                                    t("No uncommitted workspace changes detected.")
+                                    t("No file differences from this checkpoint.")
                                 ) : (
                                     <ul style={{ margin: 0, paddingLeft: 16, maxHeight: 180, overflow: "auto" }}>
                                         {diffs.map((f) => (

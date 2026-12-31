@@ -127,6 +127,12 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
     const reconnectTimerRef = useRef<number | null>(null);
     const reconnectAttemptsRef = useRef(0);
     const intentionalCloseRef = useRef(false);
+    const visibleRef = useRef(visible);
+    visibleRef.current = visible;
+    const terminalIdentityRef = useRef<{
+        readonly terminalId: string;
+        readonly generation?: number;
+    } | null>(null);
 
     const badgeRef = useRef<HTMLSpanElement | null>(null);
     const ctrlCRef = useRef<HTMLButtonElement | null>(null);
@@ -277,6 +283,14 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
             sessionId,
             ...(project?.instance ? { instance: project.instance } : {}),
             ...(project?.path ? { workspace: project.path } : {}),
+            ...(terminalIdentityRef.current
+                ? {
+                      terminalId: terminalIdentityRef.current.terminalId,
+                      ...(terminalIdentityRef.current.generation !== undefined
+                          ? { generation: terminalIdentityRef.current.generation }
+                          : {}),
+                  }
+                : {}),
         });
         syncConnUi("connecting");
         let ws: WebSocket;
@@ -301,17 +315,29 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
             try {
                 const msg = JSON.parse(ev.data) as {
                     kind?: string;
+                    session?: { terminalId?: string; generation?: number };
                     snapshot?: { data?: string };
                     frame?: { data?: string };
                     data?: string;
                 };
-                if (msg.kind === "seed" && msg.snapshot?.data) {
-                    term.reset();
-                    term.write(msg.snapshot.data);
+                if (msg.kind === "seed") {
+                    if (msg.session?.terminalId) {
+                        terminalIdentityRef.current = {
+                            terminalId: msg.session.terminalId,
+                            ...(typeof msg.session.generation === "number"
+                                ? { generation: msg.session.generation }
+                                : {}),
+                        };
+                    }
+                    if (msg.snapshot?.data) {
+                        term.reset();
+                        term.write(msg.snapshot.data);
+                    }
                 } else if (msg.kind === "output" && msg.frame?.data) term.write(msg.frame.data);
                 else if (typeof msg.data === "string") term.write(msg.data);
                 else if (msg.kind === "closed" || msg.kind === "exit") {
                     intentionalCloseRef.current = true;
+                    terminalIdentityRef.current = null;
                     syncConnUi("closed");
                 }
             } catch {
@@ -327,6 +353,7 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
             syncConnUi(wasConnecting ? "unavailable" : "closed");
             if (
                 !intentionalCloseRef.current &&
+                visibleRef.current &&
                 reconnectAttemptsRef.current < MAX_RECONNECT_ATTEMPTS
             ) {
                 const delay = Math.min(1000 * 2 ** reconnectAttemptsRef.current, 10_000);
@@ -359,12 +386,19 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
 
     useEffect(() => {
         if (!visible) return undefined;
+        if (
+            !intentionalCloseRef.current &&
+            (!wsRef.current || wsRef.current.readyState === WebSocket.CLOSED)
+        ) {
+            reconnectAttemptsRef.current = 0;
+            connectWs();
+        }
         const raf = window.requestAnimationFrame(() => {
             sendResize(true);
             if (onClose) termRef.current?.focus();
         });
         return () => window.cancelAnimationFrame(raf);
-    }, [visible, sendResize, onClose]);
+    }, [visible, sendResize, onClose, connectWs]);
 
     const cwdLabel = project ? `${project.instance}:${project.path}` : undefined;
 
@@ -408,6 +442,7 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
                         label={t("Reconnect terminal")}
                         onClick={() => {
                             reconnectAttemptsRef.current = 0;
+                            terminalIdentityRef.current = null;
                             connectWs();
                         }}
                     >
