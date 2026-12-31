@@ -31,13 +31,15 @@ import * as I from "../ui/Icons.js";
 import { Btn, ConfirmButton, Dot, IconBtn, Tag } from "../ui/Primitives.js";
 import { DiffPanel } from "./DiffPanel.js";
 import { SubagentsPanel } from "./SubagentsPanel.js";
+import { TasksPanel } from "./TasksPanel.js";
 import { WorkspaceFilesTab } from "./WorkspaceFilesTab.js";
 
-type SheetMode = "diff" | "files" | "subagents" | "side-chat" | "browser";
+type SheetMode = "diff" | "files" | "tasks" | "subagents" | "side-chat" | "browser";
 
 const BASE_MODES = [
     ["diff", "Diff", I.FileDiffIcon],
     ["files", "Files", I.FileIcon],
+    ["tasks", "Tasks", I.TerminalIcon],
     ["subagents", "Subagents", I.BotIcon],
     ["side-chat", "Side Chat", I.MessageSquareIcon],
 ] as const;
@@ -48,6 +50,7 @@ function resolveSheetMode(kind: string | undefined): SheetMode {
     if (
         kind === "diff" ||
         kind === "files" ||
+        kind === "tasks" ||
         kind === "subagents" ||
         kind === "side-chat" ||
         kind === "browser"
@@ -443,6 +446,7 @@ export const WorkspaceSheet = memo(function WorkspaceSheet({
     const renderPanel = (kind: SheetMode, visible: boolean) => {
         if (kind === "files") return <WorkspaceFilesTab sessionId={sid} threadId={tid} />;
         if (kind === "diff") return <DiffPanel sessionId={sid} threadId={tid} visible={visible} />;
+        if (kind === "tasks") return <TasksPanel sessionId={sid} threadId={tid} visible={visible} />;
         if (kind === "subagents") return <SubagentsPanel sessionId={sid} visible={visible} />;
         if (kind === "browser")
             return <BrowserPanel sessionId={sid} threadId={tid} visible={visible} />;

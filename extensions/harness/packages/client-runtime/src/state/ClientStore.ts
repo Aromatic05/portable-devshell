@@ -34,7 +34,15 @@ export type ConnectionState = "connecting" | "connected" | "reconnecting" | "dis
 export type TranscriptLoadMode = "replace" | "prepend";
 export type DraftAttachmentStatus = "uploading" | "ready" | "error";
 export type WorkspacePanelKind =
-    "launcher" | "browser" | "terminal" | "files" | "diff" | "devices" | "subagents" | "side-chat";
+    | "launcher"
+    | "browser"
+    | "terminal"
+    | "files"
+    | "diff"
+    | "tasks"
+    | "devices"
+    | "subagents"
+    | "side-chat";
 export interface WorkspaceSheetTabItem {
     readonly id: string;
     readonly kind: WorkspacePanelKind;

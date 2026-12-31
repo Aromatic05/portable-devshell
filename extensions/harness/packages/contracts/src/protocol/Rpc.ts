@@ -25,6 +25,7 @@ import type {
     ThreadActivitySnapshot,
     TriggerRecord,
     WorkspaceFileEntry,
+    WorkspaceTaskRecord,
     WorktreeInfo,
 } from "../domain/Domains.js";
 import type { Interaction, Project, Session, StepItem, Thread, Turn } from "../domain/Core.js";
@@ -396,6 +397,19 @@ export interface RpcMethods {
     "workspace.execScript": RpcReq<
         WsTarget & { readonly command: string; readonly timeoutMs?: number },
         { readonly exitCode: number | null; readonly stdout: string; readonly stderr: string }
+    >;
+    "workspace.listTasks": RpcReq<WsTarget, readonly WorkspaceTaskRecord[]>;
+    "workspace.startTask": RpcReq<
+        WsTarget & { readonly name?: string; readonly command: string },
+        WorkspaceTaskRecord
+    >;
+    "workspace.readTaskOutput": RpcReq<
+        { readonly taskId: string; readonly tailBytes?: number },
+        { readonly task: WorkspaceTaskRecord; readonly output: string }
+    >;
+    "workspace.stopTask": RpcReq<
+        { readonly taskId: string },
+        { readonly stopped: boolean; readonly task?: WorkspaceTaskRecord }
     >;
     "workspace.gitCommit": RpcReq<
         WsTarget & { readonly message: string },

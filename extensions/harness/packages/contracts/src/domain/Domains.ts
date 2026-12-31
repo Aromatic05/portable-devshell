@@ -121,6 +121,21 @@ export interface WorkspaceFileEntry {
     readonly snippet?: string;
 }
 
+export interface WorkspaceTaskRecord {
+    readonly id: string;
+    readonly name: string;
+    readonly command: string;
+    readonly cwd: string;
+    readonly sessionId?: string;
+    readonly status: "running" | "exited" | "stopped";
+    readonly pid?: number;
+    readonly processCount?: number;
+    readonly memoryBytes?: number;
+    readonly exitCode?: number | null;
+    readonly startedAt: number;
+    readonly endedAt?: number;
+}
+
 export interface DirectoryBrowseEntry {
     readonly name: string;
     readonly path: string;

@@ -46,6 +46,7 @@ import {
 } from "./Git.js";
 import { execWorkspaceScript, loadRepoHarnessConfig, runLifecycleHooks } from "./Hooks.js";
 import { PortDiscoveryCache, type ListPortsOptions } from "./Ports.js";
+import { WorkspaceTaskManager } from "./Tasks.js";
 import type {
     ExecScriptResult,
     GitDiffOptions,
@@ -76,6 +77,7 @@ export class WorkspaceDomain {
     readonly worktrees: WorktreeManager;
     readonly #scratchRootDir: string;
     readonly #ports = new PortDiscoveryCache();
+    readonly tasks = new WorkspaceTaskManager();
 
     constructor(options: WorkspaceDomainOptions) {
         this.store = options.store;
@@ -192,6 +194,9 @@ export class WorkspaceDomain {
     ): Promise<ExecScriptResult> => execWorkspaceScript(this.pool, target, command, opts);
     openTerminalTransport = (instance: string, signal?: AbortSignal): Promise<TerminalTransport> =>
         this.pool.openTerminalTransport(instance, signal);
+    dispose = (): void => {
+        this.tasks.dispose();
+    };
 
     async createScratchWorkspace(
         input: WorkspaceCallOptions & {

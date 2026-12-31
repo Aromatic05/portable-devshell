@@ -202,6 +202,7 @@ function collectOwnedPids(
             if (live && (!scope.projectId || live.projectId === scope.projectId)) add(tid);
         }
     }
+    for (const pid of d.workspace.tasks.getRunningPids(scope.sessionId)) pids.add(pid);
     return [...pids];
 }
 
@@ -527,7 +528,14 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
         const target = resolveWorkspaceTarget(d, { threadId: thread!.id });
         const pids = collectOwnedPids(d, { sessionId: sessionId!, threadId: thread!.id });
         const ports = await workspace.listPorts(target, { pids }).catch(() => []);
-        return sessions.getThreadActivity(sessionId!, thread!.id, ports);
+        const act = sessions.getThreadActivity(sessionId!, thread!.id, ports);
+        const runningTasks = workspace.tasks
+            .list({ sessionId: sessionId! })
+            .filter((t) => t.status === "running")
+            .map((t) => ({ id: t.id, label: t.name, status: t.status }));
+        return runningTasks.length > 0
+            ? { ...act, backgroundTasks: [...act.backgroundTasks, ...runningTasks] }
+            : act;
     });
     m("threads.clear", async (p) => ({
         cleared: true,
@@ -826,6 +834,24 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
             pickOpt(p, [], ["timeoutMs"], [], { signal: ctx.signal }),
         ),
     );
+    q("workspace.listTasks", (p) => {
+        const target = resolveWorkspaceTarget(d, p);
+        const sessionId = rpcOptStr(p, "sessionId");
+        return workspace.tasks.list({ ...(sessionId ? { sessionId } : {}), cwd: target.path });
+    });
+    m("workspace.startTask", (p) => {
+        const target = resolveWorkspaceTarget(d, p);
+        const sessionId = rpcOptStr(p, "sessionId");
+        return workspace.tasks.start(target, {
+            ...(rpcOptStr(p, "name") ? { name: rpcOptStr(p, "name") } : {}),
+            command: rpcReqStr(p, "command"),
+            ...(sessionId ? { sessionId } : {}),
+        });
+    });
+    q("workspace.readTaskOutput", (p) =>
+        workspace.tasks.readOutput(rpcReqStr(p, "taskId"), rpcOptNum(p, "tailBytes")),
+    );
+    m("workspace.stopTask", (p) => workspace.tasks.stop(rpcReqStr(p, "taskId")));
     m(
         "workspace.gitStage",
         wsOk((t, p, signal) => workspace.gitStage(t, optStrArr(p, "paths"), { signal })),
