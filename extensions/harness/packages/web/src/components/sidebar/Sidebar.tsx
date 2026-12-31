@@ -27,7 +27,7 @@ export interface SidebarProps {
     readonly onCloseMobile?: () => void;
 }
 
-type SidebarFilter = "all" | "unread" | "running" | "pinned";
+type SidebarFilter = "all" | "running" | "pinned";
 type MenuAnchor =
     | {
           readonly kind: "session";
@@ -58,11 +58,10 @@ type SessionCluster =
           readonly items: readonly SessionListItem[];
       };
 
-const FILTER_ORDER: readonly SidebarFilter[] = ["all", "running", "unread", "pinned"];
+const FILTER_ORDER: readonly SidebarFilter[] = ["all", "running", "pinned"];
 const FILTER_LABEL: Readonly<Record<SidebarFilter, string>> = {
     all: "Filter threads (All)",
     running: "Active runs",
-    unread: "Unread",
     pinned: "Pinned",
 };
 
@@ -187,7 +186,6 @@ export const Sidebar = memo(function Sidebar({ onCollapse, onCloseMobile }: Side
             if (useFilter) {
                 if (filter === "running" && !it.isRunning && !it.pendingInteractionCount)
                     return false;
-                if (filter === "unread" && !it.unread) return false;
                 if (filter === "pinned" && !it.pinned) return false;
             }
             if (!query) return true;

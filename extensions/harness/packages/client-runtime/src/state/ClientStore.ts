@@ -179,7 +179,7 @@ export interface UiSlice {
     readonly findQueryByPane: Readonly<Record<string, string>>;
     readonly sidebar: {
         readonly search: string;
-        readonly filter: "all" | "unread" | "running" | "pinned";
+        readonly filter: "all" | "running" | "pinned";
         readonly showSettled: boolean;
         readonly collapsedProjects: Readonly<Record<string, boolean>>;
     };

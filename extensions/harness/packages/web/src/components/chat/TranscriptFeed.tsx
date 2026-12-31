@@ -22,8 +22,6 @@ import {
 import styles from "../../styles/Chat.module.css";
 import {
     ArrowDownIcon,
-    ChevronDownIcon,
-    ChevronRightIcon,
     MessageSquareIcon,
     QuoteIcon,
     SparklesIcon,
@@ -35,8 +33,6 @@ import { StepItemView } from "./StepItemView.js";
 import { TranscriptWaitingBar } from "./TranscriptWaitingBar.js";
 import { TurnMinimap, type TurnMinimapEntry } from "./TurnMinimap.js";
 import { formatPreReplyPhaseLabel, TurnProcessGroup } from "./TurnProcessGroup.js";
-
-const VISIBLE_RECENT_TURNS = 4;
 
 export interface TranscriptFeedProps {
     readonly sessionId: string;
@@ -58,7 +54,6 @@ interface FeedUiState {
         readonly top: number;
         readonly left: number;
     } | null;
-    readonly expandedIds: readonly string[];
     readonly activeSegmentId?: string;
     readonly loadingOlder?: boolean;
 }
@@ -104,15 +99,13 @@ export function TranscriptFeed({
     const localScrollRef = useRef<HTMLDivElement | null>(null);
     const scrollRef = scrollContainerRef ?? localScrollRef;
     const innerRef = useRef<HTMLDivElement | null>(null);
-    const loadBtnRef = useRef<HTMLButtonElement | null>(null);
     const stickToBottomRef = useRef(true);
     const loadingMoreRef = useRef(false);
 
-    // Single merged UI-only state (0 business data): scroll pill + text selection + expanded old turns
+    // Single merged UI-only state (0 business data): scroll pill + text selection
     const [feedUi, setFeedUi] = useState<FeedUiState>({
         showScrollBottom: false,
         selection: null,
-        expandedIds: [],
     });
 
     const thread = state.server.threads[threadId];
@@ -174,7 +167,7 @@ export function TranscriptFeed({
 
     useEffect(() => {
         stickToBottomRef.current = true;
-        setFeedUi({ showScrollBottom: false, selection: null, expandedIds: [] });
+        setFeedUi({ showScrollBottom: false, selection: null });
         const el = scrollRef.current;
         if (el) el.scrollTop = el.scrollHeight;
     }, [threadId, scrollRef]);
@@ -212,11 +205,6 @@ export function TranscriptFeed({
 
         loadingMoreRef.current = true;
         setFeedUi((p) => (p.loadingOlder ? p : { ...p, loadingOlder: true }));
-        const btn = loadBtnRef.current;
-        if (btn) {
-            btn.disabled = true;
-            btn.textContent = "…";
-        }
         const el = scrollRef.current;
         const prevHeight = el ? el.scrollHeight : 0;
         const prevTop = el ? el.scrollTop : 0;
@@ -239,15 +227,10 @@ export function TranscriptFeed({
         } finally {
             loadingMoreRef.current = false;
             setFeedUi((p) => (p.loadingOlder ? { ...p, loadingOlder: false } : p));
-            if (btn && btn.isConnected) {
-                btn.disabled = false;
-                btn.textContent = t("Load earlier messages");
-            }
         }
     }, [
         client,
         scrollRef,
-        t,
         timeline.oldestSeq,
         timeline.oldestThreadId,
         timeline.unloadedEraThreadIds,
@@ -333,22 +316,6 @@ export function TranscriptFeed({
         }));
     };
 
-    // Old-turns auto-collapse (main surface, > 4 turns, no active Find query)
-    const expandedSet = useMemo(() => new Set(feedUi.expandedIds), [feedUi.expandedIds]);
-    const collapsibleCount =
-        effectiveSurface === "main" &&
-        !findQuery?.trim() &&
-        timeline.segments.length > VISIBLE_RECENT_TURNS
-            ? timeline.segments.length - VISIBLE_RECENT_TURNS
-            : 0;
-    const collapsedOlderIds = useMemo(() => {
-        if (collapsibleCount <= 0) return [] as string[];
-        return timeline.segments
-            .slice(0, collapsibleCount)
-            .map((seg) => seg.id)
-            .filter((id) => !expandedSet.has(id));
-    }, [collapsibleCount, timeline.segments, expandedSet]);
-    const collapsedSet = useMemo(() => new Set(collapsedOlderIds), [collapsedOlderIds]);
     const minimapEntries = useMemo<readonly TurnMinimapEntry[]>(
         () =>
             effectiveSurface === "main"
@@ -356,13 +323,10 @@ export function TranscriptFeed({
                       id: seg.id,
                       userPrompt: compactPreview(seg.userMessage?.text ?? "", 120),
                       assistantPreview: summarizeSegmentAssistant(seg, locale),
-                      collapsed: collapsedSet.has(seg.id),
                   }))
                 : [],
-        [effectiveSurface, timeline.segments, locale, collapsedSet],
+        [effectiveSurface, timeline.segments, locale],
     );
-    const expandSegmentIds = (ids: readonly string[]) =>
-        setFeedUi((p) => ({ ...p, expandedIds: Array.from(new Set([...p.expandedIds, ...ids])) }));
 
     const hasLoadedItems = Boolean(state.server.itemsByThread[threadId]);
     const isLoadingTranscript =
@@ -433,34 +397,9 @@ export function TranscriptFeed({
                 onScroll={handleScroll}
             >
                 <div ref={innerRef} className={styles.feedInner}>
-                    {timeline.hasMore && (
+                    {feedUi.loadingOlder && (
                         <div className={styles.loadOlderBar}>
-                            <button
-                                ref={loadBtnRef}
-                                type="button"
-                                className={styles.loadMoreBtn}
-                                onClick={() => void handleLoadMore()}
-                            >
-                                {t("Load earlier messages")}
-                            </button>
-                        </div>
-                    )}
-
-                    {collapsedOlderIds.length > 0 && (
-                        <div className={styles.collapsedTurnsBar}>
-                            <button
-                                type="button"
-                                className={styles.collapsedTurnsExpandAll}
-                                data-testid="expand-all-earlier-turns"
-                                onClick={() => expandSegmentIds(collapsedOlderIds)}
-                            >
-                                <ChevronDownIcon size={12} />
-                                <span>
-                                    {locale === "zh"
-                                        ? `展开全部较早的 ${collapsedOlderIds.length} 轮对话`
-                                        : `Expand all ${collapsedOlderIds.length} earlier turns`}
-                                </span>
-                            </button>
+                            <span className={styles.loadMoreBtn}>{t("Loading...")}</span>
                         </div>
                     )}
 
@@ -516,48 +455,6 @@ export function TranscriptFeed({
                     )}
 
                     {timeline.segments.map((seg, segIdx) => {
-                        if (collapsedSet.has(seg.id)) {
-                            const promptText = seg.userMessage?.text
-                                ? compactPreview(seg.userMessage.text, 90)
-                                : locale === "zh"
-                                  ? "较早消息"
-                                  : "Earlier messages";
-                            const assistantPreview = summarizeSegmentAssistant(seg, locale);
-                            return (
-                                <div
-                                    key={seg.id}
-                                    data-segment-id={seg.id}
-                                    data-testid={`collapsed-turn-${seg.id}`}
-                                >
-                                    <button
-                                        type="button"
-                                        className={styles.collapsedTurnBtn}
-                                        aria-expanded={false}
-                                        onClick={() => expandSegmentIds([seg.id])}
-                                    >
-                                        <ChevronRightIcon
-                                            size={12}
-                                            className={styles.collapsedTurnChev}
-                                        />
-                                        <span className={styles.collapsedTurnPrompt} dir="auto">
-                                            {promptText}
-                                        </span>
-                                        {assistantPreview && (
-                                            <span
-                                                className={styles.collapsedTurnPreview}
-                                                dir="auto"
-                                            >
-                                                {assistantPreview}
-                                            </span>
-                                        )}
-                                        <span className={styles.collapsedTurnCta}>
-                                            {locale === "zh" ? "展开此轮" : "Expand turn"}
-                                        </span>
-                                    </button>
-                                </div>
-                            );
-                        }
-
                         let lastAssistantBlockIdx = -1;
                         let hasAssistantReply = false;
                         let hasErrorItem = false;
@@ -766,6 +663,7 @@ export function TranscriptFeed({
                         isCompacting={timeline.isCompacting}
                         subagents={subagents}
                         activeTaskLabel={activeTaskLabel}
+                        hasInlineInteraction={pendingInteractions.length > 0}
                         onOpenSubagents={onOpenSubagents}
                     />
 
@@ -881,12 +779,8 @@ export function TranscriptFeed({
                 <TurnMinimap
                     entries={minimapEntries}
                     activeId={feedUi.activeSegmentId ?? timeline.segments.at(-1)?.id}
-                    hasOlder={timeline.hasMore}
-                    loadingOlder={Boolean(feedUi.loadingOlder)}
-                    onLoadOlder={() => void handleLoadMore()}
                     onJumpToSegment={(segId) => {
                         setFeedUi((p) => ({ ...p, activeSegmentId: segId }));
-                        if (collapsedSet.has(segId)) expandSegmentIds([segId]);
                         window.requestAnimationFrame(() =>
                             scrollRef.current
                                 ?.querySelector<HTMLElement>(`[data-segment-id="${segId}"]`)

@@ -513,13 +513,7 @@ export const SemanticToolCallView = memo(function SemanticToolCallView({
                         size={11}
                         className={`${styles.chevronRot}${view.open ? ` ${styles.chevronRotOpen}` : ""}`}
                     />
-                    {category === "shell" ? (
-                        <span className={styles.toolShellPromptGlyph} aria-hidden="true">
-                            &gt;_
-                        </span>
-                    ) : (
-                        <CategoryIcon category={category} size={12} />
-                    )}
+                    <CategoryIcon category={category} size={12} />
                     <span className={`${styles.processSummaryText} ${styles.mono}`} dir="ltr">
                         <HighlightText text={primaryLabel} query={findQuery} />
                     </span>

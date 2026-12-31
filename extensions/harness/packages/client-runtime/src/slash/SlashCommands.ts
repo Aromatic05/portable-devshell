@@ -5,7 +5,6 @@ export type SlashTriggerChar = "/" | "$";
 
 export type SlashCommandName =
     | "model"
-    | "driver"
     | "mode"
     | "approval"
     | "new"
@@ -16,8 +15,6 @@ export type SlashCommandName =
     | "handoff"
     | "fork"
     | "side"
-    | "btw"
-    | "sidechat"
     | "settle"
     | "snooze"
     | "title"
@@ -76,7 +73,6 @@ type SpecTuple = readonly [
 
 const RAW_SPECS: readonly SpecTuple[] = [
     ["model", "/model [modelId | driver:modelId]", "Open model picker or hot-switch model", "both"],
-    ["driver", "/driver <driverId|name|cancel>", "Queue or cancel cross-driver switch", "both"],
     [
         "mode",
         "/mode <devshell-strict|local-hybrid|local-only>",
@@ -91,9 +87,13 @@ const RAW_SPECS: readonly SpecTuple[] = [
     ["compact", "/compact", "Compact current thread context", "both"],
     ["handoff", "/handoff [driverId]", "Trigger context handoff to a fresh Era", "both"],
     ["fork", "/fork [title]", "Fork current session from this thread", "both"],
-    ["side", "/side [question]", "Open SideChat or ask a side question", "both"],
-    ["btw", "/btw [question]", "Ask a quick side question without disrupting main chat", "both"],
-    ["sidechat", "/sidechat", "Open or toggle SideChat thread", "both"],
+    [
+        "side",
+        "/side [question]",
+        "Open SideChat or ask a side question",
+        "both",
+        ["btw", "sidechat"],
+    ],
     ["settle", "/settle", "Settle current session", "both"],
     ["snooze", "/snooze [duration|off]", "Snooze or unsnooze current session", "both"],
     ["title", "/title [new title]", "Rename or regenerate session title", "both"],

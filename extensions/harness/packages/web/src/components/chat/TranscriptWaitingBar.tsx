@@ -11,6 +11,7 @@ export interface TranscriptWaitingBarProps {
     readonly isCompacting: boolean;
     readonly subagents: readonly SubagentNode[];
     readonly activeTaskLabel?: string;
+    readonly hasInlineInteraction?: boolean;
     readonly onOpenSubagents?: (subagentId?: string) => void;
 }
 
@@ -30,11 +31,12 @@ export function TranscriptWaitingBar({
     isCompacting,
     subagents,
     activeTaskLabel,
+    hasInlineInteraction = false,
     onOpenSubagents,
 }: TranscriptWaitingBarProps) {
     const { t } = useI18n();
     const runningSubs = collectRunningSubagents(subagents);
-    const waitingApproval = thread?.status === "waiting";
+    const waitingApproval = thread?.status === "waiting" && !hasInlineInteraction;
     const taskLabel =
         activeTaskLabel ||
         (thread?.activeTool && classifySemanticTool(thread.activeTool) === "event_wait"

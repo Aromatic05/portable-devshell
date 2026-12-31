@@ -7,34 +7,25 @@ export interface TurnMinimapEntry {
     readonly id: string;
     readonly userPrompt: string;
     readonly assistantPreview: string;
-    readonly collapsed?: boolean;
 }
 
 export interface TurnMinimapProps {
     readonly entries: readonly TurnMinimapEntry[];
     readonly activeId?: string;
-    readonly hasOlder?: boolean;
-    readonly loadingOlder?: boolean;
-    readonly onLoadOlder?: () => void;
     readonly onJumpToSegment: (segmentId: string) => void;
 }
 
 export const TurnMinimap = memo(function TurnMinimap({
     entries,
     activeId,
-    hasOlder = false,
-    loadingOlder = false,
-    onLoadOlder,
     onJumpToSegment,
 }: TurnMinimapProps) {
     const { locale, t } = useI18n();
-    const [hovered, setHovered] = useState<string | "older" | undefined>(undefined);
+    const [hovered, setHovered] = useState<string | undefined>(undefined);
 
-    if (entries.length < 2 && !hasOlder) return null;
+    if (entries.length < 2) return null;
 
-    const showingOlder = hovered === "older" && hasOlder;
-    const hoveredEntry =
-        hovered && hovered !== "older" ? entries.find((e) => e.id === hovered) : undefined;
+    const hoveredEntry = hovered ? entries.find((e) => e.id === hovered) : undefined;
 
     return (
         <nav
@@ -49,20 +40,6 @@ export const TurnMinimap = memo(function TurnMinimap({
             }}
         >
             <div className={styles.minimapRail}>
-                {hasOlder && (
-                    <button
-                        type="button"
-                        className={styles.minimapOlder}
-                        data-testid="turn-minimap-older"
-                        aria-label={loadingOlder ? t("Loading...") : t("Load earlier messages")}
-                        disabled={loadingOlder || !onLoadOlder}
-                        onMouseEnter={() => setHovered("older")}
-                        onFocus={() => setHovered("older")}
-                        onClick={() => onLoadOlder?.()}
-                    >
-                        <span className={styles.minimapOlderDots} aria-hidden="true" />
-                    </button>
-                )}
                 {entries.map((entry, idx) => {
                     const active = entry.id === activeId;
                     const label = entry.userPrompt || t("Jump to turn {n}", { n: idx + 1 });
@@ -70,7 +47,7 @@ export const TurnMinimap = memo(function TurnMinimap({
                         <button
                             key={entry.id}
                             type="button"
-                            className={`${styles.minimapTick}${active ? ` ${styles.minimapTickActive}` : ""}${entry.collapsed ? ` ${styles.minimapTickCollapsed}` : ""}`}
+                            className={`${styles.minimapTick}${active ? ` ${styles.minimapTickActive}` : ""}`}
                             aria-label={label}
                             aria-current={active ? "true" : undefined}
                             data-turn-key={entry.id}
@@ -83,37 +60,18 @@ export const TurnMinimap = memo(function TurnMinimap({
                     );
                 })}
             </div>
-            {showingOlder ? (
+            {hoveredEntry && (
                 <div className={styles.minimapCard} role="tooltip" data-testid="turn-minimap-card">
-                    <div className={styles.minimapCardPrompt}>
-                        {loadingOlder
-                            ? t("Loading...")
-                            : locale === "zh"
-                              ? "更早的对话未加载"
-                              : "Earlier turns not loaded"}
+                    <div className={styles.minimapCardPrompt} dir="auto">
+                        {hoveredEntry.userPrompt ||
+                            (locale === "zh" ? "较早消息" : "Earlier messages")}
                     </div>
-                    <div className={styles.minimapCardPreview}>
-                        {locale === "zh" ? "点击加载更早消息" : "Click to load earlier messages"}
-                    </div>
-                </div>
-            ) : (
-                hoveredEntry && (
-                    <div
-                        className={styles.minimapCard}
-                        role="tooltip"
-                        data-testid="turn-minimap-card"
-                    >
-                        <div className={styles.minimapCardPrompt} dir="auto">
-                            {hoveredEntry.userPrompt ||
-                                (locale === "zh" ? "较早消息" : "Earlier messages")}
+                    {hoveredEntry.assistantPreview && (
+                        <div className={styles.minimapCardPreview} dir="auto">
+                            {hoveredEntry.assistantPreview}
                         </div>
-                        {hoveredEntry.assistantPreview && (
-                            <div className={styles.minimapCardPreview} dir="auto">
-                                {hoveredEntry.assistantPreview}
-                            </div>
-                        )}
-                    </div>
-                )
+                    )}
+                </div>
             )}
         </nav>
     );

@@ -458,23 +458,6 @@ async function executeSlashCommand(
                 });
                 return ok(ctx, `Reasoning effort set to ${effort}`);
             }
-            case "driver": {
-                const sess = needSession();
-                const thr = needThread();
-                const arg = requireVal(parsed.args[0], "Usage: /driver <driverId|name|cancel>");
-                clear();
-                if (arg.toLowerCase() === "cancel") {
-                    await ctx.client.sessions.cancelPendingSwitch({ sessionId: sess.id });
-                    return ok(ctx, "Cancelled pending driver switch");
-                }
-                const drv = requireVal(findDriver(ctx, arg), `Driver not found: ${arg}`);
-                if (drv.id === thr.driverInstanceId) {
-                    if (!sess.pendingSwitch) return ok(ctx, `Already on driver ${drv.name}`);
-                    await ctx.client.sessions.cancelPendingSwitch({ sessionId: sess.id });
-                    return ok(ctx, `Cancelled pending switch; staying on ${drv.name}`);
-                }
-                return await queueDriverSwitch(ctx, sess.id, drv.id, parsed.args[1]);
-            }
             case "compact":
             case "handoff": {
                 const thr = needThread();
@@ -517,12 +500,10 @@ async function executeSlashCommand(
                 return ok(ctx, `Forked session -> "${forked.session.title}"`);
             }
             case "side":
-            case "btw":
-            case "sidechat": {
+            {
                 const sess = needSession();
                 clear();
                 if (
-                    parsed.spec.name === "sidechat" &&
                     !parsed.rawArgs &&
                     thread?.role === "sidechat" &&
                     sess.activeThreadId

@@ -56,7 +56,6 @@ import {
     PlusIcon,
     ProviderGlyph,
     QuoteIcon,
-    RotateCcwIcon,
     ShieldIcon,
     StopIcon,
     XIcon,
@@ -92,7 +91,6 @@ interface ComposerUiState {
     readonly dragOver: boolean;
     readonly sending: boolean;
     readonly isMobile: boolean;
-    readonly stash?: string;
     readonly launchText: string;
     readonly launchDriverId?: string;
     readonly launchModel?: string;
@@ -120,7 +118,6 @@ const SLASH_DESC_ZH: Readonly<Record<string, string>> = {
     compact: "压缩当前对话历史以释放上下文窗口",
     handoff: "将上下文交接到新会话或其他模型",
     side: "在侧边对话中快速提问",
-    btw: "在不打断主对话的情况下顺带提问",
     settle: "标记当前会话已搞定或重新打开",
     snooze: "稍后提醒当前会话",
     title: "重命名或自动重新生成会话标题",
@@ -134,11 +131,9 @@ const SLASH_DESC_ZH: Readonly<Record<string, string>> = {
     bots: "管理机器人会话与消息通道",
     settings: "打开 Harness 设置",
     help: "查看命令与快捷键",
-    driver: "切换或取消跨提供方交接",
     new: "在当前项目开启新会话",
     sessions: "打开会话切换器",
     reasoning: "设置模型思考强度",
-    sidechat: "打开或切换侧边对话",
     approvals: "查看跨会话待审批操作",
     abort: "中止当前正在运行的回复",
     steer: "立即插话引导当前运行",
@@ -165,7 +160,6 @@ const IMMEDIATE_SLASH = new Set([
     "terminal",
     "subagents",
     "agents",
-    "sidechat",
     "settings",
     "settle",
     "bots",
@@ -715,17 +709,6 @@ export function Composer({
             }
             return true;
         }
-        if (cmd === "driver") {
-            if (args === "cancel")
-                void runAction(() => client.sessions.cancelPendingSwitch({ sessionId }));
-            else {
-                const hit = Object.values(state.server.drivers).find(
-                    (d) => d.id === args || d.name.toLowerCase() === args.toLowerCase(),
-                );
-                if (hit) handleSelectModel(hit.id, hit.defaultModel ?? "");
-            }
-            return true;
-        }
         if (
             cmd === "mode" &&
             (args === "devshell-strict" || args === "local-hybrid" || args === "local-only")
@@ -775,7 +758,7 @@ export function Composer({
             });
             return true;
         }
-        if (cmd === "side" || cmd === "btw" || cmd === "sidechat") {
+        if (cmd === "side") {
             client.openSheetPanel(sessionId, "side-chat");
             if (args) {
                 void runAction(async () => {
@@ -1205,28 +1188,6 @@ export function Composer({
                                     >
                                         <PaperclipIcon size={14} />
                                     </IconBtn>
-                                    {!isLaunchpad &&
-                                        ((text.trim().length > 0 && !text.trim().startsWith("/")) ||
-                                            ui.stash) && (
-                                            <IconBtn
-                                                label={t(
-                                                    ui.stash
-                                                        ? text.trim()
-                                                            ? "Swap with stashed draft"
-                                                            : "Restore stashed draft"
-                                                        : "Stash draft",
-                                                )}
-                                                onClick={() => {
-                                                    const prev = ui.stash;
-                                                    patch({
-                                                        stash: text.trim() ? text : undefined,
-                                                    });
-                                                    setText(prev ?? "");
-                                                }}
-                                            >
-                                                <RotateCcwIcon size={12} />
-                                            </IconBtn>
-                                        )}
                                     <button
                                         ref={modelBtnRef}
                                         type="button"

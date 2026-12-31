@@ -1,4 +1,3 @@
-import { selectTurnTps } from "@portable-devshell/harness-client-runtime";
 import type { StepItem, Turn } from "@portable-devshell/harness-contracts";
 import { memo, useEffect, useRef, useState } from "react";
 
@@ -10,12 +9,9 @@ import {
 } from "../../context/HarnessContext.js";
 import { buildAttachmentUrl } from "../../lib/endpoint.js";
 import {
-    computeCacheHitPct,
-    formatCompactNumber,
     formatDurationMs,
     formatTimestamp,
     formatTokens,
-    formatTps,
     toReadyDraftAttachments,
 } from "../../lib/format.js";
 import styles from "../../styles/Chat.module.css";
@@ -241,9 +237,6 @@ export const StepItemView = memo(function StepItemView({
 
         case "assistant_message": {
             const showFooter = Boolean(isLastAssistantInSegment && !isStreaming);
-            const tpsText = showFooter
-                ? formatTps(selectTurnTps(turn), turn?.timing?.generationMs)
-                : undefined;
             const totalMs = showFooter
                 ? (turn?.timing?.totalMs ??
                   (turn?.completedAt && turn?.startedAt
@@ -256,9 +249,6 @@ export const StepItemView = memo(function StepItemView({
                         ? `${Math.round(totalMs)}ms`
                         : `${(totalMs / 1000).toFixed(1)}s`
                     : undefined;
-            const cachePct = showFooter
-                ? computeCacheHitPct(turn?.usage?.inputTokens, turn?.usage?.cachedTokens)
-                : undefined;
             const time = !isStreaming ? formatTimestamp(item.createdAt) : "";
             const timingParts = (
                 [
@@ -271,12 +261,6 @@ export const StepItemView = memo(function StepItemView({
                 .filter(([, ms]) => typeof ms === "number" && ms >= 0)
                 .map(([lbl, ms]) => `${t(lbl)}: ${formatDurationMs(ms)}`);
             const timingTooltip = timingParts.length ? timingParts.join(" · ") : undefined;
-            const tpsTooltip = turn?.usage
-                ? [
-                      `${formatTokens(turn.usage.inputTokens)} in / ${formatTokens(turn.usage.outputTokens)} out`,
-                      ...(timingTooltip ? [timingTooltip] : []),
-                  ].join("\n")
-                : timingTooltip;
             const canFork = Boolean(showFooter && !isProjected && turn);
             const canRestore = Boolean(showFooter && !isProjected && turn?.checkpointRef);
             const forkLabel = locale === "zh" ? "从此处分叉" : "Fork from here";
@@ -358,19 +342,6 @@ export const StepItemView = memo(function StepItemView({
                                 )}
                             </div>
                             <div className={styles.assistantMeta}>
-                                {cachePct !== undefined && (
-                                    <span
-                                        className={`${styles.telemetryPill} ${styles.telemetryPillCache}`}
-                                        title={`${cachePct}% (${formatCompactNumber(turn?.usage?.cachedTokens ?? 0)} cached)`}
-                                    >
-                                        {t("Cache {pct}%", { pct: cachePct })}
-                                    </span>
-                                )}
-                                {tpsText && (
-                                    <span className={styles.telemetryPill} title={tpsTooltip}>
-                                        {tpsText}
-                                    </span>
-                                )}
                                 {durText && (
                                     <span className={styles.telemetryPill} title={timingTooltip}>
                                         {durText}

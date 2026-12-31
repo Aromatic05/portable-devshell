@@ -233,13 +233,7 @@ function ToolSubGroupView({
         >
             <summary className={styles.toolSubgroupToggle}>
                 <span className={styles.toolSubgroupLeft}>
-                    {category === "shell" ? (
-                        <span className={styles.toolShellPromptGlyph} aria-hidden="true">
-                            &gt;_
-                        </span>
-                    ) : (
-                        <CategoryIcon category={category} size={13} />
-                    )}
+                    <CategoryIcon category={category} size={13} />
                     <span className={styles.toolSubgroupLabel}>{label}</span>
                     {running && <span className={styles.thinkingPulseDot} aria-hidden="true" />}
                     {failedCount > 0 && (
@@ -441,6 +435,22 @@ export const TurnProcessGroup = memo(function TurnProcessGroup({
                             ) : (
                                 grouped.map((seg, idx) => {
                                     if (seg.kind === "tool_group") {
+                                        if (seg.entries.length === 1) {
+                                            const only = seg.entries[0]!;
+                                            return (
+                                                <SemanticToolCallView
+                                                    key={only.call.id}
+                                                    call={only.call}
+                                                    result={only.result}
+                                                    sessionId={sessionId}
+                                                    defaultExpanded={
+                                                        only.call.status === "failed" ||
+                                                        Boolean(only.result?.isError)
+                                                    }
+                                                    findQuery={findQuery}
+                                                />
+                                            );
+                                        }
                                         return (
                                             <ToolSubGroupView
                                                 key={seg.id}

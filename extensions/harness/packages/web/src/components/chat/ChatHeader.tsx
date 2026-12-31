@@ -17,10 +17,8 @@ import chatStyles from "../../styles/Chat.module.css";
 import shellStyles from "../../styles/Shell.module.css";
 import { InboxPopover } from "../sidebar/InboxPopover.js";
 import {
-    CheckIcon,
     ChevronLeftIcon,
     CommandIcon,
-    CopyIcon,
     LayersIcon,
     ListDetailsIcon,
     MoreVerticalIcon,
@@ -29,9 +27,8 @@ import {
     PanelRightIcon,
     SettingsIcon,
     ShieldAlertIcon,
-    StopIcon,
 } from "../ui/Icons.js";
-import { Btn, IconBtn, Monogram, useCopyFeedback } from "../ui/Primitives.js";
+import { Btn, IconBtn, Monogram } from "../ui/Primitives.js";
 
 const CONN_LABELS: Readonly<Record<Exclude<ConnectionState, "connected">, string>> = {
     reconnecting: "Reconnecting...",
@@ -89,7 +86,6 @@ export function ChatHeader({
     const { t } = useI18n();
     const runAction = useRunAction();
     const mobileDetailsRef = useRef<HTMLDetailsElement | null>(null);
-    const { copied: copiedPath, copy: copyPath } = useCopyFeedback(1400);
 
     const closeMobileMenu = () => {
         if (mobileDetailsRef.current) mobileDetailsRef.current.open = false;
@@ -253,9 +249,6 @@ export function ChatHeader({
             );
         }
     };
-    const abortActive = () => {
-        void runAction(() => client.threads.abort({ threadId: thread.id }));
-    };
     const openProjSettings = () => {
         if (project) openSettings("general", project.id);
     };
@@ -380,36 +373,10 @@ export function ChatHeader({
                     </>
                 )}
 
-                {workspacePath && (
-                    <button
-                        type="button"
-                        className={shellStyles.topbarCopyPathBtn}
-                        aria-label={t("Copy path {path}", { path: workspacePath })}
-                        title={t(copiedPath ? "Copied {path}" : "Copy {path}", {
-                            path: workspacePath,
-                        })}
-                        onClick={() => copyPath(workspacePath)}
-                    >
-                        {copiedPath ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-                    </button>
-                )}
-
                 <ConnectionStatusPill connectionState={connState} onReconnect={reconnect} />
             </div>
 
             <div className={shellStyles.topbarRight}>
-                {isRunning && (
-                    <Btn
-                        variant="danger"
-                        className={shellStyles.topbarStopBtn}
-                        aria-label={t("Stop run")}
-                        icon={<StopIcon size={11} />}
-                        onClick={abortActive}
-                    >
-                        {t("Stop")}
-                    </Btn>
-                )}
-
                 {inboxEl}
 
                 <IconBtn
@@ -524,30 +491,14 @@ export function ChatHeader({
                                 t("Command palette"),
                                 () => client.setOverlay("palette"),
                             )}
-                            <div className={shellStyles.topbarMobileMenuDivider} />
-                            {workspacePath &&
-                                mobileMenuItem(
-                                    "copy",
-                                    copiedPath ? <CheckIcon size={14} /> : <CopyIcon size={14} />,
-                                    t(copiedPath ? "Copied" : "Copy Path"),
-                                    () => copyPath(workspacePath),
-                                )}
-                            {project &&
-                                mobileMenuItem(
-                                    "proj",
-                                    <SettingsIcon size={14} />,
-                                    t("Project Settings"),
-                                    openProjSettings,
-                                )}
-                            {isRunning && (
+                            {project && (
                                 <>
                                     <div className={shellStyles.topbarMobileMenuDivider} />
                                     {mobileMenuItem(
-                                        "stop",
-                                        <StopIcon size={13} />,
-                                        t("Stop run"),
-                                        abortActive,
-                                        { danger: true },
+                                        "proj",
+                                        <SettingsIcon size={14} />,
+                                        t("Project Settings"),
+                                        openProjSettings,
                                     )}
                                 </>
                             )}
