@@ -1,10 +1,11 @@
 import type {
     ApprovalProfile,
     ExecutionMode,
+    MemoryEntry,
     PermissionDecision,
     ReasoningEffort,
 } from "@portable-devshell/harness-contracts";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 
 import {
     useHarness,
@@ -22,6 +23,7 @@ import {
     Field,
     IconBtn,
     Input,
+    SearchBox,
     SectionCard,
     SelectMenu,
     Switch,
@@ -30,7 +32,7 @@ import {
 } from "../../ui/Primitives.js";
 
 export type ProjectSubTab =
-    "general" | "instructions" | "permissions" | "danger";
+    "general" | "instructions" | "memory" | "permissions" | "danger";
 
 export interface ProjectEditorState {
     readonly subTab: ProjectSubTab;
@@ -47,6 +49,13 @@ export interface ProjectEditorState {
     readonly ruleTool: string;
     readonly rulePattern: string;
     readonly ruleNote: string;
+    readonly memories: readonly MemoryEntry[];
+    readonly memQuery: string;
+    readonly memEditId?: string;
+    readonly memKey: string;
+    readonly memTitle: string;
+    readonly memContent: string;
+    readonly memTags: string;
 }
 
 export const INITIAL_PROJECT_STATE: ProjectEditorState = {
@@ -55,6 +64,12 @@ export const INITIAL_PROJECT_STATE: ProjectEditorState = {
     ruleTool: "",
     rulePattern: "",
     ruleNote: "",
+    memories: [],
+    memQuery: "",
+    memKey: "",
+    memTitle: "",
+    memContent: "",
+    memTags: "",
 };
 
 const SNIPPETS = [
@@ -97,6 +112,28 @@ export function ProjectSettingsEditor({
             ),
         [state.server.permissionRules, pid],
     );
+    const filteredMemories = useMemo(() => {
+        const q = ui.memQuery.trim().toLowerCase();
+        if (!q) return ui.memories;
+        return ui.memories.filter((m) =>
+            `${m.title} ${m.key} ${m.content} ${(m.tags ?? []).join(" ")}`
+                .toLowerCase()
+                .includes(q),
+        );
+    }, [ui.memories, ui.memQuery]);
+
+    useEffect(() => {
+        if (!pid) return;
+        let alive = true;
+        setUi({ memEditId: undefined });
+        void client.memory
+            .list({ scope: "project", projectId: pid, limit: 500 })
+            .then((memories) => alive && setUi({ memories: Array.isArray(memories) ? memories : [] }))
+            .catch(() => {});
+        return () => {
+            alive = false;
+        };
+    }, [client, pid, setUi]);
 
     if (!project) return <EmptyState title={t("No projects registered yet.")} />;
 
@@ -145,6 +182,38 @@ export function ProjectSettingsEditor({
                 baseRefDraft: undefined,
             });
         }, t("Project settings saved"));
+
+    const saveMemory = () => {
+        if (!ui.memKey.trim() || !ui.memContent.trim()) return;
+        const tags = ui.memTags
+            .split(",")
+            .map((x) => x.trim())
+            .filter(Boolean);
+        void run(async () => {
+            await client.memory.upsert({
+                ...(ui.memEditId ? { id: ui.memEditId } : {}),
+                scope: "project",
+                projectId: project.id,
+                key: ui.memKey.trim(),
+                title: ui.memTitle.trim() || ui.memKey.trim(),
+                content: ui.memContent.trim(),
+                ...(tags.length ? { tags } : {}),
+            });
+            const memories = await client.memory.list({
+                scope: "project",
+                projectId: project.id,
+                limit: 500,
+            });
+            setUi({
+                memories: Array.isArray(memories) ? memories : [],
+                memEditId: undefined,
+                memKey: "",
+                memTitle: "",
+                memContent: "",
+                memTags: "",
+            });
+        }, t("Project memory saved"));
+    };
 
     const addRule = () => {
         if (!ui.ruleTool.trim()) return;
@@ -292,6 +361,128 @@ export function ProjectSettingsEditor({
                         )}
                         onChange={(e) => setUi({ instructionsDraft: e.target.value })}
                     />
+                </SectionCard>
+            )}
+
+            {ui.subTab === "memory" && (
+                <SectionCard
+                    title={t("Project Memory")}
+                    subtitle={t("Bound to project: {name}", { name: project.name })}
+                >
+                    <SearchBox
+                        value={ui.memQuery}
+                        placeholder={t("Filter project memories...")}
+                        onChange={(memQuery) => setUi({ memQuery })}
+                    />
+                    <div className={styles.settingsGrid2}>
+                        <Input
+                            placeholder={t("Key")}
+                            value={ui.memKey}
+                            onChange={(e) => setUi({ memKey: e.target.value })}
+                        />
+                        <Input
+                            placeholder={t("Title")}
+                            value={ui.memTitle}
+                            onChange={(e) => setUi({ memTitle: e.target.value })}
+                        />
+                    </div>
+                    <Input
+                        placeholder={t("Tags (comma separated)")}
+                        value={ui.memTags}
+                        onChange={(e) => setUi({ memTags: e.target.value })}
+                    />
+                    <Textarea
+                        rows={2}
+                        placeholder={t("Details persisted for agents...")}
+                        value={ui.memContent}
+                        onChange={(e) => setUi({ memContent: e.target.value })}
+                    />
+                    <div className="h-between">
+                        {ui.memEditId ? (
+                            <Btn
+                                size="xs"
+                                variant="ghost"
+                                onClick={() =>
+                                    setUi({
+                                        memEditId: undefined,
+                                        memKey: "",
+                                        memTitle: "",
+                                        memContent: "",
+                                        memTags: "",
+                                    })
+                                }
+                            >
+                                {t("Cancel")}
+                            </Btn>
+                        ) : (
+                            <span />
+                        )}
+                        <Btn size="xs" variant="primary" onClick={saveMemory}>
+                            {t("Save Project Memory")}
+                        </Btn>
+                    </div>
+                    {filteredMemories.length === 0 ? (
+                        <div className={styles.muted}>
+                            {ui.memories.length === 0
+                                ? t("No project-scoped memories yet.")
+                                : t("No saved memories match this filter.")}
+                        </div>
+                    ) : (
+                        filteredMemories.map((m) => (
+                            <div key={m.id} className={styles.itemCard}>
+                                <div className={styles.itemHead}>
+                                    <span
+                                        className={styles.row}
+                                        style={{ flexWrap: "wrap", minWidth: 0 }}
+                                    >
+                                        <strong>{m.title}</strong>
+                                        <Tag mono>{m.key}</Tag>
+                                    </span>
+                                    <div className={styles.row}>
+                                        <Btn
+                                            size="xs"
+                                            variant="ghost"
+                                            onClick={() =>
+                                                setUi({
+                                                    memEditId: m.id,
+                                                    memKey: m.key,
+                                                    memTitle: m.title,
+                                                    memContent: m.content,
+                                                    memTags: (m.tags ?? []).join(", "),
+                                                })
+                                            }
+                                        >
+                                            {t("Edit")}
+                                        </Btn>
+                                        <ConfirmButton
+                                            iconOnly
+                                            onConfirm={() =>
+                                                void run(async () => {
+                                                    await client.memory.delete({ memoryId: m.id });
+                                                    setUi({
+                                                        memories: ui.memories.filter(
+                                                            (x) => x.id !== m.id,
+                                                        ),
+                                                    });
+                                                })
+                                            }
+                                        />
+                                    </div>
+                                </div>
+                                <div className={styles.muted}>{m.content}</div>
+                                {m.tags && m.tags.length > 0 && (
+                                    <div
+                                        className={styles.row}
+                                        style={{ flexWrap: "wrap", gap: 4 }}
+                                    >
+                                        {m.tags.map((tg) => (
+                                            <Tag key={tg}>#{tg}</Tag>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        ))
+                    )}
                 </SectionCard>
             )}
 

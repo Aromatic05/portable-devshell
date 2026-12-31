@@ -1984,24 +1984,66 @@ export class SessionDomain {
         }) as AllocateMcpScopeInput;
     }
 
-    private async collectContextContributions(
+    async previewSystemPrompt(
+        threadId: string,
+        opts: { readonly prompt?: string; readonly driverInstanceId?: string } = {},
+    ): Promise<{ readonly systemPrompt: string; readonly contextParts: readonly JsonObject[] }> {
+        const thread = this.s.requireThread(threadId);
+        const session = this.s.requireSession(thread.sessionId);
+        const project = this.s.requireProject(session.projectId);
+        const composed = await this.composeSystemPrompt(
+            project,
+            session,
+            thread,
+            opts.prompt ?? "",
+            opts.driverInstanceId,
+        );
+        return {
+            systemPrompt: composed.systemInstructions ?? "",
+            contextParts: composed.contextParts,
+        };
+    }
+
+    private async composeSystemPrompt(
         project: Project,
         session: Session,
         thread: Thread,
         prompt: string,
+        driverInstanceId?: string,
     ): Promise<{
         readonly systemInstructions?: string;
+        readonly contextParts: readonly JsonObject[];
         readonly skillAllowedTools?: readonly string[];
     }> {
-        const parts = [
-            this.getContextPolicy().customInstructions?.trim(),
-            project.instructions?.trim(),
-        ].filter((x): x is string => Boolean(x));
+        const driver = this.providers.getDriverInstance(
+            driverInstanceId || thread.driverInstanceId,
+        );
+        const cfg = driver?.promptConfig;
+        const disabled = new Set(cfg?.disabledSections ?? []);
+        const contextParts: JsonObject[] = [];
+        const push = (source: string, content?: string) => {
+            const trimmed = content?.trim();
+            if (trimmed) contextParts.push({ source, content: trimmed });
+        };
+
+        push("base", cfg?.basePrompt);
+        if (!disabled.has("globalPrompt")) {
+            push("global_settings", this.getContextPolicy().customInstructions);
+        }
+        if (!disabled.has("projectInstructions")) {
+            push("project", project.instructions);
+        }
+
         let skillAllowedTools: string[] | undefined;
         for (const c of this.contributors) {
+            if (c.name === "memory" && disabled.has("memory")) continue;
+            if (c.name === "skills" && disabled.has("skills")) continue;
             try {
                 const res = await c.contribute({ project, session, thread, prompt });
-                if (res?.systemInstruction?.trim()) parts.push(res.systemInstruction.trim());
+                if (res?.systemInstruction?.trim()) {
+                    const source = c.name === "channel_persona" ? "persona" : c.name;
+                    push(source, res.systemInstruction);
+                }
                 if (res?.skillAllowedTools !== undefined) {
                     skillAllowedTools = skillAllowedTools
                         ? Array.from(new Set([...skillAllowedTools, ...res.skillAllowedTools]))
@@ -2011,9 +2053,33 @@ export class SessionDomain {
                 // isolate contributor failures
             }
         }
+        push("agent_appendix", cfg?.appendix);
+
+        const systemInstructions = contextParts.map((x) => String(x.content)).join("\n\n");
         return {
-            ...(parts.length > 0 ? { systemInstructions: parts.join("\n\n") } : {}),
+            ...(systemInstructions ? { systemInstructions } : {}),
+            contextParts,
             ...(skillAllowedTools !== undefined ? { skillAllowedTools } : {}),
+        };
+    }
+
+    private async collectContextContributions(
+        project: Project,
+        session: Session,
+        thread: Thread,
+        prompt: string,
+    ): Promise<{
+        readonly systemInstructions?: string;
+        readonly skillAllowedTools?: readonly string[];
+    }> {
+        const composed = await this.composeSystemPrompt(project, session, thread, prompt);
+        return {
+            ...(composed.systemInstructions
+                ? { systemInstructions: composed.systemInstructions }
+                : {}),
+            ...(composed.skillAllowedTools !== undefined
+                ? { skillAllowedTools: composed.skillAllowedTools }
+                : {}),
         };
     }
 

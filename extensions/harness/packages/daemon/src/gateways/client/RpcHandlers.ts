@@ -1096,28 +1096,12 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
     });
     m("permissions.deleteRule", delBy("ruleId", settings.deleteRule.bind(settings)));
 
-    q("prompts.preview", async (p) => {
-        const tid = rpcReqStr(p, "threadId");
-        const thread = sessions.getThread(tid) ?? notFound("Thread", tid);
-        const session = sessions.getSession(thread.sessionId);
-        const project = session ? projects.get(session.projectId) : undefined;
-        const prompt = optRaw(p, "prompt") ?? "";
-        const contextParts: JsonObject[] = [];
-        const add = (source: string, content?: string) => {
-            if (content?.trim()) contextParts.push({ source, content: content.trim() });
-        };
-        add("global_settings", settings.getSettings().customInstructions);
-        add("project", project?.instructions);
-        if (session) add("persona", channels.getPersona(session.id)?.systemPrompt);
-        add("memory", memory.buildMemoryContext(project?.id, session?.id, thread.id));
-        if (session) add("review", review.getUnresolvedCommentsSummary(session.id));
-        if (prompt.trim())
-            add("skills", (await skills.resolveTurnSkills(prompt, project?.path)).instructions);
-        return {
-            systemPrompt: contextParts.map((x) => String(x.content)).join("\n\n"),
-            contextParts,
-        };
-    });
+    q("prompts.preview", (p) =>
+        sessions.previewSystemPrompt(
+            rpcReqStr(p, "threadId"),
+            pickOpt(p, ["prompt", "driverInstanceId"]),
+        ),
+    );
 
     // ─── Automation, Channels, Search & Export ───────────────────────────────
     q("automation.listTriggers", (p) =>

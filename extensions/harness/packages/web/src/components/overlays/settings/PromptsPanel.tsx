@@ -24,12 +24,6 @@ import {
 const PROMPT_SECTIONS = [
     ["globalPrompt", "Global Instructions", "Include shared workspace-wide instructions"],
     ["projectInstructions", "Project Instructions", "Include project-level markdown rules"],
-    [
-        "workspaceFiles",
-        "Workspace Files (AGENTS.md / CLAUDE.md)",
-        "Auto-discovered repository instruction files",
-    ],
-    ["devshellContext", "DevShell Context", "Workspace topology, remotes, and MCP tool hints"],
     ["memory", "Relevant Memory", "Injected project and global memory entries"],
     ["skills", "Workspace Skills", "Discovered repository skills index"],
 ] as const;
@@ -115,7 +109,10 @@ export function PromptsPanel({
         let alive = true;
         setUi({ loadingPreview: true });
         void client.prompts
-            .preview({ threadId: activeThreadId })
+            .preview({
+                threadId: activeThreadId,
+                ...(activeDriverId ? { driverInstanceId: activeDriverId } : {}),
+            })
             .then((previewData) => alive && setUi({ previewData, loadingPreview: false }))
             .catch(() => alive && setUi({ loadingPreview: false }));
         return () => {
@@ -167,7 +164,10 @@ export function PromptsPanel({
         activeThreadId &&
         void run(async () => {
             setUi({ loadingPreview: true });
-            const previewData = await client.prompts.preview({ threadId: activeThreadId });
+            const previewData = await client.prompts.preview({
+                threadId: activeThreadId,
+                ...(activeDriverId ? { driverInstanceId: activeDriverId } : {}),
+            });
             setUi({ previewData, loadingPreview: false });
         });
 
@@ -189,60 +189,17 @@ export function PromptsPanel({
     const skillList = ui.skills.length > 0 ? ui.skills : state.server.skills;
     const disabledSet = useMemo(() => new Set(disabledSections), [disabledSections]);
 
-    // Merge server-computed layers with active driver prompt parts & skills index; preserve multiple entries per source
-    const effectiveParts = useMemo(() => {
-        const parts: { readonly source: string; readonly content: string }[] = [];
-        const presentSources = new Set<string>();
-        const push = (source: string, content?: string) => {
-            const trimmed = content?.trim();
-            if (!trimmed) return;
-            presentSources.add(source);
-            parts.push({ source, content: trimmed });
-        };
-        const isDisabledSource = (src: string) =>
-            ((src === "global_settings" || src === "global") && disabledSet.has("globalPrompt")) ||
-            ((src === "project" || src === "project_instructions") &&
-                disabledSet.has("projectInstructions")) ||
-            ((src === "workspace" || src === "workspace_file" || src === "workspace_files") &&
-                disabledSet.has("workspaceFiles")) ||
-            ((src === "devshell" || src === "devshell_context") &&
-                disabledSet.has("devshellContext")) ||
-            (src === "memory" && disabledSet.has("memory")) ||
-            (src === "skills" && disabledSet.has("skills"));
-
-        if (baseText.trim()) push("base", baseText);
-        if (appendixText.trim()) push("agent_appendix", appendixText);
-        for (const p of ui.previewData?.contextParts ?? []) {
-            const src = String(p.source ?? "context");
-            if (isDisabledSource(src)) continue;
-            push(src, String(p.content ?? ""));
-        }
-        if (
-            !disabledSet.has("globalPrompt") &&
-            !presentSources.has("global_settings") &&
-            !presentSources.has("global") &&
-            globalText.trim()
-        ) {
-            push("global_settings", globalText);
-        }
-        if (!disabledSet.has("skills") && !presentSources.has("skills") && skillList.length > 0) {
-            push(
-                "skills",
-                skillList
-                    .map((s) => `- $${s.name}${s.description ? `: ${s.description}` : ""}`)
-                    .join("\n"),
-            );
-        }
-        return parts;
-    }, [baseText, globalText, appendixText, ui.previewData, disabledSet, skillList]);
-
-    const previewText = useMemo(
+    const effectiveParts = useMemo(
         () =>
-            effectiveParts.length > 0
-                ? effectiveParts.map((p) => p.content).join("\n\n")
-                : (ui.previewData?.composedText ?? ui.previewData?.systemPrompt ?? ""),
-        [effectiveParts, ui.previewData],
+            (ui.previewData?.contextParts ?? [])
+                .map((p) => ({
+                    source: String(p.source ?? "context"),
+                    content: String(p.content ?? "").trim(),
+                }))
+                .filter((p) => Boolean(p.content)),
+        [ui.previewData],
     );
+    const previewText = ui.previewData?.systemPrompt ?? ui.previewData?.composedText ?? "";
 
     return (
         <>

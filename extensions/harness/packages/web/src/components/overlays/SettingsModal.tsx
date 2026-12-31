@@ -1,7 +1,6 @@
 import type {
     GlobalSettings,
     MemoryEntry,
-    MemoryScope,
 } from "@portable-devshell/harness-contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -141,10 +140,7 @@ interface SettingsUiState {
     readonly memories: readonly MemoryEntry[];
     readonly loadingMemories: boolean;
     readonly memQuery: string;
-    readonly memScopeFilter: MemoryScope | "all";
     readonly memEditId?: string;
-    readonly memScope: MemoryScope;
-    readonly memProjectId: string;
     readonly memKey: string;
     readonly memTitle: string;
     readonly memContent: string;
@@ -162,9 +158,6 @@ const INITIAL_UI: SettingsUiState = {
     memories: [],
     loadingMemories: false,
     memQuery: "",
-    memScopeFilter: "all",
-    memScope: "global",
-    memProjectId: "",
     memKey: "",
     memTitle: "",
     memContent: "",
@@ -172,13 +165,6 @@ const INITIAL_UI: SettingsUiState = {
     prompts: INITIAL_PROMPTS_STATE,
     provider: INITIAL_PROVIDER_STATE,
     project: INITIAL_PROJECT_STATE,
-};
-
-const SCOPE_LABELS: Readonly<Record<MemoryScope, string>> = {
-    global: "Global",
-    project: "Project",
-    session: "Sessions",
-    thread: "Thread",
 };
 
 export function SettingsModal({
@@ -262,12 +248,10 @@ export function SettingsModal({
         }
     }, [client, patchUi]);
 
-    const loadAllMemories = useCallback(async () => {
+    const loadGlobalMemories = useCallback(async () => {
         patchUi({ loadingMemories: true });
         try {
-            const memories = await client.memory.list({ limit: 500 } as Parameters<
-                typeof client.memory.list
-            >[0]);
+            const memories = await client.memory.list({ scope: "global", limit: 500 });
             patchUi({
                 memories: Array.isArray(memories) ? memories : [],
                 loadingMemories: false,
@@ -279,8 +263,8 @@ export function SettingsModal({
 
     useEffect(() => {
         void loadInstances();
-        void loadAllMemories();
-    }, [loadInstances, loadAllMemories]);
+        void loadGlobalMemories();
+    }, [loadInstances, loadGlobalMemories]);
 
     // Press '/' anywhere inside Settings (outside inputs) to jump to search input
     useEffect(() => {
@@ -305,7 +289,6 @@ export function SettingsModal({
 
     const saveMemory = () => {
         if (!ui.memKey.trim() || !ui.memContent.trim()) return;
-        const targetPid = scopedProjectId || ui.memProjectId || projects[0]?.id;
         const tags = ui.memTags
             .split(",")
             .map((x) => x.trim())
@@ -313,14 +296,13 @@ export function SettingsModal({
         void run(async () => {
             await client.memory.upsert({
                 ...(ui.memEditId ? { id: ui.memEditId } : {}),
-                scope: ui.memScope,
-                ...(ui.memScope === "project" && targetPid ? { projectId: targetPid } : {}),
+                scope: "global",
                 key: ui.memKey.trim(),
                 title: ui.memTitle.trim() || ui.memKey.trim(),
                 content: ui.memContent.trim(),
                 ...(tags.length ? { tags } : {}),
             });
-            await loadAllMemories();
+            await loadGlobalMemories();
             patchUi({
                 memEditId: undefined,
                 memKey: "",
@@ -333,17 +315,13 @@ export function SettingsModal({
 
     const filteredMemories = useMemo(() => {
         const q = ui.memQuery.trim().toLowerCase();
-        return ui.memories.filter((m) => {
-            if (scopedProjectId && m.scope === "project" && m.projectId !== scopedProjectId)
-                return false;
-            if (ui.memScopeFilter !== "all" && m.scope !== ui.memScopeFilter) return false;
-            if (!q) return true;
-            const projName = m.projectId ? (state.server.projects[m.projectId]?.name ?? "") : "";
-            return `${m.title} ${m.key} ${m.content} ${(m.tags ?? []).join(" ")} ${projName}`
+        if (!q) return ui.memories;
+        return ui.memories.filter((m) =>
+            `${m.title} ${m.key} ${m.content} ${(m.tags ?? []).join(" ")}`
                 .toLowerCase()
-                .includes(q);
-        });
-    }, [ui.memories, ui.memQuery, ui.memScopeFilter, scopedProjectId, state.server.projects]);
+                .includes(q),
+        );
+    }, [ui.memories, ui.memQuery]);
 
     const searchQ = ui.search.trim().toLowerCase();
     const hits = useMemo<readonly SearchHit[]>(() => {
@@ -408,6 +386,12 @@ export function SettingsModal({
         ? [
               ["general", t("General & Runtime"), <SettingsIcon key="pg" size={14} />],
               ["instructions", t("Instructions"), <FileIcon key="pi" size={14} />],
+              [
+                  "memory",
+                  t("Project Memory"),
+                  <BrainIcon key="pm" size={14} />,
+                  ui.project.memories.length,
+              ],
               [
                   "permissions",
                   t("Permissions & ACL"),
@@ -484,18 +468,6 @@ export function SettingsModal({
             }
         />
     );
-    const memScopeOptions: readonly { readonly value: MemoryScope; readonly label: string }[] =
-        ui.memScope === "session" || ui.memScope === "thread"
-            ? [
-                  { value: "global", label: t("Global") },
-                  { value: "project", label: t("Project") },
-                  { value: ui.memScope, label: t(SCOPE_LABELS[ui.memScope]) },
-              ]
-            : [
-                  { value: "global", label: t("Global") },
-                  { value: "project", label: t("Project") },
-              ];
-
     return (
         <Dialog
             open
@@ -1229,66 +1201,18 @@ export function SettingsModal({
                                                 size="xs"
                                                 icon={<RefreshIcon size={12} />}
                                                 disabled={ui.loadingMemories}
-                                                onClick={() => void loadAllMemories()}
+                                                onClick={() => void loadGlobalMemories()}
                                             >
                                                 {t("Refresh")}
                                             </Btn>
                                         }
                                     >
-                                        <div className={styles.row}>
-                                            <div className="h-grow">
-                                                <SearchBox
-                                                    value={ui.memQuery}
-                                                    placeholder={t(
-                                                        "Search memory keys, content, tags...",
-                                                    )}
-                                                    onChange={(memQuery) => patchUi({ memQuery })}
-                                                />
-                                            </div>
-                                            <SelectMenu
-                                                value={ui.memScopeFilter}
-                                                ariaLabel={t("Scope")}
-                                                options={[
-                                                    { value: "all", label: t("All") },
-                                                    { value: "global", label: t("Global") },
-                                                    { value: "project", label: t("Project") },
-                                                    { value: "session", label: t("Sessions") },
-                                                    { value: "thread", label: t("Thread") },
-                                                ]}
-                                                onChange={(memScopeFilter) =>
-                                                    patchUi({ memScopeFilter })
-                                                }
-                                            />
-                                        </div>
+                                        <SearchBox
+                                            value={ui.memQuery}
+                                            placeholder={t("Search memory keys, content, tags...")}
+                                            onChange={(memQuery) => patchUi({ memQuery })}
+                                        />
                                         <div className={styles.settingsGrid2}>
-                                            <SelectMenu
-                                                value={ui.memScope}
-                                                ariaLabel={t("Scope")}
-                                                options={memScopeOptions}
-                                                onChange={(memScope) => patchUi({ memScope })}
-                                            />
-                                            {ui.memScope === "project" &&
-                                                !scopedProjectId &&
-                                                projects.length > 0 && (
-                                                    <SelectMenu
-                                                        value={ui.memProjectId || projects[0]!.id}
-                                                        ariaLabel={t("Project")}
-                                                        options={projects.map((p) => ({
-                                                            value: p.id,
-                                                            label: p.name,
-                                                        }))}
-                                                        onChange={(memProjectId) =>
-                                                            patchUi({ memProjectId })
-                                                        }
-                                                    />
-                                                )}
-                                            <Input
-                                                placeholder={t("Tags (comma separated)")}
-                                                value={ui.memTags}
-                                                onChange={(e) =>
-                                                    patchUi({ memTags: e.target.value })
-                                                }
-                                            />
                                             <Input
                                                 placeholder={t("Key")}
                                                 value={ui.memKey}
@@ -1304,6 +1228,11 @@ export function SettingsModal({
                                                 }
                                             />
                                         </div>
+                                        <Input
+                                            placeholder={t("Tags (comma separated)")}
+                                            value={ui.memTags}
+                                            onChange={(e) => patchUi({ memTags: e.target.value })}
+                                        />
                                         <Textarea
                                             rows={2}
                                             placeholder={t("Details persisted for agents...")}
@@ -1343,94 +1272,70 @@ export function SettingsModal({
                                                 {t("No saved memories match this filter.")}
                                             </div>
                                         ) : (
-                                            filteredMemories.map((m) => {
-                                                const proj = m.projectId
-                                                    ? state.server.projects[m.projectId]
-                                                    : undefined;
-                                                return (
-                                                    <div key={m.id} className={styles.itemCard}>
-                                                        <div className={styles.itemHead}>
-                                                            <span
-                                                                className={styles.row}
-                                                                style={{
-                                                                    flexWrap: "wrap",
-                                                                    minWidth: 0,
-                                                                }}
+                                            filteredMemories.map((m) => (
+                                                <div key={m.id} className={styles.itemCard}>
+                                                    <div className={styles.itemHead}>
+                                                        <span
+                                                            className={styles.row}
+                                                            style={{
+                                                                flexWrap: "wrap",
+                                                                minWidth: 0,
+                                                            }}
+                                                        >
+                                                            <strong>{m.title}</strong>
+                                                            <Tag mono>{m.key}</Tag>
+                                                        </span>
+                                                        <div className={styles.row}>
+                                                            <Btn
+                                                                size="xs"
+                                                                variant="ghost"
+                                                                onClick={() =>
+                                                                    patchUi({
+                                                                        memEditId: m.id,
+                                                                        memKey: m.key,
+                                                                        memTitle: m.title,
+                                                                        memContent: m.content,
+                                                                        memTags: (
+                                                                            m.tags ?? []
+                                                                        ).join(", "),
+                                                                    })
+                                                                }
                                                             >
-                                                                <strong>{m.title}</strong>
-                                                                <Tag mono>{m.key}</Tag>
-                                                                <Tag
-                                                                    variant={
-                                                                        m.scope === "global"
-                                                                            ? "violet"
-                                                                            : m.scope === "project"
-                                                                              ? "blue"
-                                                                              : "emerald"
-                                                                    }
-                                                                >
-                                                                    {t(SCOPE_LABELS[m.scope])}
-                                                                </Tag>
-                                                                {proj && <Tag>{proj.name}</Tag>}
-                                                            </span>
-                                                            <div className={styles.row}>
-                                                                <Btn
-                                                                    size="xs"
-                                                                    variant="ghost"
-                                                                    onClick={() =>
+                                                                {t("Edit")}
+                                                            </Btn>
+                                                            <ConfirmButton
+                                                                iconOnly
+                                                                onConfirm={() =>
+                                                                    void run(async () => {
+                                                                        await client.memory.delete({
+                                                                            memoryId: m.id,
+                                                                        });
                                                                         patchUi({
-                                                                            memEditId: m.id,
-                                                                            memScope: m.scope,
-                                                                            memProjectId:
-                                                                                m.projectId ?? "",
-                                                                            memKey: m.key,
-                                                                            memTitle: m.title,
-                                                                            memContent: m.content,
-                                                                            memTags: (
-                                                                                m.tags ?? []
-                                                                            ).join(", "),
-                                                                        })
-                                                                    }
-                                                                >
-                                                                    {t("Edit")}
-                                                                </Btn>
-                                                                <ConfirmButton
-                                                                    iconOnly
-                                                                    onConfirm={() =>
-                                                                        void run(async () => {
-                                                                            await client.memory.delete(
-                                                                                {
-                                                                                    memoryId: m.id,
-                                                                                },
-                                                                            );
-                                                                            patchUi({
-                                                                                memories:
-                                                                                    ui.memories.filter(
-                                                                                        (x) =>
-                                                                                            x.id !==
-                                                                                            m.id,
-                                                                                    ),
-                                                                            });
-                                                                        })
-                                                                    }
-                                                                />
-                                                            </div>
+                                                                            memories:
+                                                                                ui.memories.filter(
+                                                                                    (x) =>
+                                                                                        x.id !==
+                                                                                        m.id,
+                                                                                ),
+                                                                        });
+                                                                    })
+                                                                }
+                                                            />
                                                         </div>
-                                                        <div className={styles.muted}>
-                                                            {m.content}
-                                                        </div>
-                                                        {m.tags && m.tags.length > 0 && (
-                                                            <div
-                                                                className={styles.row}
-                                                                style={{ flexWrap: "wrap", gap: 4 }}
-                                                            >
-                                                                {m.tags.map((tg) => (
-                                                                    <Tag key={tg}>#{tg}</Tag>
-                                                                ))}
-                                                            </div>
-                                                        )}
                                                     </div>
-                                                );
-                                            })
+                                                    <div className={styles.muted}>{m.content}</div>
+                                                    {m.tags && m.tags.length > 0 && (
+                                                        <div
+                                                            className={styles.row}
+                                                            style={{ flexWrap: "wrap", gap: 4 }}
+                                                        >
+                                                            {m.tags.map((tg) => (
+                                                                <Tag key={tg}>#{tg}</Tag>
+                                                            ))}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            ))
                                         )}
                                     </SectionCard>
                                 )}

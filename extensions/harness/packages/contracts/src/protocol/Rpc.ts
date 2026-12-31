@@ -449,7 +449,10 @@ export interface RpcMethods {
     >;
     "workspace.listInstances": RpcNoArg<readonly JsonObject[]>;
     // memory
-    "memory.list": RpcOpt<WsTarget & { readonly scope?: MemoryScope }, readonly MemoryEntry[]>;
+    "memory.list": RpcOpt<
+        WsTarget & { readonly scope?: MemoryScope; readonly limit?: number },
+        readonly MemoryEntry[]
+    >;
     "memory.upsert": RpcReq<CreateOf<MemoryEntry> & { readonly id?: string }, MemoryEntry>;
     "memory.delete": RpcReq<{ readonly memoryId: string }, DelRes>;
     "memory.search": RpcReq<
@@ -506,7 +509,7 @@ export interface RpcMethods {
     >;
     "permissions.deleteRule": RpcReq<{ readonly ruleId: string }, DelRes>;
     "prompts.preview": RpcReq<
-        Tid & { readonly prompt?: string },
+        Tid & { readonly prompt?: string; readonly driverInstanceId?: string },
         { readonly systemPrompt: string; readonly contextParts: readonly JsonObject[] }
     >;
     // automation
