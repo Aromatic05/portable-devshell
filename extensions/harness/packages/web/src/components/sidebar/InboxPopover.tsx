@@ -132,9 +132,10 @@ export function InboxPopover({
     };
     const renderQuestion = (item: Interaction) => {
         const q0 = item.questions?.[0];
+        const multiQuestion = (item.questions?.length ?? 0) > 1;
         const opts = q0?.options ?? [];
         const controls =
-            q0 && !q0.multiSelect && opts.length > 0 ? (
+            multiQuestion ? null : q0 && !q0.multiSelect && opts.length > 0 ? (
                 opts
                     .slice(0, 4)
                     .map((o) =>

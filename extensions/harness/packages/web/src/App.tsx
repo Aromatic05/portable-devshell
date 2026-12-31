@@ -225,6 +225,17 @@ function AppShell() {
 
     // Global keyboard shortcuts (IME & defaultPrevented safe)
     useEffect(() => {
+        if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+        const mql = window.matchMedia("(max-width: 960px)");
+        const onChange = (e: MediaQueryListEvent) => {
+            if (e.matches)
+                setShell((prev) => (prev.sidebarOpen ? { ...prev, sidebarOpen: false } : prev));
+        };
+        mql.addEventListener("change", onChange);
+        return () => mql.removeEventListener("change", onChange);
+    }, []);
+
+    useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
             if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
             const mod = e.metaKey || e.ctrlKey;
@@ -235,20 +246,26 @@ function AppShell() {
             } else if (mod && !e.altKey && !e.shiftKey && key === "k") {
                 e.preventDefault();
                 client.setOverlay(overlay === "palette" ? "none" : "palette");
-            } else if (mod && !e.altKey && !e.shiftKey && key === "f") {
+            } else if (overlay === "none" && mod && !e.altKey && !e.shiftKey && key === "f") {
                 if (route.view === "chat" && activeSessionId) {
                     e.preventDefault();
                     setShell((prev) => ({ ...prev, findOpen: true }));
                 }
-            } else if (mod && !e.altKey && !e.shiftKey && key === "b") {
+            } else if (overlay === "none" && mod && !e.altKey && !e.shiftKey && key === "b") {
                 e.preventDefault();
                 setShell((prev) => ({ ...prev, sidebarOpen: !prev.sidebarOpen }));
-            } else if (mod && !e.altKey && !e.shiftKey && (key === "j" || e.key === "`")) {
+            } else if (
+                overlay === "none" &&
+                mod &&
+                !e.altKey &&
+                !e.shiftKey &&
+                (key === "j" || e.key === "`")
+            ) {
                 if (route.view === "chat" && activeSessionId) {
                     e.preventDefault();
                     setShell((prev) => ({ ...prev, terminalOpen: !prev.terminalOpen }));
                 }
-            } else if (mod && e.shiftKey && !e.altKey && key === "e") {
+            } else if (overlay === "none" && mod && e.shiftKey && !e.altKey && key === "e") {
                 if (route.view === "chat" && activeSessionId) {
                     e.preventDefault();
                     if (activeSheet?.open) {

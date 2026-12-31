@@ -1,6 +1,6 @@
 import { selectTurnTps } from "@portable-devshell/harness-client-runtime";
 import type { StepItem, Turn } from "@portable-devshell/harness-contracts";
-import { memo, useEffect, useRef } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 
 import {
     useHarness,
@@ -108,6 +108,33 @@ export interface StepItemViewProps {
     readonly findQuery?: string;
 }
 
+function AttachmentImage({ url, name }: { readonly url: string; readonly name: string }) {
+    const [failed, setFailed] = useState(false);
+    if (failed) {
+        return (
+            <a
+                href={url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={styles.attachmentPill}
+            >
+                <PaperclipIcon size={12} />
+                {name}
+            </a>
+        );
+    }
+    return (
+        <a href={url} target="_blank" rel="noopener noreferrer">
+            <img
+                src={url}
+                alt={name}
+                className={styles.attachmentThumb}
+                onError={() => setFailed(true)}
+            />
+        </a>
+    );
+}
+
 export const StepItemView = memo(function StepItemView({
     item,
     sessionId,
@@ -140,12 +167,7 @@ export const StepItemView = memo(function StepItemView({
                                 {item.attachments.map((att) => {
                                     const url = buildAttachmentUrl(endpoint, att.id, att.url);
                                     return att.mimeType.startsWith("image/") ? (
-                                        <img
-                                            key={att.id}
-                                            src={url}
-                                            alt={att.name}
-                                            className={styles.attachmentThumb}
-                                        />
+                                        <AttachmentImage key={att.id} url={url} name={att.name} />
                                     ) : (
                                         <a
                                             key={att.id}

@@ -101,6 +101,7 @@ interface ComposerUiState {
     readonly launchExecMode?: ExecutionMode;
     readonly launchWorktree?: boolean;
     readonly launchAttachments: readonly AttachmentRef[];
+    readonly launchUploadingCount: number;
 }
 
 interface ActiveTrigger {
@@ -340,8 +341,17 @@ export function Composer({
             window.matchMedia("(max-width: 768px)").matches,
         launchText: "",
         launchAttachments: [],
+        launchUploadingCount: 0,
     }));
     const patch = (p: Partial<ComposerUiState>) => setUi((prev) => ({ ...prev, ...p }));
+
+    useEffect(() => {
+        if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+        const mql = window.matchMedia("(max-width: 768px)");
+        const onChange = (e: MediaQueryListEvent) => patch({ isMobile: e.matches });
+        mql.addEventListener("change", onChange);
+        return () => mql.removeEventListener("change", onChange);
+    }, []);
 
     const isCreateOnSend = Boolean(!threadId && onCreateThread);
     const isLaunchpad = mode === "launchpad" || (!isCreateOnSend && (!sessionId || !threadId));
@@ -589,6 +599,7 @@ export function Composer({
     const handleFiles = async (files: readonly File[]) => {
         if (!files.length) return;
         if (usesLocalDraft) {
+            setUi((p) => ({ ...p, launchUploadingCount: p.launchUploadingCount + files.length }));
             for (const file of files) {
                 try {
                     const att = await client.uploadStandaloneAttachment(file, file.name);
@@ -598,6 +609,11 @@ export function Composer({
                         err instanceof Error ? err.message : t("Failed to upload attachment."),
                         "error",
                     );
+                } finally {
+                    setUi((p) => ({
+                        ...p,
+                        launchUploadingCount: Math.max(0, p.launchUploadingCount - 1),
+                    }));
                 }
             }
             return;
@@ -792,7 +808,9 @@ export function Composer({
     };
 
     const canSend = usesLocalDraft
-        ? (ui.launchText.trim().length > 0 || ui.launchAttachments.length > 0) && !ui.sending
+        ? (ui.launchText.trim().length > 0 || ui.launchAttachments.length > 0) &&
+          !ui.sending &&
+          ui.launchUploadingCount === 0
         : Boolean(draft && selectDraftCanSend(draft)) && !ui.sending;
 
     const handleSend = async (altMode = false) => {
@@ -805,12 +823,12 @@ export function Composer({
                     const createdThreadId = await onCreateThread();
                     if (!createdThreadId) return;
                     const atts = ui.launchAttachments;
-                    patch({ launchText: "", launchAttachments: [] });
                     await client.threads.send({
                         threadId: createdThreadId,
                         prompt: trimmed,
                         ...(atts.length > 0 ? { attachments: atts } : {}),
                     });
+                    patch({ launchText: "", launchAttachments: [] });
                 });
             } finally {
                 patch({ sending: false });
@@ -832,7 +850,6 @@ export function Composer({
                         useWorktree: Boolean(ui.launchWorktree),
                     });
                     const atts = ui.launchAttachments;
-                    patch({ launchText: "", launchAttachments: [] });
                     client.navigate({
                         view: "chat",
                         sessionId: created.session.id,
@@ -843,6 +860,7 @@ export function Composer({
                         prompt: trimmed,
                         ...(atts.length > 0 ? { attachments: atts } : {}),
                     });
+                    patch({ launchText: "", launchAttachments: [] });
                 });
             } finally {
                 patch({ sending: false });

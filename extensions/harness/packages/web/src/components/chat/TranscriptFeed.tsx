@@ -184,11 +184,11 @@ export function TranscriptFeed({
         const scrollEl = scrollRef.current;
         if (!inner || !scrollEl || typeof ResizeObserver === "undefined") return undefined;
         const ro = new ResizeObserver(() => {
-            if (stickToBottomRef.current) scrollEl.scrollTop = scrollEl.scrollHeight;
+            if (stickToBottomRef.current && !findQuery) scrollEl.scrollTop = scrollEl.scrollHeight;
         });
         ro.observe(inner);
         return () => ro.disconnect();
-    }, [scrollRef, threadId]);
+    }, [findQuery, scrollRef, threadId]);
 
     useEffect(() => {
         const el = scrollRef.current;
