@@ -4,27 +4,13 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { memo, useCallback, useEffect, useRef } from "react";
 
-import {
-    useHarness,
-    useHarnessSelector,
-    useI18n,
-    useRunAction,
-} from "../../context/HarnessContext.js";
+import { useHarness, useHarnessSelector, useI18n } from "../../context/HarnessContext.js";
 import { buildTerminalWsUrl } from "../../lib/endpoint.js";
 import styles from "../../styles/Inspector.module.css";
-import { PlayIcon, RefreshIcon, StopIcon, TerminalIcon, TrashIcon, XIcon } from "../ui/Icons.js";
-import { Btn, IconBtn, type BadgeVariant } from "../ui/Primitives.js";
+import { RefreshIcon, StopIcon, TerminalIcon, TrashIcon, XIcon } from "../ui/Icons.js";
+import { IconBtn, type BadgeVariant } from "../ui/Primitives.js";
 
 type TermConnState = "connecting" | "connected" | "unavailable" | "closed";
-
-interface ScriptRunRecord {
-    readonly id: string;
-    readonly name: string;
-    readonly command: string;
-    readonly stdout: string;
-    readonly stderr: string;
-    readonly exitCode: number | null;
-}
 
 const TERMINAL_FONT_FAMILY =
     '"JetBrainsMono Nerd Font Mono", "JetBrainsMono Nerd Font", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
@@ -112,7 +98,7 @@ const TERM_STATUS_BADGE: Readonly<Record<TermConnState, readonly [BadgeVariant, 
     closed: ["neutral", "Exited"],
 };
 
-/** Edge Terminal tab (`@xterm/xterm` over `WS /ws/terminal`) + `project.scripts` runner (R25 keep-alive). */
+/** Edge Terminal tab (`@xterm/xterm` over `WS /ws/terminal`, R25 keep-alive). */
 export const EdgeTerminalTab = memo(function EdgeTerminalTab({
     sessionId,
     threadId,
@@ -124,13 +110,12 @@ export const EdgeTerminalTab = memo(function EdgeTerminalTab({
     readonly visible: boolean;
     readonly onClose?: () => void;
 }) {
-    const { client, endpoint, resolvedTheme } = useHarness();
+    const { endpoint, resolvedTheme } = useHarness();
     const project = useHarnessSelector((s) => {
         const sess = s.server.sessions[sessionId];
         return sess ? s.server.projects[sess.projectId] : undefined;
     });
     const { t } = useI18n();
-    const runAction = useRunAction();
 
     const hostRef = useRef<HTMLDivElement | null>(null);
     const termRef = useRef<Terminal | null>(null);
@@ -138,46 +123,12 @@ export const EdgeTerminalTab = memo(function EdgeTerminalTab({
     const wsRef = useRef<WebSocket | null>(null);
     const connStateRef = useRef<TermConnState>("connecting");
     const lastSizeRef = useRef({ cols: 0, rows: 0 });
-    const runningScriptRef = useRef<string | undefined>(undefined);
-    const lastRunRef = useRef<ScriptRunRecord | undefined>(undefined);
 
     const badgeRef = useRef<HTMLSpanElement | null>(null);
     const ctrlCRef = useRef<HTMLButtonElement | null>(null);
     const noticeRef = useRef<HTMLDivElement | null>(null);
-    const scriptsBarRef = useRef<HTMLDivElement | null>(null);
-    const scriptOutRef = useRef<HTMLDivElement | null>(null);
-    const scriptCmdRef = useRef<HTMLSpanElement | null>(null);
-    const scriptExitRef = useRef<HTMLSpanElement | null>(null);
-    const scriptStdoutRef = useRef<HTMLPreElement | null>(null);
-    const scriptStderrRef = useRef<HTMLPreElement | null>(null);
     const tRef = useRef(t);
     tRef.current = t;
-
-    const scripts = project?.scripts ?? [];
-
-    const syncScriptOut = useCallback((rec?: ScriptRunRecord) => {
-        lastRunRef.current = rec;
-        const wrap = scriptOutRef.current;
-        if (!wrap) return;
-        const show = Boolean(rec && connStateRef.current !== "connected");
-        wrap.hidden = !show;
-        if (!rec) return;
-        if (scriptCmdRef.current) scriptCmdRef.current.textContent = `$ ${rec.command}`;
-        if (scriptExitRef.current) {
-            scriptExitRef.current.className = `h-badge h-mono ${rec.exitCode === 0 ? "h-badge-emerald" : "h-badge-rose"}`;
-            scriptExitRef.current.textContent = tRef.current("exit {code}", {
-                code: rec.exitCode ?? 0,
-            });
-        }
-        if (scriptStdoutRef.current) {
-            scriptStdoutRef.current.textContent = rec.stdout;
-            scriptStdoutRef.current.hidden = !rec.stdout;
-        }
-        if (scriptStderrRef.current) {
-            scriptStderrRef.current.textContent = rec.stderr;
-            scriptStderrRef.current.hidden = !rec.stderr;
-        }
-    }, []);
 
     const syncConnUi = useCallback((next: TermConnState) => {
         connStateRef.current = next;
@@ -188,9 +139,6 @@ export const EdgeTerminalTab = memo(function EdgeTerminalTab({
         }
         if (ctrlCRef.current) ctrlCRef.current.disabled = next !== "connected";
         if (noticeRef.current) noticeRef.current.hidden = next !== "unavailable";
-        if (scriptOutRef.current) {
-            scriptOutRef.current.hidden = !lastRunRef.current || next === "connected";
-        }
     }, []);
 
     const sendWs = useCallback((payload: unknown) => {
@@ -388,39 +336,6 @@ export const EdgeTerminalTab = memo(function EdgeTerminalTab({
         return () => window.cancelAnimationFrame(raf);
     }, [visible, sendResize, onClose]);
 
-    const setScriptsDisabled = (disabled: boolean) => {
-        scriptsBarRef.current?.querySelectorAll("button").forEach((b) => {
-            b.disabled = disabled;
-        });
-    };
-
-    const runScript = async (id: string, name: string, command: string) => {
-        if (runningScriptRef.current) return;
-        runningScriptRef.current = id;
-        setScriptsDisabled(true);
-        const term = termRef.current;
-        term?.writeln(`\r\n\x1b[36m$ ${command}\x1b[0m`);
-        try {
-            const res = await runAction(() =>
-                client.workspace.execScript({
-                    sessionId,
-                    ...(threadId ? { threadId } : {}),
-                    command,
-                }),
-            );
-            if (res && term) {
-                if (res.stdout) term.write(res.stdout.replace(/\r?\n/gu, "\r\n"));
-                if (res.stderr)
-                    term.write(`\x1b[31m${res.stderr.replace(/\r?\n/gu, "\r\n")}\x1b[0m`);
-                term.writeln(`\r\n\x1b[90m[exit ${res.exitCode ?? 0}]\x1b[0m`);
-            }
-            if (res) syncScriptOut({ id, name, command, ...res });
-        } finally {
-            runningScriptRef.current = undefined;
-            setScriptsDisabled(false);
-        }
-    };
-
     const cwdLabel = project ? `${project.instance}:${project.path}` : undefined;
 
     return (
@@ -463,10 +378,7 @@ export const EdgeTerminalTab = memo(function EdgeTerminalTab({
                     </IconBtn>
                     <IconBtn
                         label={t("Clear terminal")}
-                        onClick={() => {
-                            termRef.current?.clear();
-                            syncScriptOut(undefined);
-                        }}
+                        onClick={() => termRef.current?.clear()}
                     >
                         <TrashIcon size={12} />
                     </IconBtn>
@@ -478,28 +390,6 @@ export const EdgeTerminalTab = memo(function EdgeTerminalTab({
                 </div>
             </div>
 
-            {scripts.length > 0 && (
-                <div
-                    ref={scriptsBarRef}
-                    className={styles.terminalScriptsBar}
-                    aria-label={t("Project Scripts")}
-                >
-                    <span className={styles.terminalScriptsLabel}>{t("Project Scripts")}</span>
-                    {scripts.map((s) => (
-                        <Btn
-                            key={s.id}
-                            variant="secondary"
-                            size="xs"
-                            icon={<PlayIcon size={10} />}
-                            title={s.command}
-                            onClick={() => void runScript(s.id, s.name, s.command)}
-                        >
-                            {s.name}
-                        </Btn>
-                    ))}
-                </div>
-            )}
-
             <div ref={noticeRef} className={styles.terminalNotice} hidden>
                 {t("Terminal unavailable")}
             </div>
@@ -509,24 +399,6 @@ export const EdgeTerminalTab = memo(function EdgeTerminalTab({
                 className={styles.terminalHost}
                 onClick={() => termRef.current?.focus()}
             />
-
-            <div ref={scriptOutRef} className={styles.terminalScriptOutput} hidden>
-                <div className={styles.rowBetween}>
-                    <div className={styles.inlineActions}>
-                        <span ref={scriptCmdRef} className={`${styles.mono} ${styles.text115}`} />
-                        <span ref={scriptExitRef} className="h-badge h-mono" />
-                    </div>
-                    <IconBtn label={t("Close")} onClick={() => syncScriptOut(undefined)}>
-                        <XIcon size={11} />
-                    </IconBtn>
-                </div>
-                <pre ref={scriptStdoutRef} className={styles.terminalScriptPre} hidden />
-                <pre
-                    ref={scriptStderrRef}
-                    className={`${styles.terminalScriptPre} ${styles.textRose}`}
-                    hidden
-                />
-            </div>
         </section>
     );
 });

@@ -30,6 +30,7 @@ import {
 } from "../../lib/format.js";
 import shell from "../../styles/Shell.module.css";
 import {
+    ArrowLeftIcon,
     BotIcon,
     ChevronDownIcon,
     ChevronRightIcon,
@@ -462,6 +463,7 @@ export function BotsView({
         (st) => ({
             activeTab: st.ui.botsTab,
             routeSessionId: st.ui.route.sessionId,
+            routeThreadId: st.ui.route.threadId,
             projects: st.server.projects,
             drivers: st.server.drivers,
             sessions: st.server.sessions,
@@ -871,6 +873,24 @@ export function BotsView({
                     </div>
                 </div>
                 <div className={shell.botsHeaderActions}>
+                    <Btn
+                        size="sm"
+                        variant="ghost"
+                        testId="bots-back-to-chat-btn"
+                        icon={<ArrowLeftIcon size={13} />}
+                        onClick={() => {
+                            const sid = slice.routeSessionId;
+                            const tid = sid
+                                ? (slice.sessions[sid]?.activeThreadId ?? slice.routeThreadId)
+                                : undefined;
+                            client.navigate({
+                                view: "chat",
+                                ...(sid && tid ? { sessionId: sid, threadId: tid } : {}),
+                            });
+                        }}
+                    >
+                        {t("Back to Chat")}
+                    </Btn>
                     <div className={shell.botsTabs} role="tablist" aria-label={t("Bots sections")}>
                         {(
                             [

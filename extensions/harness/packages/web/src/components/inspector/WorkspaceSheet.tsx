@@ -2,7 +2,6 @@ import {
     selectSessionSheet,
     selectSessionWorkspace,
     selectThreadTimeline,
-    type WorkspacePanelKind,
 } from "@portable-devshell/harness-client-runtime";
 import type {
     AssistantMessageItem,
@@ -24,32 +23,39 @@ import {
     useI18n,
     useRunAction,
 } from "../../context/HarnessContext.js";
-import { clamp, normalizeInstances } from "../../lib/format.js";
+import { clamp } from "../../lib/format.js";
 import s from "../../styles/Inspector.module.css";
 import { Composer } from "../chat/Composer.js";
 import { ThreadPane } from "../chat/ThreadPane.js";
 import * as I from "../ui/Icons.js";
 import { Btn, ConfirmButton, Dot, IconBtn, Tag } from "../ui/Primitives.js";
 import { DiffPanel } from "./DiffPanel.js";
-import { EdgeTerminalTab } from "./EdgeTerminalTab.js";
 import { SubagentsPanel } from "./SubagentsPanel.js";
 import { WorkspaceFilesTab } from "./WorkspaceFilesTab.js";
 
-type ConcreteKind = Exclude<WorkspacePanelKind, "launcher">;
+type SheetMode = "diff" | "files" | "subagents" | "side-chat" | "browser";
 
-const PANELS = [
-    ["browser", "B", "Browser", I.GlobeIcon],
-    ["terminal", "T", "Terminal", I.TerminalIcon],
-    ["files", "F", "Files", I.FileIcon],
-    ["diff", "D", "Diff", I.FileDiffIcon],
-    ["devices", "M", "Devices", I.SmartphoneIcon],
-    ["subagents", "A", "Subagents", I.BotIcon],
-    ["side-chat", "S", "Side Chat", I.MessageSquareIcon],
+const BASE_MODES = [
+    ["diff", "Diff", I.FileDiffIcon],
+    ["files", "Files", I.FileIcon],
+    ["subagents", "Subagents", I.BotIcon],
+    ["side-chat", "Side Chat", I.MessageSquareIcon],
 ] as const;
 
-const PANEL_MAP = Object.fromEntries(PANELS.map((p) => [p[0], p])) as Readonly<
-    Record<ConcreteKind, (typeof PANELS)[number]>
->;
+const BROWSER_MODE = ["browser", "Browser", I.GlobeIcon] as const;
+
+function resolveSheetMode(kind: string | undefined): SheetMode {
+    if (
+        kind === "diff" ||
+        kind === "files" ||
+        kind === "subagents" ||
+        kind === "side-chat" ||
+        kind === "browser"
+    ) {
+        return kind;
+    }
+    return "diff";
+}
 
 function BrowserPanel({
     sessionId,
@@ -160,76 +166,6 @@ function BrowserPanel({
             ) : (
                 <div className={s.emptyPanelState}>{hint}</div>
             )}
-        </section>
-    );
-}
-
-function DevicesPanel({ visible }: { readonly visible: boolean }) {
-    const { client } = useHarness();
-    const ok = useHarnessSelector((st) => st.server.connectionState === "connected");
-    const { t } = useI18n();
-    const [instances, setInstances] = useState<ReturnType<typeof normalizeInstances>>([]);
-    const mountedRef = useRef(true);
-    useEffect(() => () => void (mountedRef.current = false), []);
-
-    const loadInstances = useCallback(async () => {
-        const items = normalizeInstances(await client.workspace.listInstances().catch(() => []));
-        if (mountedRef.current) setInstances(items);
-    }, [client.workspace]);
-
-    useEffect(() => {
-        if (visible) void loadInstances();
-    }, [visible, loadInstances]);
-
-    return (
-        <section className={s.flexColFill} data-testid="sheet-devices-panel">
-            <div className={s.panelHead}>
-                <div className={s.rowLeft}>
-                    <I.SmartphoneIcon size={13} />
-                    <span className={s.title12}>{t("DevShell Instances")}</span>
-                </div>
-                <IconBtn label={t("Refresh")} onClick={() => void loadInstances()}>
-                    <I.RefreshIcon size={12} />
-                </IconBtn>
-            </div>
-            <div className={s.scrollArea}>
-                <div className={s.deviceRow}>
-                    <span className={s.title12}>{t("DevShell Control IPC")}</span>
-                    <Tag variant={ok ? "emerald" : "amber"}>{t(ok ? "Connected" : "Offline")}</Tag>
-                </div>
-                <div className={s.colGap4}>
-                    {instances.length === 0 ? (
-                        <div className={s.emptyPanelState}>
-                            {t("No DevShell worker instances reported.")}
-                        </div>
-                    ) : (
-                        instances.map((inst) => {
-                            const meta = [inst.kind, inst.homeDirectory]
-                                .filter(Boolean)
-                                .join(" · ");
-                            return (
-                                <div key={inst.name} className={s.deviceRow}>
-                                    <div className={s.colFlex1}>
-                                        <span className={`${s.title12} ${s.mono} ${s.ellipsis}`}>
-                                            {inst.name}
-                                        </span>
-                                        {meta && (
-                                            <span
-                                                className={`${s.muted105} ${s.mono} ${s.ellipsis}`}
-                                            >
-                                                {meta}
-                                            </span>
-                                        )}
-                                    </div>
-                                    <Tag variant={inst.ready ? "emerald" : "rose"}>
-                                        {t(inst.ready ? "Ready" : "Offline")}
-                                    </Tag>
-                                </div>
-                            );
-                        })
-                    )}
-                </div>
-            </div>
         </section>
     );
 }
@@ -439,24 +375,31 @@ export const WorkspaceSheet = memo(function WorkspaceSheet({
     const tabs = sheet?.tabs ?? [];
     const activeTabId = sheet?.activeTabId ?? tabs.at(-1)?.id;
     const activeTab = tabs.find((x) => x.id === activeTabId);
-    const launcherOn = !activeTab || activeTab.kind === "launcher";
+    const activeMode = resolveSheetMode(activeTab?.kind);
+    const [mountedModes, setMountedModes] = useState<readonly SheetMode[]>(() => [activeMode]);
+    const [hasPorts, setHasPorts] = useState(false);
 
     useEffect(() => {
-        if (!sid || !launcherOn) return undefined;
-        const onKey = (e: KeyboardEvent) => {
-            if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
-            const el = e.target as HTMLElement | null;
-            if (el && (/^(?:INPUT|TEXTAREA|SELECT)$/u.test(el.tagName) || el.isContentEditable))
-                return;
-            const hit = PANELS.find((p) => p[1].toLowerCase() === e.key.toLowerCase());
-            if (hit) {
-                e.preventDefault();
-                client.openSheetPanel(sid, hit[0]);
-            }
+        setMountedModes([activeMode]);
+    }, [sid]);
+
+    useEffect(() => {
+        setMountedModes((prev) => (prev.includes(activeMode) ? prev : [...prev, activeMode]));
+    }, [activeMode]);
+
+    useEffect(() => {
+        if (!sid || !sheet?.open) return undefined;
+        let alive = true;
+        void client.workspace
+            .listPorts({ sessionId: sid })
+            .then((ports) => {
+                if (alive) setHasPorts(Array.isArray(ports) && ports.length > 0);
+            })
+            .catch(() => {});
+        return () => {
+            alive = false;
         };
-        window.addEventListener("keydown", onKey);
-        return () => window.removeEventListener("keydown", onKey);
-    }, [client, launcherOn, sid]);
+    }, [client.workspace, sheet?.open, sid]);
 
     if (!sid || !sheet) return null;
 
@@ -486,42 +429,16 @@ export const WorkspaceSheet = memo(function WorkspaceSheet({
         window.addEventListener("pointercancel", clean, { once: true });
     };
 
-    const renderLauncher = () => (
-        <div className={s.launcherWrap} data-testid="sheet-launcher">
-            <h3 className={s.launcherTitle}>{t("Open Panel")}</h3>
-            <div className={s.launcherList}>
-                {PANELS.map(([kind, key, label, Icon]) => (
-                    <button
-                        key={kind}
-                        type="button"
-                        className={s.launcherItem}
-                        data-testid={`sheet-launch-${kind}`}
-                        onClick={() => client.openSheetPanel(sid, kind)}
-                    >
-                        <span className={s.launcherItemLeft}>
-                            <Icon size={15} />
-                            <span>{t(label)}</span>
-                        </span>
-                        <kbd className={s.launcherKbd}>{key}</kbd>
-                    </button>
-                ))}
-            </div>
-        </div>
-    );
-
-    const renderPanel = (kind: WorkspacePanelKind, visible: boolean) => {
+    const renderPanel = (kind: SheetMode, visible: boolean) => {
         if (kind === "files") return <WorkspaceFilesTab sessionId={sid} threadId={tid} />;
         if (kind === "diff") return <DiffPanel sessionId={sid} threadId={tid} visible={visible} />;
         if (kind === "subagents") return <SubagentsPanel sessionId={sid} visible={visible} />;
-        if (kind === "terminal")
-            return <EdgeTerminalTab sessionId={sid} threadId={tid} visible={visible} />;
         if (kind === "browser")
             return <BrowserPanel sessionId={sid} threadId={tid} visible={visible} />;
-        if (kind === "devices") return <DevicesPanel visible={visible} />;
-        if (kind === "side-chat") return <SheetSideChatPanel sessionId={sid} visible={visible} />;
-        return renderLauncher();
+        return <SheetSideChatPanel sessionId={sid} visible={visible} />;
     };
 
+    const modes = hasPorts || activeMode === "browser" ? [...BASE_MODES, BROWSER_MODE] : BASE_MODES;
     const resetWidth = () => client.setSheetState(sid, { widthPx: 440, wide: false });
     const closeSheet = () => client.setSheetState(sid, { open: false });
 
@@ -537,47 +454,29 @@ export const WorkspaceSheet = memo(function WorkspaceSheet({
                     onDoubleClick={resetWidth}
                 />
                 <div className={s.tabStrip} role="tablist" aria-label={t("Workspace tabs")}>
-                    {tabs.map((tab) => {
-                        const active = tab.id === activeTabId;
-                        const meta = tab.kind === "launcher" ? undefined : PANEL_MAP[tab.kind];
-                        const Icon = meta ? meta[3] : I.PlusIcon;
+                    {modes.map(([kind, label, Icon]) => {
+                        const active = kind === activeMode;
                         const cls = `${s.tabBtn}${active ? ` ${s.tabBtnActive}` : ""}`;
-                        const closeTab = (e: React.MouseEvent) => (
-                            e.stopPropagation(),
-                            client.closeSheetTab(sid, tab.id)
-                        );
                         return (
-                            <div
-                                key={tab.id}
+                            <button
+                                key={kind}
+                                type="button"
                                 role="tab"
                                 aria-selected={active}
                                 className={cls}
-                                onClick={() => client.selectSheetTab(sid, tab.id)}
+                                data-testid={`sheet-mode-${kind}`}
+                                onClick={() => client.openSheetPanel(sid, kind)}
                             >
                                 <Icon size={12} />
-                                <span>{t(meta ? meta[2] : "New Tab")}</span>
-                                {tab.kind === "diff" && diffCount > 0 && (
+                                <span>{t(label)}</span>
+                                {kind === "diff" && diffCount > 0 && (
                                     <Tag variant="blue" mono>
                                         {diffCount}
                                     </Tag>
                                 )}
-                                <button
-                                    type="button"
-                                    className={s.tabClose}
-                                    aria-label={t("Close")}
-                                    onClick={closeTab}
-                                >
-                                    <I.XIcon size={11} />
-                                </button>
-                            </div>
+                            </button>
                         );
                     })}
-                    <IconBtn
-                        label={t("Open new panel tab")}
-                        onClick={() => client.addLauncherTab(sid)}
-                    >
-                        <I.PlusIcon size={13} />
-                    </IconBtn>
                 </div>
                 <div className={s.sheetHeaderActions}>
                     <IconBtn
@@ -592,19 +491,17 @@ export const WorkspaceSheet = memo(function WorkspaceSheet({
                 </div>
             </header>
             <div className={s.sheetBody}>
-                {tabs.length === 0
-                    ? renderLauncher()
-                    : tabs.map((tab) => {
-                          const vis = tab.id === activeTabId;
-                          return (
-                              <div
-                                  key={tab.id}
-                                  className={`${s.panelHost}${vis ? "" : ` ${s.panelHidden}`}`}
-                              >
-                                  {renderPanel(tab.kind, vis)}
-                              </div>
-                          );
-                      })}
+                {mountedModes.map((kind) => {
+                    const vis = kind === activeMode;
+                    return (
+                        <div
+                            key={kind}
+                            className={`${s.panelHost}${vis ? "" : ` ${s.panelHidden}`}`}
+                        >
+                            {renderPanel(kind, vis)}
+                        </div>
+                    );
+                })}
             </div>
         </aside>
     );

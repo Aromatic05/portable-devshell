@@ -1,14 +1,10 @@
 import type {
     ApprovalProfile,
     ExecutionMode,
-    MemoryEntry,
     PermissionDecision,
-    ProjectScript,
     ReasoningEffort,
-    TriggerKind,
-    TriggerRecord,
 } from "@portable-devshell/harness-contracts";
-import { useEffect, useMemo } from "react";
+import { useMemo } from "react";
 
 import {
     useHarness,
@@ -18,7 +14,7 @@ import {
 } from "../../../context/HarnessContext.js";
 import type { InstanceInfo } from "../../../lib/format.js";
 import styles from "../../../styles/Overlays.module.css";
-import { PlayIcon, PlusIcon, TrashIcon } from "../../ui/Icons.js";
+import { PlusIcon, TrashIcon } from "../../ui/Icons.js";
 import {
     Btn,
     ConfirmButton,
@@ -26,9 +22,7 @@ import {
     Field,
     IconBtn,
     Input,
-    SearchBox,
     SectionCard,
-    Segmented,
     SelectMenu,
     Switch,
     Tag,
@@ -36,7 +30,7 @@ import {
 } from "../../ui/Primitives.js";
 
 export type ProjectSubTab =
-    "general" | "instructions" | "memory" | "permissions" | "triggers" | "danger";
+    "general" | "instructions" | "permissions" | "danger";
 
 export interface ProjectEditorState {
     readonly subTab: ProjectSubTab;
@@ -49,46 +43,18 @@ export interface ProjectEditorState {
     readonly worktreeDraft?: boolean;
     readonly baseRefDraft?: string;
     readonly instructionsDraft?: string;
-    readonly scriptName: string;
-    readonly scriptCmd: string;
     readonly ruleDecision: PermissionDecision;
     readonly ruleTool: string;
     readonly rulePattern: string;
     readonly ruleNote: string;
-    readonly memories: readonly MemoryEntry[];
-    readonly memQuery: string;
-    readonly memKey: string;
-    readonly memTitle: string;
-    readonly memContent: string;
-    readonly triggers: readonly TriggerRecord[];
-    readonly trigSessionId: string;
-    readonly trigName: string;
-    readonly trigKind: TriggerKind;
-    readonly trigCron: string;
-    readonly trigPrompt: string;
-    readonly trigIsolated: boolean;
 }
 
 export const INITIAL_PROJECT_STATE: ProjectEditorState = {
     subTab: "general",
-    scriptName: "",
-    scriptCmd: "",
     ruleDecision: "allow",
     ruleTool: "",
     rulePattern: "",
     ruleNote: "",
-    memories: [],
-    memQuery: "",
-    memKey: "",
-    memTitle: "",
-    memContent: "",
-    triggers: [],
-    trigSessionId: "",
-    trigName: "",
-    trigKind: "cron",
-    trigCron: "0 9 * * *",
-    trigPrompt: "",
-    trigIsolated: false,
 };
 
 const SNIPPETS = [
@@ -124,13 +90,6 @@ export function ProjectSettingsEditor({
     const project = (projectId ? state.server.projects[projectId] : undefined) ?? projects[0];
     const pid = project?.id ?? "";
     const drivers = useMemo(() => Object.values(state.server.drivers), [state.server.drivers]);
-    const projectSessions = useMemo(
-        () =>
-            Object.values(state.server.sessions).filter(
-                (s) => s.projectId === pid && s.lifecycle === "alive",
-            ),
-        [state.server.sessions, pid],
-    );
     const rules = useMemo(
         () =>
             Object.values(state.server.permissionRules).filter(
@@ -138,38 +97,6 @@ export function ProjectSettingsEditor({
             ),
         [state.server.permissionRules, pid],
     );
-
-    useEffect(() => {
-        if (!pid) return;
-        let alive = true;
-        const q = ui.memQuery.trim();
-        const req = q
-            ? client.memory.search({ projectId: pid, query: q })
-            : client.memory.list({ scope: "project", projectId: pid });
-        void req.then((memories) => alive && setUi({ memories })).catch(() => {});
-        return () => {
-            alive = false;
-        };
-    }, [client, pid, ui.memQuery, setUi]);
-
-    useEffect(() => {
-        if (!pid) return;
-        let alive = true;
-        void client.automation
-            .listTriggers()
-            .then((all) => {
-                const sids = new Set(
-                    Object.values(state.server.sessions)
-                        .filter((s) => s.projectId === pid)
-                        .map((s) => s.id),
-                );
-                if (alive) setUi({ triggers: all.filter((tr) => sids.has(tr.sessionId)) });
-            })
-            .catch(() => {});
-        return () => {
-            alive = false;
-        };
-    }, [client, pid, state.server.sessions, setUi]);
 
     if (!project) return <EmptyState title={t("No projects registered yet.")} />;
 
@@ -219,33 +146,6 @@ export function ProjectSettingsEditor({
             });
         }, t("Project settings saved"));
 
-    const addScript = () => {
-        if (!ui.scriptName.trim() || !ui.scriptCmd.trim()) return;
-        const scripts: ProjectScript[] = [
-            ...(project.scripts ?? []),
-            { id: `scr_${Date.now()}`, name: ui.scriptName.trim(), command: ui.scriptCmd.trim() },
-        ];
-        void run(async () => {
-            await client.projects.update({ projectId: project.id, scripts });
-            setUi({ scriptName: "", scriptCmd: "" });
-        }, t("Script added"));
-    };
-
-    const saveMemory = () => {
-        if (!ui.memKey.trim() || !ui.memContent.trim()) return;
-        void run(async () => {
-            await client.memory.upsert({
-                scope: "project",
-                projectId: project.id,
-                key: ui.memKey.trim(),
-                title: ui.memTitle.trim() || ui.memKey.trim(),
-                content: ui.memContent.trim(),
-            });
-            const memories = await client.memory.list({ scope: "project", projectId: project.id });
-            setUi({ memories, memKey: "", memTitle: "", memContent: "" });
-        }, t("Project memory saved"));
-    };
-
     const addRule = () => {
         if (!ui.ruleTool.trim()) return;
         void run(async () => {
@@ -260,37 +160,6 @@ export function ProjectSettingsEditor({
             setUi({ ruleTool: "", rulePattern: "", ruleNote: "" });
         }, t("Permission rule added"));
     };
-
-    const addTrigger = () => {
-        const sid = ui.trigSessionId || projectSessions[0]?.id;
-        if (!sid || !ui.trigName.trim() || !ui.trigPrompt.trim()) return;
-        void run(async () => {
-            const created = await client.automation.createTrigger({
-                sessionId: sid,
-                name: ui.trigName.trim(),
-                kind: ui.trigKind,
-                prompt: ui.trigPrompt.trim(),
-                isolated: ui.trigIsolated,
-                ...(ui.trigKind === "cron"
-                    ? { cronExpression: ui.trigCron.trim() || "0 9 * * *" }
-                    : {}),
-                ...(ui.trigKind === "interval" ? { intervalMs: 3600_000 } : {}),
-            });
-            setUi({ triggers: [created, ...ui.triggers], trigName: "", trigPrompt: "" });
-        });
-    };
-
-    const toggleTrig = (tr: TriggerRecord, enabled: boolean) =>
-        void run(async () => {
-            const u = await client.automation.updateTrigger({ triggerId: tr.id, enabled });
-            setUi({ triggers: ui.triggers.map((x) => (x.id === tr.id ? u : x)) });
-        });
-
-    const delTrig = (id: string) =>
-        void run(async () => {
-            await client.automation.deleteTrigger({ triggerId: id });
-            setUi({ triggers: ui.triggers.filter((x) => x.id !== id) });
-        });
 
     return (
         <div className="h-col" style={{ gap: 12 }}>
@@ -426,71 +295,6 @@ export function ProjectSettingsEditor({
                 </SectionCard>
             )}
 
-            {ui.subTab === "memory" && (
-                <SectionCard
-                    title={t("Project Memory")}
-                    subtitle={t("Bound to project: {name}", { name: project.name })}
-                >
-                    <SearchBox
-                        value={ui.memQuery}
-                        placeholder={t("Filter project memories...")}
-                        onChange={(memQuery) => setUi({ memQuery })}
-                    />
-                    <div className={styles.settingsGrid2}>
-                        <Input
-                            placeholder={t("Key")}
-                            value={ui.memKey}
-                            onChange={(e) => setUi({ memKey: e.target.value })}
-                        />
-                        <Input
-                            placeholder={t("Title")}
-                            value={ui.memTitle}
-                            onChange={(e) => setUi({ memTitle: e.target.value })}
-                        />
-                    </div>
-                    <Textarea
-                        rows={2}
-                        placeholder={t("Details persisted for agents...")}
-                        value={ui.memContent}
-                        onChange={(e) => setUi({ memContent: e.target.value })}
-                    />
-                    <div className="h-between">
-                        <span />
-                        <Btn size="xs" variant="primary" onClick={saveMemory}>
-                            {t("Save Project Memory")}
-                        </Btn>
-                    </div>
-                    {ui.memories.length === 0 ? (
-                        <div className={styles.muted}>{t("No project-scoped memories yet.")}</div>
-                    ) : (
-                        ui.memories.map((m) => (
-                            <div key={m.id} className={styles.itemCard}>
-                                <div className={styles.itemHead}>
-                                    <span className={styles.row}>
-                                        <strong>{m.title}</strong>
-                                        <Tag mono>{m.key}</Tag>
-                                    </span>
-                                    <ConfirmButton
-                                        iconOnly
-                                        onConfirm={() =>
-                                            void run(async () => {
-                                                await client.memory.delete({ memoryId: m.id });
-                                                setUi({
-                                                    memories: ui.memories.filter(
-                                                        (x) => x.id !== m.id,
-                                                    ),
-                                                });
-                                            })
-                                        }
-                                    />
-                                </div>
-                                <div className={styles.muted}>{m.content}</div>
-                            </div>
-                        ))
-                    )}
-                </SectionCard>
-            )}
-
             {ui.subTab === "permissions" && (
                 <SectionCard title={t("Permission Rules ({count})", { count: rules.length })}>
                     <div className={styles.settingsGrid2}>
@@ -580,143 +384,6 @@ export function ProjectSettingsEditor({
                         ))
                     )}
                 </SectionCard>
-            )}
-
-            {ui.subTab === "triggers" && (
-                <>
-                    <SectionCard title={t("Project Scripts")}>
-                        {(project.scripts ?? []).map((s) => (
-                            <div key={s.id} className={styles.itemCard}>
-                                <div className={styles.itemHead}>
-                                    <div className="h-col h-grow">
-                                        <strong>{s.name}</strong>
-                                        <code className={styles.muted}>{s.command}</code>
-                                    </div>
-                                    <IconBtn
-                                        label={t("Remove")}
-                                        onClick={() =>
-                                            void run(
-                                                () =>
-                                                    client.projects.update({
-                                                        projectId: project.id,
-                                                        scripts: (project.scripts ?? []).filter(
-                                                            (x) => x.id !== s.id,
-                                                        ),
-                                                    }),
-                                                t("Script removed"),
-                                            )
-                                        }
-                                    >
-                                        <TrashIcon size={12} />
-                                    </IconBtn>
-                                </div>
-                            </div>
-                        ))}
-                        <div className={styles.row}>
-                            <Input
-                                placeholder={t("Name")}
-                                value={ui.scriptName}
-                                onChange={(e) => setUi({ scriptName: e.target.value })}
-                            />
-                            <Input
-                                placeholder={t("Script command")}
-                                value={ui.scriptCmd}
-                                onChange={(e) => setUi({ scriptCmd: e.target.value })}
-                            />
-                            <Btn size="xs" icon={<PlusIcon size={12} />} onClick={addScript}>
-                                {t("Add")}
-                            </Btn>
-                        </div>
-                    </SectionCard>
-                    <SectionCard title={t("Automation")}>
-                        <div className={styles.settingsGrid2}>
-                            <Field label={t("Sessions")}>
-                                <SelectMenu
-                                    value={ui.trigSessionId || projectSessions[0]?.id || ""}
-                                    ariaLabel={t("Sessions")}
-                                    options={projectSessions.map((s) => ({
-                                        value: s.id,
-                                        label: s.title,
-                                    }))}
-                                    onChange={(trigSessionId) => setUi({ trigSessionId })}
-                                />
-                            </Field>
-                            <Field label={t("Label")}>
-                                <Input
-                                    value={ui.trigName}
-                                    placeholder={t("Morning Check")}
-                                    onChange={(e) => setUi({ trigName: e.target.value })}
-                                />
-                            </Field>
-                            <Field label={t("Schedule")}>
-                                <Segmented
-                                    value={ui.trigKind}
-                                    options={[
-                                        { value: "cron", label: t("Cron") },
-                                        { value: "interval", label: t("Delay") },
-                                        { value: "event", label: t("Event") },
-                                        { value: "callback", label: t("HTTP Callback") },
-                                    ]}
-                                    onChange={(trigKind) => setUi({ trigKind })}
-                                />
-                            </Field>
-                            {ui.trigKind === "cron" && (
-                                <Field label={t("Cron Expression")}>
-                                    <Input
-                                        value={ui.trigCron}
-                                        onChange={(e) => setUi({ trigCron: e.target.value })}
-                                    />
-                                </Field>
-                            )}
-                        </div>
-                        <Textarea
-                            rows={2}
-                            placeholder={t("Prompt injected when trigger fires...")}
-                            value={ui.trigPrompt}
-                            onChange={(e) => setUi({ trigPrompt: e.target.value })}
-                        />
-                        <div className="h-between">
-                            <Switch
-                                checked={ui.trigIsolated}
-                                label={t("Isolated branch per fire")}
-                                onChange={(trigIsolated) => setUi({ trigIsolated })}
-                            />
-                            <Btn size="xs" variant="primary" onClick={addTrigger}>
-                                {t("Create Trigger")}
-                            </Btn>
-                        </div>
-                        {ui.triggers.map((tr) => (
-                            <div key={tr.id} className={styles.itemCard}>
-                                <div className={styles.itemHead}>
-                                    <span className={styles.row}>
-                                        <strong>{tr.name}</strong>
-                                        <Tag>{tr.kind}</Tag>
-                                    </span>
-                                    <div className={styles.row}>
-                                        <Switch
-                                            checked={tr.enabled}
-                                            ariaLabel={tr.name}
-                                            onChange={(en) => toggleTrig(tr, en)}
-                                        />
-                                        <IconBtn
-                                            label={t("Fire Now")}
-                                            onClick={() =>
-                                                void run(() =>
-                                                    client.automation.fireTrigger({
-                                                        triggerId: tr.id,
-                                                    }),
-                                                )
-                                            }
-                                        >
-                                            <PlayIcon size={12} />
-                                        </IconBtn>
-                                        <ConfirmButton iconOnly onConfirm={() => delTrig(tr.id)} />
-                                    </div>
-                                </div>
-                            </div>
-                        ))}
-                    </SectionCard>
-                </>
             )}
 
             {ui.subTab === "danger" && (

@@ -15,7 +15,7 @@ import * as Ic from "../ui/Icons.js";
 import { useDismissible } from "../ui/Popover.js";
 import { copyClip, Monogram } from "../ui/Primitives.js";
 
-export type SidebarMenuSub = "move";
+export type SidebarMenuSub = "move" | "more";
 export type SidebarContextMenuTarget =
     | {
           readonly kind: "session";
@@ -228,17 +228,9 @@ function SidebarContextMenuBody({
                     go(() => client.inbox.pin({ sessionId: sid, pinned: !pinned })),
                 )}
                 {mi(
-                    <Ic.MessageSquareIcon size={13} />,
-                    t(unread ? "Mark Read" : "Mark Unread"),
-                    () => go(() => client.inbox.markUnread({ sessionId: sid, unread: !unread })),
-                )}
-                {mi(
                     <Ic.PencilIcon size={13} />,
                     t("Rename…"),
                     () => (onClose(), onStartRename(session)),
-                )}
-                {mi(<Ic.SparklesIcon size={13} />, t("Regenerate Title"), () =>
-                    go(() => client.sessions.regenerateTitle({ sessionId: sid })),
                 )}
                 {mi(
                     alive ? <Ic.CheckIcon size={13} /> : <Ic.RotateCcwIcon size={13} />,
@@ -251,47 +243,19 @@ function SidebarContextMenuBody({
                               )
                         : reopen,
                 )}
-                {alive &&
-                    mi(
-                        <Ic.ClockIcon size={13} />,
-                        snoozed ? t("Wake from Snooze") : t("Snooze (1h)"),
-                        () =>
-                            snooze(snoozed ? null : new Date(Date.now() + 3_600_000).toISOString()),
-                    )}
-                {alive &&
-                    !snoozed &&
-                    mi(<Ic.ClockIcon size={13} />, t("Snooze (Tomorrow)"), () =>
-                        snooze(tomorrowIso()),
-                    )}
-                {projects.length > 1 &&
-                    mi(<Ic.FolderIcon size={13} />, t("Move to Project…"), () => onSetSub("move"), {
-                        trailing: <Ic.ChevronRightIcon size={12} className="h-muted-icon" />,
-                    })}
-                {div}
                 {mi(
                     <Ic.CopyIcon size={13} />,
                     t("Copy Path"),
                     copyVal(path, t("Copied {path}", { path })),
                 )}
-                {mi(<Ic.CopyIcon size={13} />, t("Copy Link"), copyVal(shareUrl))}
-                {mi(<Ic.CopyIcon size={13} />, t("Copy Thread ID"), copyVal(tid ?? sid))}
-                {mi(
-                    <Ic.FileIcon size={13} />,
-                    t("Copy Transcript Path"),
-                    copyVal(tid ? `${sid}/${tid}.jsonl` : `${sid}.jsonl`),
-                )}
+                {projects.length > 1 &&
+                    mi(<Ic.FolderIcon size={13} />, t("Move to Project…"), () => onSetSub("move"), {
+                        trailing: <Ic.ChevronRightIcon size={12} className="h-muted-icon" />,
+                    })}
+                {mi(<Ic.MoreVerticalIcon size={13} />, t("More"), () => onSetSub("more"), {
+                    trailing: <Ic.ChevronRightIcon size={12} className="h-muted-icon" />,
+                })}
                 {div}
-                {mi(
-                    <Ic.ArchiveIcon size={13} />,
-                    t(session.lifecycle === "archived" ? "Reopen" : "Archive"),
-                    session.lifecycle === "archived"
-                        ? reopen
-                        : () =>
-                              go(
-                                  () => client.sessions.archive({ sessionId: sid }),
-                                  t('Archived "{title}"', { title: session.title }),
-                              ),
-                )}
                 {mi(
                     <Ic.TrashIcon size={13} />,
                     t("Delete"),
@@ -300,6 +264,57 @@ function SidebarContextMenuBody({
                 )}
             </>
         );
+        if (target.sub === "more") {
+            body = (
+                <>
+                    {mi(<Ic.ArrowLeftIcon size={13} />, t("Back"), () => onSetSub(undefined))}
+                    {div}
+                    {mi(
+                        <Ic.MessageSquareIcon size={13} />,
+                        t(unread ? "Mark Read" : "Mark Unread"),
+                        () =>
+                            go(() => client.inbox.markUnread({ sessionId: sid, unread: !unread })),
+                    )}
+                    {mi(<Ic.SparklesIcon size={13} />, t("Regenerate Title"), () =>
+                        go(() => client.sessions.regenerateTitle({ sessionId: sid })),
+                    )}
+                    {alive &&
+                        mi(
+                            <Ic.ClockIcon size={13} />,
+                            snoozed ? t("Wake from Snooze") : t("Snooze (1h)"),
+                            () =>
+                                snooze(
+                                    snoozed ? null : new Date(Date.now() + 3_600_000).toISOString(),
+                                ),
+                        )}
+                    {alive &&
+                        !snoozed &&
+                        mi(<Ic.ClockIcon size={13} />, t("Snooze (Tomorrow)"), () =>
+                            snooze(tomorrowIso()),
+                        )}
+                    {div}
+                    {mi(<Ic.CopyIcon size={13} />, t("Copy Link"), copyVal(shareUrl))}
+                    {mi(<Ic.CopyIcon size={13} />, t("Copy Thread ID"), copyVal(tid ?? sid))}
+                    {mi(
+                        <Ic.FileIcon size={13} />,
+                        t("Copy Transcript Path"),
+                        copyVal(tid ? `${sid}/${tid}.jsonl` : `${sid}.jsonl`),
+                    )}
+                    {div}
+                    {mi(
+                        <Ic.ArchiveIcon size={13} />,
+                        t(session.lifecycle === "archived" ? "Reopen" : "Archive"),
+                        session.lifecycle === "archived"
+                            ? reopen
+                            : () =>
+                                  go(
+                                      () => client.sessions.archive({ sessionId: sid }),
+                                      t('Archived "{title}"', { title: session.title }),
+                                  ),
+                    )}
+                </>
+            );
+        }
     }
 
     const node = (

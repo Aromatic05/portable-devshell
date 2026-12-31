@@ -29,7 +29,7 @@ export type { OptimisticMessage };
 export { useI18n } from "../lib/i18n.js";
 
 export type SettingsTabId =
-    "general" | "prompts" | "providers" | "memory" | "automation" | "environments" | "projects";
+    "general" | "prompts" | "providers" | "memory" | "environments" | "projects";
 
 export interface SettingsIntent {
     readonly tab?: SettingsTabId;
@@ -301,6 +301,12 @@ export function HarnessProvider({
                 client.setOverlay("settings");
             },
             openNewThread: (opts?: NewThreadIntent) => {
+                if (opts?.mode === "session" && !opts.parallel) {
+                    client.setNewThreadIntent(opts.projectId ? { projectId: opts.projectId } : {});
+                    client.setOverlay("none");
+                    client.navigate({ view: "chat" });
+                    return;
+                }
                 client.setNewThreadIntent(opts ?? {});
                 client.setOverlay("new_thread");
             },

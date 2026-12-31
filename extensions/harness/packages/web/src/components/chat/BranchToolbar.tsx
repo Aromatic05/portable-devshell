@@ -278,7 +278,7 @@ export function BranchToolbar({
                 sessionId,
                 ...(curBranch ? { baseRef: curBranch } : {}),
             });
-            notify(t("Copied {path}", { path: wt.path }), "success");
+            notify(t("Worktree created."), "success");
             setTb({ switching: false, worktrees: [...tb.worktrees, wt] });
         } catch (err) {
             setTb({ switching: false, err: err instanceof Error ? err.message : String(err) });

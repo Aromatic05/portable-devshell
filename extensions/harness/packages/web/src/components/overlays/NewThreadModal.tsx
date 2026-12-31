@@ -1,7 +1,4 @@
-import type {
-    ApprovalProfile,
-    DirectoryBrowseResponse,
-} from "@portable-devshell/harness-contracts";
+import type { DirectoryBrowseResponse } from "@portable-devshell/harness-contracts";
 import { useEffect, useMemo, useState } from "react";
 
 import {
@@ -14,7 +11,6 @@ import {
     collectDriverModels,
     getLeafPathName,
     normalizeInstances,
-    pickBestDefaultDriver,
     type InstanceInfo,
 } from "../../lib/format.js";
 import styles from "../../styles/Overlays.module.css";
@@ -37,14 +33,12 @@ import {
     Field,
     IconBtn,
     Input,
-    Segmented,
     SelectMenu,
     Switch,
     Tag,
 } from "../ui/Primitives.js";
 
 interface NewThreadUiState {
-    readonly mode: "project" | "session";
     readonly query: string;
     readonly step: "instance" | "dir";
     readonly instances: readonly InstanceInfo[];
@@ -58,18 +52,12 @@ interface NewThreadUiState {
     readonly initGitRepo: boolean;
     readonly projectId: string;
     readonly title: string;
-    readonly driverId: string;
-    readonly model: string;
-    readonly approval: ApprovalProfile;
-    readonly useWorktree: boolean;
-    readonly parallel: boolean;
     readonly parallelKeys: readonly string[];
     readonly submitting: boolean;
 }
 
 export function NewThreadModal({
     onClose,
-    initialMode,
     initialParallel,
     initialProjectId,
 }: {
@@ -82,6 +70,7 @@ export function NewThreadModal({
     const state = useHarnessState();
     const { t } = useI18n();
     const run = useRunAction();
+    const isParallel = Boolean(initialParallel ?? newThreadIntent.parallel);
 
     const projects = useMemo(
         () => Object.values(state.server.projects).sort((a, b) => a.name.localeCompare(b.name)),
@@ -91,11 +80,8 @@ export function NewThreadModal({
         () => Object.values(state.server.drivers).filter((d) => d.enabled),
         [state.server.drivers],
     );
-    const bestDriver = useMemo(() => pickBestDefaultDriver(drivers), [drivers]);
 
     const [ui, setUi] = useState<NewThreadUiState>(() => ({
-        mode:
-            initialMode ?? newThreadIntent.mode ?? (projects.length === 0 ? "project" : "session"),
         query: "",
         step: "instance",
         instances: [],
@@ -108,11 +94,6 @@ export function NewThreadModal({
         initGitRepo: false,
         projectId: initialProjectId ?? newThreadIntent.projectId ?? projects[0]?.id ?? "",
         title: "",
-        driverId: state.server.settings.defaultDriverInstanceId ?? bestDriver?.id ?? "",
-        model: "",
-        approval: state.server.settings.defaultApprovalProfile,
-        useWorktree: Boolean(state.server.settings.defaultWorktree),
-        parallel: initialParallel ?? newThreadIntent.parallel ?? false,
         parallelKeys: [],
         submitting: false,
     }));
@@ -212,8 +193,6 @@ export function NewThreadModal({
         });
     };
 
-    const activeDriver = drivers.find((d) => d.id === ui.driverId) ?? bestDriver ?? drivers[0];
-    const driverModels = useMemo(() => collectDriverModels(activeDriver), [activeDriver]);
     const allParallelModels = useMemo(
         () =>
             drivers.flatMap((d) =>
@@ -229,44 +208,28 @@ export function NewThreadModal({
     const launchSession = () =>
         withSubmit(async () => {
             const projectId = ui.projectId || (await client.projects.openScratch()).id;
-            if (ui.parallel) {
-                const chosen = ui.parallelKeys.flatMap((k) => {
-                    const [driverInstanceId, model] = k.split("::");
-                    return driverInstanceId && model ? [{ driverInstanceId, model }] : [];
-                });
-                if (chosen.length < 2) return;
-                const groupId = `grp_${Date.now()}`;
-                const groupName = ui.title.trim() || t("Model Group");
-                let first: { sessionId: string; threadId: string } | undefined;
-                for (const it of chosen) {
-                    const res = await client.sessions.create({
-                        projectId,
-                        driverInstanceId: it.driverInstanceId,
-                        model: it.model,
-                        approvalProfile: ui.approval,
-                        useWorktree: true,
-                        groupId,
-                        groupName,
-                        ...(ui.title.trim() ? { title: `${ui.title.trim()} (${it.model})` } : {}),
-                    });
-                    first ??= { sessionId: res.session.id, threadId: res.thread.id };
-                }
-                if (first) client.navigate({ view: "chat", ...first });
-            } else {
+            const chosen = ui.parallelKeys.flatMap((k) => {
+                const [driverInstanceId, model] = k.split("::");
+                return driverInstanceId && model ? [{ driverInstanceId, model }] : [];
+            });
+            if (chosen.length < 2) return;
+            const groupId = `grp_${Date.now()}`;
+            const groupName = ui.title.trim() || t("Model Group");
+            let first: { sessionId: string; threadId: string } | undefined;
+            for (const it of chosen) {
                 const res = await client.sessions.create({
                     projectId,
-                    ...(ui.title.trim() ? { title: ui.title.trim() } : {}),
-                    ...(activeDriver ? { driverInstanceId: activeDriver.id } : {}),
-                    ...(ui.model ? { model: ui.model } : {}),
-                    approvalProfile: ui.approval,
-                    useWorktree: ui.useWorktree,
+                    driverInstanceId: it.driverInstanceId,
+                    model: it.model,
+                    approvalProfile: state.server.settings.defaultApprovalProfile,
+                    useWorktree: true,
+                    groupId,
+                    groupName,
+                    ...(ui.title.trim() ? { title: `${ui.title.trim()} (${it.model})` } : {}),
                 });
-                client.navigate({
-                    view: "chat",
-                    sessionId: res.session.id,
-                    threadId: res.thread.id,
-                });
+                first ??= { sessionId: res.session.id, threadId: res.thread.id };
             }
+            if (first) client.navigate({ view: "chat", ...first });
             onClose();
         });
 
@@ -285,13 +248,13 @@ export function NewThreadModal({
         <Dialog
             open
             bare
-            title={ui.mode === "project" ? t("Add Project") : t("New Session")}
+            title={isParallel ? t("Parallel Run") : t("Add Project")}
             className={styles.newThreadDialog}
             onClose={onClose}
             testId="new-thread-modal"
         >
             <div className={styles.paletteSearchHead}>
-                {ui.mode === "project" ? (
+                {!isParallel ? (
                     <>
                         <SearchIcon size={15} className="h-muted-icon" />
                         <input
@@ -307,23 +270,15 @@ export function NewThreadModal({
                         />
                     </>
                 ) : (
-                    <span className="h-dialog-title h-grow">{t("New Session")}</span>
+                    <span className="h-dialog-title h-grow">{t("Parallel Run")}</span>
                 )}
-                <Segmented
-                    value={ui.mode}
-                    options={[
-                        { value: "project", label: t("Add Project") },
-                        { value: "session", label: t("New Session") },
-                    ]}
-                    onChange={(mode) => patch({ mode, query: "" })}
-                />
                 <IconBtn label={t("Close dialog")} onClick={onClose}>
                     <XIcon size={15} />
                 </IconBtn>
             </div>
 
             <div className="h-dialog-body">
-                {ui.mode === "project" ? (
+                {!isParallel ? (
                     ui.step === "instance" ? (
                         <>
                             {filteredInstances.length === 0 ? (
@@ -535,97 +490,37 @@ export function NewThreadModal({
                                 />
                             </Field>
                         </div>
-                        <Switch
-                            checked={ui.parallel}
-                            label={t("Multi-model parallel launch (isolated worktrees)")}
-                            onChange={(parallel) => patch({ parallel })}
-                        />
-                        {ui.parallel ? (
-                            <div className="h-col" style={{ gap: 6 }}>
-                                <div className={styles.muted}>
-                                    {t(
-                                        "Select 2 or more models to launch in parallel under a shared group:",
-                                    )}
-                                </div>
-                                <div className={styles.parallelModelsGrid}>
-                                    {allParallelModels.map(({ key, driver, model }) => {
-                                        const on = ui.parallelKeys.includes(key);
-                                        return (
-                                            <button
-                                                key={key}
-                                                type="button"
-                                                className={`${styles.parallelModelCard}${on ? ` ${styles.parallelModelCardActive}` : ""}`}
-                                                onClick={() =>
-                                                    patch({
-                                                        parallelKeys: on
-                                                            ? ui.parallelKeys.filter(
-                                                                  (x) => x !== key,
-                                                              )
-                                                            : [...ui.parallelKeys, key],
-                                                    })
-                                                }
-                                            >
-                                                <ProviderGlyph driverConfig={driver} size={13} />
-                                                <span className="h-ellipsis">
-                                                    {model.name || model.id}
-                                                </span>
-                                            </button>
-                                        );
-                                    })}
-                                </div>
+                        <div className="h-col" style={{ gap: 6 }}>
+                            <div className={styles.muted}>
+                                {t(
+                                    "Select 2 or more models to launch in parallel under a shared group:",
+                                )}
                             </div>
-                        ) : (
-                            <>
-                                <div className={styles.settingsGrid2}>
-                                    <Field label={t("Engine Driver")}>
-                                        <SelectMenu
-                                            value={activeDriver?.id ?? ""}
-                                            ariaLabel={t("Engine Driver")}
-                                            options={drivers.map((d) => ({
-                                                value: d.id,
-                                                label: d.name,
-                                            }))}
-                                            onChange={(driverId) => patch({ driverId, model: "" })}
-                                        />
-                                    </Field>
-                                    <Field label={t("Model (optional)")}>
-                                        <SelectMenu
-                                            value={ui.model}
-                                            ariaLabel={t("Model (optional)")}
-                                            options={[
-                                                { value: "", label: t("Default") },
-                                                ...driverModels.map((m) => ({
-                                                    value: m.id,
-                                                    label: m.name || m.id,
-                                                })),
-                                            ]}
-                                            onChange={(model) => patch({ model })}
-                                        />
-                                    </Field>
-                                    <Field label={t("Approval Profile")}>
-                                        <SelectMenu
-                                            value={ui.approval}
-                                            ariaLabel={t("Approval Profile")}
-                                            options={[
-                                                { value: "plan", label: t("Plan") },
-                                                { value: "ask", label: t("Supervised") },
-                                                {
-                                                    value: "workspace-auto",
-                                                    label: t("Workspace Auto"),
-                                                },
-                                                { value: "auto", label: t("Full Access") },
-                                            ]}
-                                            onChange={(approval) => patch({ approval })}
-                                        />
-                                    </Field>
-                                </div>
-                                <Switch
-                                    checked={ui.useWorktree}
-                                    label={t("Create dedicated Git worktree branch")}
-                                    onChange={(useWorktree) => patch({ useWorktree })}
-                                />
-                            </>
-                        )}
+                            <div className={styles.parallelModelsGrid}>
+                                {allParallelModels.map(({ key, driver, model }) => {
+                                    const on = ui.parallelKeys.includes(key);
+                                    return (
+                                        <button
+                                            key={key}
+                                            type="button"
+                                            className={`${styles.parallelModelCard}${on ? ` ${styles.parallelModelCardActive}` : ""}`}
+                                            onClick={() =>
+                                                patch({
+                                                    parallelKeys: on
+                                                        ? ui.parallelKeys.filter((x) => x !== key)
+                                                        : [...ui.parallelKeys, key],
+                                                })
+                                            }
+                                        >
+                                            <ProviderGlyph driverConfig={driver} size={13} />
+                                            <span className="h-ellipsis">
+                                                {model.name || model.id}
+                                            </span>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
                         <div className="h-between">
                             <Btn size="xs" variant="ghost" onClick={startScratch}>
                                 {t("Start without a project")}
@@ -633,18 +528,14 @@ export function NewThreadModal({
                             <Btn
                                 size="sm"
                                 variant="primary"
-                                disabled={
-                                    ui.submitting || (ui.parallel && ui.parallelKeys.length < 2)
-                                }
+                                disabled={ui.submitting || ui.parallelKeys.length < 2}
                                 onClick={launchSession}
                             >
                                 {ui.submitting
                                     ? t("Starting...")
-                                    : ui.parallel
-                                      ? t("Launch {count} Parallel", {
-                                            count: ui.parallelKeys.length,
-                                        })
-                                      : t("Start Session")}
+                                    : t("Launch {count} Parallel", {
+                                          count: ui.parallelKeys.length,
+                                      })}
                             </Btn>
                         </div>
                     </>

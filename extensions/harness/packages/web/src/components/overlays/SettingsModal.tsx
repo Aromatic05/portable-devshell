@@ -2,8 +2,6 @@ import type {
     GlobalSettings,
     MemoryEntry,
     MemoryScope,
-    TriggerKind,
-    TriggerRecord,
 } from "@portable-devshell/harness-contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -20,7 +18,6 @@ import styles from "../../styles/Overlays.module.css";
 import { Dialog } from "../ui/Dialog.js";
 import {
     ArrowLeftIcon,
-    BotIcon,
     BrainIcon,
     FileIcon,
     FolderIcon,
@@ -28,16 +25,13 @@ import {
     LayersIcon,
     MonitorIcon,
     MoonIcon,
-    PlayIcon,
     RefreshIcon,
     SettingsIcon,
     ShieldAlertIcon,
     ShieldIcon,
     SparklesIcon,
     SunIcon,
-    TerminalIcon,
     XIcon,
-    ZapIcon,
 } from "../ui/Icons.js";
 import {
     Btn,
@@ -120,8 +114,6 @@ const SEARCH_INDEX: readonly [SettingsTabId, string, string][] = [
     ["providers", "Quota & Usage Limits", "quota usage limits 配额 额度"],
     ["providers", "Capabilities", "capabilities streaming thinking fork rollback mcp 驱动能力"],
     ["memory", "Memory", "memory persistent context sqlite 记忆 持久化"],
-    ["automation", "Messaging Bots & Webhooks", "bots telegram feishu discord webhook 机器人 通道"],
-    ["automation", "Automation", "trigger cron interval event webhook 自动化 触发器 定时"],
     [
         "environments",
         "Connection Supervisor",
@@ -157,15 +149,6 @@ interface SettingsUiState {
     readonly memTitle: string;
     readonly memContent: string;
     readonly memTags: string;
-    readonly triggers: readonly TriggerRecord[];
-    readonly trigSessionId: string;
-    readonly trigName: string;
-    readonly trigKind: TriggerKind;
-    readonly trigCron: string;
-    readonly trigIntervalMin: string;
-    readonly trigEvent: string;
-    readonly trigPrompt: string;
-    readonly trigIsolated: boolean;
     readonly prompts: PromptsPanelState;
     readonly provider: ProviderEditorState;
     readonly project: ProjectEditorState;
@@ -186,15 +169,6 @@ const INITIAL_UI: SettingsUiState = {
     memTitle: "",
     memContent: "",
     memTags: "",
-    triggers: [],
-    trigSessionId: "",
-    trigName: "",
-    trigKind: "cron",
-    trigCron: "0 9 * * *",
-    trigIntervalMin: "60",
-    trigEvent: "",
-    trigPrompt: "",
-    trigIsolated: false,
     prompts: INITIAL_PROMPTS_STATE,
     provider: INITIAL_PROVIDER_STATE,
     project: INITIAL_PROJECT_STATE,
@@ -306,18 +280,7 @@ export function SettingsModal({
     useEffect(() => {
         void loadInstances();
         void loadAllMemories();
-        let alive = true;
-        void client.automation
-            .listTriggers()
-            .then(
-                (triggers) =>
-                    alive && patchUi({ triggers: Array.isArray(triggers) ? triggers : [] }),
-            )
-            .catch(() => {});
-        return () => {
-            alive = false;
-        };
-    }, [client, loadInstances, loadAllMemories, patchUi]);
+    }, [loadInstances, loadAllMemories]);
 
     // Press '/' anywhere inside Settings (outside inputs) to jump to search input
     useEffect(() => {
@@ -368,42 +331,6 @@ export function SettingsModal({
         }, t("Memory updated"));
     };
 
-    const createTrigger = () => {
-        const sid = ui.trigSessionId || sessions[0]?.id;
-        if (!sid || !ui.trigName.trim() || !ui.trigPrompt.trim()) return;
-        void run(async () => {
-            const created = await client.automation.createTrigger({
-                sessionId: sid,
-                name: ui.trigName.trim(),
-                kind: ui.trigKind,
-                prompt: ui.trigPrompt.trim(),
-                isolated: ui.trigIsolated,
-                ...(ui.trigKind === "cron"
-                    ? { cronExpression: ui.trigCron.trim() || "0 9 * * *" }
-                    : {}),
-                ...(ui.trigKind === "interval"
-                    ? { intervalMs: Math.max(1, Number(ui.trigIntervalMin) || 60) * 60_000 }
-                    : {}),
-                ...(ui.trigKind === "event" && ui.trigEvent.trim()
-                    ? { eventType: ui.trigEvent.trim() }
-                    : {}),
-            });
-            patchUi({ triggers: [created, ...ui.triggers], trigName: "", trigPrompt: "" });
-        });
-    };
-
-    const toggleTrig = (tr: TriggerRecord, enabled: boolean) =>
-        void run(async () => {
-            const u = await client.automation.updateTrigger({ triggerId: tr.id, enabled });
-            patchUi({ triggers: ui.triggers.map((x) => (x.id === tr.id ? u : x)) });
-        });
-
-    const delTrig = (id: string) =>
-        void run(async () => {
-            await client.automation.deleteTrigger({ triggerId: id });
-            patchUi({ triggers: ui.triggers.filter((x) => x.id !== id) });
-        });
-
     const filteredMemories = useMemo(() => {
         const q = ui.memQuery.trim().toLowerCase();
         return ui.memories.filter((m) => {
@@ -426,7 +353,6 @@ export function SettingsModal({
             prompts: t("Prompts"),
             providers: t("Providers"),
             memory: t("Memory"),
-            automation: t("Automation"),
             environments: t("Environments"),
             projects: t("Projects"),
         };
@@ -471,17 +397,8 @@ export function SettingsModal({
         ["prompts", t("Prompts"), <SparklesIcon key="p" size={14} />],
         ["providers", t("Providers"), <LayersIcon key="pr" size={14} />, drivers.length],
         ["memory", t("Memory"), <BrainIcon key="m" size={14} />, ui.memories.length],
-        [
-            "automation",
-            t("Automation"),
-            <ZapIcon key="a" size={14} />,
-            ui.triggers.length || undefined,
-        ],
         ["environments", t("Environments"), <GlobeIcon key="e" size={14} />, ui.instances.length],
     ];
-    const scopedMemCount = scopedProject
-        ? ui.memories.filter((m) => m.projectId === scopedProject.id).length
-        : 0;
     const scopedRuleCount = scopedProject
         ? Object.values(state.server.permissionRules).filter(
               (r) => r.scope === "project" && r.projectId === scopedProject.id,
@@ -491,18 +408,11 @@ export function SettingsModal({
         ? [
               ["general", t("General & Runtime"), <SettingsIcon key="pg" size={14} />],
               ["instructions", t("Instructions"), <FileIcon key="pi" size={14} />],
-              ["memory", t("Project Memory"), <BrainIcon key="pm" size={14} />, scopedMemCount],
               [
                   "permissions",
                   t("Permissions & ACL"),
                   <ShieldIcon key="pp" size={14} />,
                   scopedRuleCount,
-              ],
-              [
-                  "triggers",
-                  t("Project Scripts"),
-                  <TerminalIcon key="ps" size={14} />,
-                  scopedProject.scripts?.length ?? 0,
               ],
           ]
         : [];
@@ -1523,205 +1433,6 @@ export function SettingsModal({
                                             })
                                         )}
                                     </SectionCard>
-                                )}
-
-                                {activeTab === "automation" && (
-                                    <>
-                                        <SectionCard
-                                            title={t("Messaging Bots & Webhooks")}
-                                            subtitle={t(
-                                                "Configure Bot Sessions, triggers, Telegram, Feishu, Discord, and webhook channels in the dedicated Bots view.",
-                                            )}
-                                            actions={
-                                                <Btn
-                                                    size="xs"
-                                                    variant="primary"
-                                                    icon={<BotIcon size={13} />}
-                                                    onClick={() => (
-                                                        client.navigate({ view: "bots" }),
-                                                        onClose()
-                                                    )}
-                                                >
-                                                    {t("Manage Bots →")}
-                                                </Btn>
-                                            }
-                                        >
-                                            <div className={styles.muted}>
-                                                {t(
-                                                    "Manage triggers and autonomous schedules across sessions.",
-                                                )}
-                                            </div>
-                                        </SectionCard>
-
-                                        <SectionCard title={t("Add Trigger")}>
-                                            <div className={styles.settingsGrid2}>
-                                                <Field label={t("Target Session")}>
-                                                    <SelectMenu
-                                                        className={styles.settingsFullSelect}
-                                                        value={
-                                                            ui.trigSessionId ||
-                                                            sessions[0]?.id ||
-                                                            ""
-                                                        }
-                                                        ariaLabel={t("Target Session")}
-                                                        options={sessions.map((x) => ({
-                                                            value: x.id,
-                                                            label: x.title,
-                                                        }))}
-                                                        onChange={(trigSessionId) =>
-                                                            patchUi({ trigSessionId })
-                                                        }
-                                                    />
-                                                </Field>
-                                                <Field label={t("Label")}>
-                                                    <Input
-                                                        value={ui.trigName}
-                                                        placeholder={t("Morning Check")}
-                                                        onChange={(e) =>
-                                                            patchUi({ trigName: e.target.value })
-                                                        }
-                                                    />
-                                                </Field>
-                                                <Field label={t("Schedule")}>
-                                                    <Segmented
-                                                        value={ui.trigKind}
-                                                        options={[
-                                                            { value: "cron", label: t("Cron") },
-                                                            {
-                                                                value: "interval",
-                                                                label: t("Delay"),
-                                                            },
-                                                            { value: "event", label: t("Event") },
-                                                            {
-                                                                value: "callback",
-                                                                label: t("HTTP Callback"),
-                                                            },
-                                                        ]}
-                                                        onChange={(trigKind) =>
-                                                            patchUi({ trigKind })
-                                                        }
-                                                    />
-                                                </Field>
-                                                {ui.trigKind === "cron" && (
-                                                    <Field label={t("Cron Expression")}>
-                                                        <Input
-                                                            value={ui.trigCron}
-                                                            onChange={(e) =>
-                                                                patchUi({
-                                                                    trigCron: e.target.value,
-                                                                })
-                                                            }
-                                                        />
-                                                    </Field>
-                                                )}
-                                                {ui.trigKind === "interval" && (
-                                                    <Field
-                                                        label={`${t("Delay")} (${t("minutes")})`}
-                                                    >
-                                                        <Input
-                                                            type="number"
-                                                            value={ui.trigIntervalMin}
-                                                            onChange={(e) =>
-                                                                patchUi({
-                                                                    trigIntervalMin: e.target.value,
-                                                                })
-                                                            }
-                                                        />
-                                                    </Field>
-                                                )}
-                                                {ui.trigKind === "event" && (
-                                                    <Field label={t("Event")}>
-                                                        <Input
-                                                            value={ui.trigEvent}
-                                                            onChange={(e) =>
-                                                                patchUi({
-                                                                    trigEvent: e.target.value,
-                                                                })
-                                                            }
-                                                        />
-                                                    </Field>
-                                                )}
-                                            </div>
-                                            <Textarea
-                                                rows={2}
-                                                placeholder={t(
-                                                    "Prompt injected when trigger fires...",
-                                                )}
-                                                value={ui.trigPrompt}
-                                                onChange={(e) =>
-                                                    patchUi({ trigPrompt: e.target.value })
-                                                }
-                                            />
-                                            <div className="h-between">
-                                                <Switch
-                                                    checked={ui.trigIsolated}
-                                                    label={t("Isolated branch per fire")}
-                                                    onChange={(trigIsolated) =>
-                                                        patchUi({ trigIsolated })
-                                                    }
-                                                />
-                                                <Btn
-                                                    size="xs"
-                                                    variant="primary"
-                                                    onClick={createTrigger}
-                                                >
-                                                    {t("Create Trigger")}
-                                                </Btn>
-                                            </div>
-                                            {ui.triggers.length === 0 ? (
-                                                <div className={styles.muted}>
-                                                    {t("No triggers configured yet.")}
-                                                </div>
-                                            ) : (
-                                                ui.triggers.map((tr) => (
-                                                    <div key={tr.id} className={styles.itemCard}>
-                                                        <div className={styles.itemHead}>
-                                                            <span className={styles.row}>
-                                                                <strong>{tr.name}</strong>
-                                                                <Tag>{tr.kind}</Tag>
-                                                                {tr.cronExpression && (
-                                                                    <code className={styles.muted}>
-                                                                        {tr.cronExpression}
-                                                                    </code>
-                                                                )}
-                                                            </span>
-                                                            <div className={styles.row}>
-                                                                <Switch
-                                                                    checked={tr.enabled}
-                                                                    ariaLabel={tr.name}
-                                                                    onChange={(en) =>
-                                                                        toggleTrig(tr, en)
-                                                                    }
-                                                                />
-                                                                <IconBtn
-                                                                    label={t("Fire Now")}
-                                                                    onClick={() =>
-                                                                        void run(() =>
-                                                                            client.automation.fireTrigger(
-                                                                                {
-                                                                                    triggerId:
-                                                                                        tr.id,
-                                                                                },
-                                                                            ),
-                                                                        )
-                                                                    }
-                                                                >
-                                                                    <PlayIcon size={12} />
-                                                                </IconBtn>
-                                                                <ConfirmButton
-                                                                    iconOnly
-                                                                    onConfirm={() => delTrig(tr.id)}
-                                                                />
-                                                            </div>
-                                                        </div>
-                                                        <div className={styles.muted}>
-                                                            {tr.prompt}
-                                                        </div>
-                                                    </div>
-                                                ))
-                                            )}
-                                        </SectionCard>
-                                    </>
                                 )}
 
                                 {activeTab === "environments" && (

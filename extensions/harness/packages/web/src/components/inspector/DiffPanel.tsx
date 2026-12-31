@@ -4,7 +4,6 @@ import type {
     DiffComment,
     GitDiffFile,
     LinkedPr,
-    WorktreeInfo,
 } from "@portable-devshell/harness-contracts";
 import {
     memo,
@@ -127,36 +126,30 @@ interface DiffViewState {
     readonly editId?: string;
     readonly editBody: string;
     readonly sendToAgent: boolean;
-    readonly sec: { readonly prs: boolean; readonly cp: boolean; readonly wt: boolean };
+    readonly sec: { readonly prs: boolean; readonly cp: boolean };
 }
 
 interface DiffExtrasState {
     readonly branches: readonly string[];
     readonly prs: readonly LinkedPr[];
     readonly cps: readonly CheckpointInfo[];
-    readonly wts: readonly WorktreeInfo[];
     readonly prTitle: string;
     readonly prDraft: boolean;
     readonly prUrl: string;
     readonly cpNote: string;
-    readonly wtBranch: string;
-    readonly wtBase: string;
 }
 
 const INIT_EXTRAS: DiffExtrasState = {
     branches: [],
     prs: [],
     cps: [],
-    wts: [],
     prTitle: "",
     prDraft: false,
     prUrl: "",
     cpNote: "",
-    wtBranch: "",
-    wtBase: "",
 };
 
-/** Full Git Diff, Stage/Commit/Push, Branch Switcher, Inline Review Comments, PRs, Checkpoints & Worktrees panel. */
+/** Full Git Diff, Stage/Commit/Push, Branch Switcher, Inline Review Comments, PRs & Checkpoints panel. */
 export const DiffPanel = memo(function DiffPanel({
     sessionId,
     threadId,
@@ -199,7 +192,7 @@ export const DiffPanel = memo(function DiffPanel({
         expandedFull: {},
         editBody: "",
         sendToAgent: true,
-        sec: { prs: false, cp: false, wt: false },
+        sec: { prs: false, cp: false },
     }));
     const [ex, setEx] = useState<DiffExtrasState>(INIT_EXTRAS);
 
@@ -222,21 +215,16 @@ export const DiffPanel = memo(function DiffPanel({
                 ...(view.baseRef ? { baseRef: view.baseRef } : {}),
                 ...(view.ignoreWs ? { ignoreWhitespace: true } : {}),
             };
-            const [status, files, comments, branches, prs, cps, wts] = await Promise.all([
+            const [status, files, comments, branches, prs, cps] = await Promise.all([
                 client.workspace.gitStatus(tgt).catch(() => undefined),
                 client.workspace.gitDiff(diffReq).catch(() => [] as GitDiffFile[]),
                 client.review.listComments({ sessionId }).catch(() => [] as DiffComment[]),
                 client.workspace.gitBranches(tgt).catch(() => [] as string[]),
                 client.review.listPrs({ sessionId }).catch(() => [] as LinkedPr[]),
                 client.workspace.listCheckpoints({ sessionId }).catch(() => [] as CheckpointInfo[]),
-                proj
-                    ? client.workspace
-                          .listWorktrees({ projectId: proj.id })
-                          .catch(() => [] as WorktreeInfo[])
-                    : Promise.resolve([] as WorktreeInfo[]),
             ]);
             pDiff({ ...(status ? { status } : {}), files, comments });
-            pEx({ branches, prs, cps, wts });
+            pEx({ branches, prs, cps });
         } finally {
             setView((v) => (v.busy === "loading" ? { ...v, busy: undefined } : v));
         }
@@ -471,35 +459,6 @@ export const DiffPanel = memo(function DiffPanel({
             )?.restored
         )
             void refresh();
-    };
-    const createWt = async () => {
-        if (!proj) return;
-        const branch = ex.wtBranch.trim(),
-            baseRef = ex.wtBase.trim();
-        const wt = await busy(
-            "wt",
-            () =>
-                client.workspace.createWorktree({
-                    projectId: proj.id,
-                    sessionId,
-                    ...(branch ? { branch } : {}),
-                    ...(baseRef ? { baseRef } : {}),
-                }),
-            t("Worktree created."),
-        );
-        if (wt) pEx({ wtBranch: "", wtBase: "", wts: [wt, ...ex.wts] });
-    };
-    const removeWt = async (worktreeId: string) => {
-        if (
-            (
-                await busy(
-                    "wt",
-                    () => client.workspace.removeWorktree({ worktreeId }),
-                    t("Worktree removed."),
-                )
-            )?.removed
-        )
-            pEx({ wts: ex.wts.filter((w) => w.id !== worktreeId) });
     };
 
     const renderComment = (c: DiffComment) => (
@@ -1164,76 +1123,6 @@ export const DiffPanel = memo(function DiffPanel({
                                 />
                             </div>
                         ))
-                    )}
-                </DiffSection>
-
-                <DiffSection
-                    title={t("Worktrees")}
-                    count={ex.wts.length}
-                    open={view.sec.wt}
-                    onToggle={() => flipSec("wt")}
-                >
-                    {!proj ? (
-                        <div className={s.muted11}>
-                            {t("Select a project session to manage worktrees.")}
-                        </div>
-                    ) : (
-                        <>
-                            <div className={s.rowGap6}>
-                                <Input
-                                    size="sm"
-                                    className={s.flex1}
-                                    value={ex.wtBranch}
-                                    placeholder={t("Branch (optional)")}
-                                    onChange={(e) => pEx({ wtBranch: e.target.value })}
-                                />
-                                <Input
-                                    size="sm"
-                                    className={s.flex1}
-                                    value={ex.wtBase}
-                                    placeholder={t("Base ref")}
-                                    onChange={(e) => pEx({ wtBase: e.target.value })}
-                                />
-                                <Btn
-                                    size="xs"
-                                    variant="secondary"
-                                    icon={<I.PlusIcon size={11} />}
-                                    disabled={Boolean(view.busy)}
-                                    onClick={() => void createWt()}
-                                >
-                                    {t("Create")}
-                                </Btn>
-                            </div>
-                            {!ex.wts.length ? (
-                                <div className={s.muted11}>{t("No worktrees yet.")}</div>
-                            ) : (
-                                ex.wts.map((wt) => (
-                                    <div key={wt.id} className={s.deviceRow}>
-                                        <div className={s.colFlex1}>
-                                            <span
-                                                className={`${s.title12} ${s.mono} ${s.ellipsis}`}
-                                            >
-                                                {wt.branch}
-                                            </span>
-                                            <span
-                                                className={`${s.muted105} ${s.mono} ${s.ellipsis}`}
-                                                dir="ltr"
-                                                title={wt.path}
-                                            >
-                                                {wt.path}
-                                            </span>
-                                        </div>
-                                        <ConfirmButton
-                                            iconOnly
-                                            icon={<I.TrashIcon size={11} />}
-                                            ariaLabel={t("Remove worktree")}
-                                            confirmLabel={t("Confirm Remove")}
-                                            onConfirm={() => void removeWt(wt.id)}
-                                        />
-                                    </div>
-                                ))
-                            )}
-                        </>
                     )}
                 </DiffSection>
             </div>
