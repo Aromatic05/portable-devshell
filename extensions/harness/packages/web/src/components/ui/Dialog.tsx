@@ -37,6 +37,7 @@ export function Dialog(p: DialogProps) {
         children,
     } = p;
     const { t } = useI18n();
+    const dialogRef = useRef<HTMLDivElement | null>(null);
     const prevFocusRef = useRef<HTMLElement | null>(null);
     const backdropDownRef = useRef(false);
     const escapeRef = useRef(onEscape ?? onClose);
@@ -60,11 +61,33 @@ export function Dialog(p: DialogProps) {
     useEffect(() => {
         if (!open) return undefined;
         const onKey = (e: KeyboardEvent): void => {
-            if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.key !== "Escape")
+            if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+            if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                escapeRef.current();
                 return;
-            e.preventDefault();
-            e.stopPropagation();
-            escapeRef.current();
+            }
+            if (e.key === "Tab" && dialogRef.current) {
+                const focusable = Array.from(
+                    dialogRef.current.querySelectorAll<HTMLElement>(
+                        'a[href],button:not([disabled]),textarea:not([disabled]),input:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])',
+                    ),
+                ).filter((el) => el.offsetParent !== null);
+                if (focusable.length === 0) return;
+                const first = focusable[0]!;
+                const last = focusable[focusable.length - 1]!;
+                const active = document.activeElement;
+                if (e.shiftKey) {
+                    if (active === first || !dialogRef.current.contains(active)) {
+                        e.preventDefault();
+                        last.focus();
+                    }
+                } else if (active === last || !dialogRef.current.contains(active)) {
+                    e.preventDefault();
+                    first.focus();
+                }
+            }
         };
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
@@ -88,7 +111,13 @@ export function Dialog(p: DialogProps) {
                 if (ok && e.target === e.currentTarget) onClose();
             }}
         >
-            <div className={dialogClass} role="dialog" aria-modal="true" aria-label={title}>
+            <div
+                ref={dialogRef}
+                className={dialogClass}
+                role="dialog"
+                aria-modal="true"
+                aria-label={title}
+            >
                 {bare ? (
                     children
                 ) : (

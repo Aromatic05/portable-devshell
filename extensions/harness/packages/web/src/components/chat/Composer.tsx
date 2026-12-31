@@ -1333,6 +1333,7 @@ export function Composer({
                     anchorRef={cardRef}
                     extraRefs={[permBtnRef]}
                     onClose={() => patch({ openPopover: "none" })}
+                    projectId={project?.id}
                     approvalProfile={effApproval}
                     executionMode={effExecMode}
                     supportsStrictMode={supportsStrict}

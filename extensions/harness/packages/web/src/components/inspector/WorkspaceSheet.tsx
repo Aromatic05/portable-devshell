@@ -378,6 +378,17 @@ export const WorkspaceSheet = memo(function WorkspaceSheet({
     const activeMode = resolveSheetMode(activeTab?.kind);
     const [mountedModes, setMountedModes] = useState<readonly SheetMode[]>(() => [activeMode]);
     const [hasPorts, setHasPorts] = useState(false);
+    const [isNarrow, setIsNarrow] = useState(() =>
+        typeof window !== "undefined" ? window.innerWidth <= 960 : false,
+    );
+
+    useEffect(() => {
+        const mq = window.matchMedia("(max-width: 960px)");
+        const sync = () => setIsNarrow(mq.matches);
+        sync();
+        mq.addEventListener("change", sync);
+        return () => mq.removeEventListener("change", sync);
+    }, []);
 
     useEffect(() => {
         setMountedModes([activeMode]);
@@ -479,12 +490,14 @@ export const WorkspaceSheet = memo(function WorkspaceSheet({
                     })}
                 </div>
                 <div className={s.sheetHeaderActions}>
-                    <IconBtn
-                        label={t(sheet.wide ? "Restore sheet width" : "Expand sheet width")}
-                        onClick={() => client.toggleSheetWide(sid)}
-                    >
-                        <I.MaximizeIcon size={13} />
-                    </IconBtn>
+                    {!isNarrow && (
+                        <IconBtn
+                            label={t(sheet.wide ? "Restore sheet width" : "Expand sheet width")}
+                            onClick={() => client.toggleSheetWide(sid)}
+                        >
+                            <I.MaximizeIcon size={13} />
+                        </IconBtn>
+                    )}
                     <IconBtn label={t("Close workspace sheet")} onClick={closeSheet}>
                         <I.XIcon size={14} />
                     </IconBtn>

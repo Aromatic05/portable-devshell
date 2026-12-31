@@ -92,23 +92,6 @@ const CHANNEL_ADAPTERS: readonly (readonly [
         true,
         true,
     ],
-    [
-        "discord",
-        undefined,
-        "Discord Bot",
-        "Discord Gateway / interactions adapter slot",
-        false,
-        true,
-    ],
-    [
-        "feishu",
-        undefined,
-        "Feishu / Lark Bot",
-        "Feishu event callback / card approval adapter slot",
-        false,
-        true,
-    ],
-    ["qq", undefined, "QQ / OneBot v11", "OneBot v11 WebSocket / HTTP adapter slot", false, false],
 ];
 
 const EVENT_SUBS: readonly (readonly [BotEventSubscription, string, string])[] = [

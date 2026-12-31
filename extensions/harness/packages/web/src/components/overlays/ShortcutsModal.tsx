@@ -10,45 +10,44 @@ interface ShortcutGroup {
     }[];
 }
 
-const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
-    {
-        title: "Navigation",
-        items: [
-            { keys: ["⌘K", "Ctrl+K"], description: "Command Palette" },
-            { keys: ["⌘,", "Ctrl+,"], description: "Settings" },
-            { keys: ["⌘F", "Ctrl+F"], description: "Find in Thread" },
-            { keys: ["⌘B", "Ctrl+B"], description: "Toggle Sidebar" },
-            { keys: ["⌘/", "Ctrl+/"], description: "Keyboard Shortcuts" },
-        ],
-    },
-    {
-        title: "Composer",
-        items: [
-            { keys: ["Enter", "⌘Enter"], description: "Send message" },
-            { keys: ["Shift+Enter"], description: "Insert newline in composer" },
-            { keys: ["/"], description: "Slash commands" },
-            { keys: ["@"], description: "Mention workspace files" },
-            { keys: ["$"], description: "Invoke skills" },
-            { keys: ["Esc"], description: "Abort run / Close dialog" },
-        ],
-    },
-    {
-        title: "Panels",
-        items: [
-            { keys: ["D"], description: "Diff panel" },
-            { keys: ["F"], description: "Files browser" },
-            { keys: ["T"], description: "Terminal" },
-            { keys: ["A"], description: "Subagents" },
-        ],
-    },
-];
+function buildShortcutGroups(isMac: boolean): readonly ShortcutGroup[] {
+    const mod = (k: string) => (isMac ? `⌘${k}` : `Ctrl+${k}`);
+    return [
+        {
+            title: "Navigation",
+            items: [
+                { keys: [mod("K")], description: "Command Palette" },
+                { keys: [mod(",")], description: "Settings" },
+                { keys: [mod("F")], description: "Find in Thread" },
+                { keys: [mod("B")], description: "Toggle Sidebar" },
+                { keys: [mod("J")], description: "Toggle Terminal Drawer" },
+                { keys: [mod("/")], description: "Keyboard Shortcuts" },
+            ],
+        },
+        {
+            title: "Composer",
+            items: [
+                { keys: ["Enter", mod("Enter")], description: "Send message" },
+                { keys: ["Shift+Enter"], description: "Insert newline in composer" },
+                { keys: ["/"], description: "Slash commands" },
+                { keys: ["@"], description: "Mention workspace files" },
+                { keys: ["$"], description: "Invoke skills" },
+                { keys: ["Esc"], description: "Abort run / Close dialog" },
+            ],
+        },
+    ];
+}
 
 export function ShortcutsModal({ onClose }: { readonly onClose: () => void }) {
     const { t } = useI18n();
+    const isMac =
+        typeof navigator !== "undefined" &&
+        /Mac|iPhone|iPad|iPod/iu.test(navigator.platform || navigator.userAgent);
+    const groups = buildShortcutGroups(isMac);
     return (
         <Dialog open title={t("Keyboard Shortcuts")} onClose={onClose} size="md">
             <div className={styles.shortcutsGroups} data-testid="shortcuts-modal">
-                {SHORTCUT_GROUPS.map((group) => (
+                {groups.map((group) => (
                     <section key={group.title} className={styles.sectionGroup}>
                         <h3 className={styles.subhead}>{t(group.title)}</h3>
                         <div className={styles.shortcutsTable}>

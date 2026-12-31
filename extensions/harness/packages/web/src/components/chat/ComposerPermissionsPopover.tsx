@@ -1,7 +1,7 @@
 import type { ApprovalProfile, ExecutionMode } from "@portable-devshell/harness-contracts";
 import { useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 
-import { useI18n } from "../../context/HarnessContext.js";
+import { useHarness, useI18n } from "../../context/HarnessContext.js";
 import {
     FileIcon,
     FolderIcon,
@@ -30,6 +30,7 @@ export interface ComposerPermissionsPopoverProps extends PermissionsControlsProp
     readonly anchorRef: RefObject<HTMLElement | null>;
     readonly extraRefs?: readonly RefObject<HTMLElement | null>[];
     readonly onClose: () => void;
+    readonly projectId?: string;
 }
 
 type RadioOpt<T extends string> = readonly [T, string, (sz: number) => ReactNode, string];
@@ -271,8 +272,10 @@ export function ComposerPermissionsPopover({
     anchorRef,
     extraRefs,
     onClose,
+    projectId,
     ...controls
 }: ComposerPermissionsPopoverProps) {
+    const { openSettings } = useHarness();
     const { t } = useI18n();
     return (
         <Popover
@@ -284,7 +287,7 @@ export function ComposerPermissionsPopover({
             align="right"
             gap={8}
             width={316}
-            estHeight={268}
+            estHeight={300}
             minFlipHeight={200}
             role="dialog"
             ariaLabel={t("Permissions and DevShell tools")}
@@ -292,6 +295,19 @@ export function ComposerPermissionsPopover({
             className={styles.composerPermPopover}
         >
             <PermissionsControls {...controls} />
+            <div className={styles.composerPermDivider} />
+            <div className="h-between" style={{ padding: "2px 4px" }}>
+                <button
+                    type="button"
+                    className="h-btn h-btn-ghost h-btn-xs"
+                    onClick={() => {
+                        onClose();
+                        openSettings(projectId ? "projects" : "general", projectId);
+                    }}
+                >
+                    {t("Manage permission rules →")}
+                </button>
+            </div>
         </Popover>
     );
 }

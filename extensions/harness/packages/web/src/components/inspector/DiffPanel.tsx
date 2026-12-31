@@ -814,7 +814,10 @@ export const DiffPanel = memo(function DiffPanel({
                         value={view.mode}
                         ariaLabel={t("Diff view mode")}
                         options={modeOpts}
-                        onChange={(mode) => pView({ mode })}
+                        onChange={(mode) => {
+                            pView({ mode });
+                            if (mode === "split") client.setSheetState(sessionId, { wide: true });
+                        }}
                     />
                     {status?.isRepo && branchOpts.length > 0 && (
                         <SelectMenu

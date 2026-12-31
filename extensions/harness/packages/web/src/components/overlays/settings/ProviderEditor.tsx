@@ -47,9 +47,9 @@ const CAPABILITY_DEFS: readonly (readonly [
     (d: DriverInstanceConfig) => boolean,
 ])[] = [
     ["streaming", "Streaming", (d) => !d.capabilities || d.capabilities.includes("streaming")],
-    ["thinking", "Thinking", () => true],
+    ["thinking", "Thinking", (d) => !d.capabilities || d.capabilities.includes("thinking")],
     ["resume", "Resume", (d) => d.kind !== "acp" || Boolean(d.capabilities?.includes("resume"))],
-    ["steer", "Steer", (d) => d.kind !== "acp"],
+    ["steer", "Steer", (d) => !d.capabilities || d.capabilities.includes("steer")],
     ["fork", "Fork", (d) => d.kind !== "acp"],
     ["rollback", "Rollback", (d) => d.kind === "native" || d.kind === "codex"],
     ["approvals", "Approvals", () => true],
