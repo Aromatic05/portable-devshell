@@ -274,6 +274,7 @@ function buildTranscript(
     thread: Thread | undefined,
     width: number,
     expanded: ReadonlySet<string>,
+    loadingOlder: boolean,
 ) {
     if (!sessionId || !thread) {
         return {
@@ -282,6 +283,10 @@ function buildTranscript(
             ],
             collapsibles: [] as string[],
             waitingText: undefined as string | undefined,
+            hasMore: false,
+            oldestSeq: undefined as number | undefined,
+            olderThreadId: undefined as string | undefined,
+            isUnloadedEra: false,
         };
     }
     const lines: string[] = [];
@@ -296,7 +301,12 @@ function buildTranscript(
             `${A.cyn}── Viewing ${thread.role}: ${selectThreadPath(state, thread.id) ?? thread.segment} ──${A.r}`,
             "",
         );
-    if (tl.hasMore) lines.push(`${A.d}↑ Earlier history available${A.r}`, "");
+    if (tl.hasMore) {
+        lines.push(
+            `${A.d}${loadingOlder ? "⠋ Loading earlier history..." : "↑ Scroll up (PgUp) to load earlier history"}${A.r}`,
+            "",
+        );
+    }
     for (const seg of tl.segments) {
         if (seg.userMessage)
             lines.push(...renderItemLines(seg.userMessage, width, false, expanded));
@@ -317,10 +327,29 @@ function buildTranscript(
             : undefined;
     if (lines.length === 0)
         lines.push(`${A.d}Empty transcript. Type a prompt below or /help.${A.r}`);
-    return { lines, collapsibles, waitingText };
+    const unloadedEraId =
+        tl.oldestSeq === undefined && isMain ? tl.unloadedEraThreadIds.at(-1) : undefined;
+    const olderThreadId = unloadedEraId ?? tl.oldestThreadId ?? thread.id;
+    return {
+        lines,
+        collapsibles,
+        waitingText,
+        hasMore: tl.hasMore,
+        oldestSeq: tl.oldestSeq,
+        olderThreadId,
+        isUnloadedEra: unloadedEraId !== undefined,
+    };
 }
 
-function InteractionBar({ interaction }: { readonly interaction: Interaction }) {
+function InteractionBar({
+    interaction,
+    step,
+    selectedValues,
+}: {
+    readonly interaction: Interaction;
+    readonly step: number;
+    readonly selectedValues: readonly string[];
+}) {
     if (interaction.kind === "approval") {
         const preview = interaction.toolInput
             ? JSON.stringify(interaction.toolInput).slice(0, 90)
@@ -335,19 +364,34 @@ function InteractionBar({ interaction }: { readonly interaction: Interaction }) 
             </Box>
         );
     }
-    const q = interaction.questions?.[0];
+    const questions = interaction.questions ?? [];
+    const q = questions[step] ?? questions[0];
+    const prefix = questions.length > 1 ? `Question ${step + 1}/${questions.length}` : "Question";
     return (
         <Box flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={1}>
             <Text color="cyan" bold>
-                Question: {q?.question ?? interaction.title ?? "Input required"}
+                {prefix}: {q?.question ?? interaction.title ?? "Input required"}
             </Text>
-            {q?.options?.map((o, i) => (
-                <Text key={o.label}>
-                    [{i + 1}] {o.label}
-                    {o.description ? ` — ${o.description}` : ""}
-                </Text>
-            ))}
-            <Text dimColor>Press 1-9 for an option or type a free-text answer below</Text>
+            {q?.options?.map((o, i) => {
+                const val = o.value ?? o.label;
+                const mark = q.multiSelect
+                    ? selectedValues.includes(val)
+                        ? "[x] "
+                        : "[ ] "
+                    : "";
+                return (
+                    <Text key={o.label}>
+                        [{i + 1}] {mark}
+                        {o.label}
+                        {o.description ? ` — ${o.description}` : ""}
+                    </Text>
+                );
+            })}
+            <Text dimColor>
+                {q?.multiSelect
+                    ? "Press 1-9 to toggle options, Enter to confirm, or type a free-text answer"
+                    : "Press 1-9 for an option or type a free-text answer below"}
+            </Text>
         </Box>
     );
 }
@@ -456,6 +500,14 @@ export const TerminalScreen: React.FC<TerminalScreenProps> = ({ client, onQuit }
     const [nowMs, setNowMs] = useState(() => Date.now());
     const mouseEnabledRef = useRef(false);
     mouseEnabledRef.current = tui.mouseEnabled;
+    const [loadingOlder, setLoadingOlder] = useState(false);
+    const loadingOlderRef = useRef(false);
+    const [qState, setQState] = useState<{
+        readonly id?: string;
+        readonly step: number;
+        readonly answers: Readonly<Record<string, string>>;
+        readonly multi: Readonly<Record<string, readonly string[]>>;
+    }>({ step: 0, answers: {}, multi: {} });
 
     useEffect(() => {
         if (!stdout) return;
@@ -526,7 +578,15 @@ export const TerminalScreen: React.FC<TerminalScreenProps> = ({ client, onQuit }
         [state, activeSession],
     );
     const expandedSet = useMemo(() => new Set(tui.expandedIds), [tui.expandedIds]);
-    const { lines, collapsibles, waitingText } = useMemo(
+    const {
+        lines,
+        collapsibles,
+        waitingText,
+        hasMore,
+        oldestSeq,
+        olderThreadId,
+        isUnloadedEra,
+    } = useMemo(
         () =>
             buildTranscript(
                 state,
@@ -534,8 +594,9 @@ export const TerminalScreen: React.FC<TerminalScreenProps> = ({ client, onQuit }
                 activeThread,
                 Math.max(40, size.columns - 2),
                 expandedSet,
+                loadingOlder,
             ),
-        [state, activeSession?.id, activeThread, size.columns, expandedSet],
+        [state, activeSession?.id, activeThread, size.columns, expandedSet, loadingOlder],
     );
 
     const slashOpen =
@@ -577,14 +638,71 @@ export const TerminalScreen: React.FC<TerminalScreenProps> = ({ client, onQuit }
         dispatchTui({ type: "composer_text_changed", cursor });
     };
 
+    const loadOlderHistory = () => {
+        if (!hasMore || !olderThreadId || loadingOlderRef.current) return;
+        loadingOlderRef.current = true;
+        setLoadingOlder(true);
+        void client
+            .loadThreadTranscript(
+                olderThreadId,
+                !isUnloadedEra && oldestSeq !== undefined ? { beforeSeq: oldestSeq } : {},
+            )
+            .catch(() => {})
+            .finally(() => {
+                loadingOlderRef.current = false;
+                setLoadingOlder(false);
+            });
+    };
+
+    const activeQStep = qState.id === activeInteraction?.id ? qState.step : 0;
+    const activeQAnswers = qState.id === activeInteraction?.id ? qState.answers : {};
+    const activeQMulti = qState.id === activeInteraction?.id ? qState.multi : {};
+    const activeQuestions = activeInteraction?.questions ?? [];
+    const currentQuestion = activeQuestions[activeQStep] ?? activeQuestions[0];
+
+    const commitQuestionAnswer = (answerText: string, clearDraftText = false) => {
+        if (!activeInteraction) return;
+        if (!currentQuestion) {
+            void resolvePendingInteraction(activeInteraction, { text: answerText }, ctx).then(
+                (ok) => ok && clearDraftText && setDraft("", 0),
+            );
+            return;
+        }
+        const nextAnswers = { ...activeQAnswers, [currentQuestion.id]: answerText };
+        if (activeQStep + 1 < activeQuestions.length) {
+            setQState({
+                id: activeInteraction.id,
+                step: activeQStep + 1,
+                answers: nextAnswers,
+                multi: activeQMulti,
+            });
+            if (clearDraftText) setDraft("", 0);
+            return;
+        }
+        void resolvePendingInteraction(
+            activeInteraction,
+            { answers: nextAnswers, ...(activeQuestions.length === 1 ? { text: answerText } : {}) },
+            ctx,
+        ).then((ok) => {
+            if (ok) {
+                setQState({ step: 0, answers: {}, multi: {} });
+                if (clearDraftText) setDraft("", 0);
+            }
+        });
+    };
+
     useInput((input, key) => {
         if (tui.mouseEnabled) {
             const rawMouse = input.startsWith("\x1b") ? input.slice(1) : input;
             const sgrMouse = /^\[?<(\d+);(\d+);(\d+)([Mm])$/u.exec(rawMouse);
             if (sgrMouse) {
                 const btn = Number.parseInt(sgrMouse[1]!, 10);
-                if (btn === 64) dispatchTui({ type: "scroll_by", delta: 3, maxOffset });
-                else if (btn === 65) dispatchTui({ type: "scroll_by", delta: -3, maxOffset });
+                if (btn === 64) {
+                    if (offset + 3 >= maxOffset) loadOlderHistory();
+                    dispatchTui({ type: "scroll_by", delta: 3, maxOffset });
+                } else if (btn === 65) {
+                    dispatchTui({ type: "scroll_by", delta: -3, maxOffset });
+                }
                 return;
             }
         }
@@ -652,8 +770,10 @@ export const TerminalScreen: React.FC<TerminalScreenProps> = ({ client, onQuit }
         }
 
         const step = Math.max(3, Math.floor(viewportH / 2));
-        if (key.pageUp || (key.ctrl && input === "u"))
+        if (key.pageUp || (key.ctrl && input === "u")) {
+            if (offset + step >= maxOffset) loadOlderHistory();
             return dispatchTui({ type: "scroll_by", delta: step, maxOffset });
+        }
         if (key.pageDown || (key.ctrl && input === "d"))
             return dispatchTui({ type: "scroll_by", delta: -step, maxOffset });
         if (key.ctrl && input === "o") {
@@ -668,14 +788,25 @@ export const TerminalScreen: React.FC<TerminalScreenProps> = ({ client, onQuit }
                 if (decision)
                     return void resolvePendingInteraction(activeInteraction, { decision }, ctx);
             } else if (/^[1-9]$/u.test(input)) {
-                const q = activeInteraction.questions?.[0];
-                const opt = q?.options?.[Number.parseInt(input, 10) - 1];
-                if (q && opt)
-                    return void resolvePendingInteraction(
-                        activeInteraction,
-                        { answers: { [q.id]: opt.value ?? opt.label } },
-                        ctx,
-                    );
+                const opt = currentQuestion?.options?.[Number.parseInt(input, 10) - 1];
+                if (currentQuestion && opt) {
+                    const val = opt.value ?? opt.label;
+                    if (currentQuestion.multiSelect) {
+                        const prev = activeQMulti[currentQuestion.id] ?? [];
+                        const next = prev.includes(val)
+                            ? prev.filter((v) => v !== val)
+                            : [...prev, val];
+                        setQState({
+                            id: activeInteraction.id,
+                            step: activeQStep,
+                            answers: activeQAnswers,
+                            multi: { ...activeQMulti, [currentQuestion.id]: next },
+                        });
+                    } else {
+                        commitQuestionAnswer(val);
+                    }
+                    return;
+                }
             }
         }
 
@@ -696,17 +827,20 @@ export const TerminalScreen: React.FC<TerminalScreenProps> = ({ client, onQuit }
         if (key.return) {
             if (
                 activeInteraction?.kind === "question" &&
-                draftText.trim() &&
                 !draftText.trim().startsWith("/")
             ) {
-                const q = activeInteraction.questions?.[0];
                 const text = draftText.trim();
-                void resolvePendingInteraction(
-                    activeInteraction,
-                    q ? { answers: { [q.id]: text }, text } : { text },
-                    ctx,
-                ).then((ok) => ok && setDraft("", 0));
-                return;
+                if (text) {
+                    commitQuestionAnswer(text, true);
+                    return;
+                }
+                if (currentQuestion?.multiSelect) {
+                    const picked = activeQMulti[currentQuestion.id] ?? [];
+                    if (picked.length > 0) {
+                        commitQuestionAnswer(picked.join(", "));
+                        return;
+                    }
+                }
             }
             return void dispatchComposerSubmit(draftText, ctx);
         }
@@ -817,7 +951,13 @@ export const TerminalScreen: React.FC<TerminalScreenProps> = ({ client, onQuit }
                     <Text color="yellow">{waitingText}</Text>
                 </Box>
             ) : null}
-            {activeInteraction ? <InteractionBar interaction={activeInteraction} /> : null}
+            {activeInteraction ? (
+                <InteractionBar
+                    interaction={activeInteraction}
+                    step={activeQStep}
+                    selectedValues={currentQuestion ? (activeQMulti[currentQuestion.id] ?? []) : []}
+                />
+            ) : null}
             {slashOpen ? (
                 <Box flexDirection="column" borderStyle="single" borderColor="gray" paddingX={1}>
                     {slashMatches.length === 0 ? (
