@@ -499,16 +499,13 @@ export class HarnessDaemon {
                     mode: "followUp",
                 });
             },
-            resolveOrCreateSession: ({ bot, senderName }) => {
-                const existing = this.sessions.listSessions({ includeArchived: false })[0];
-                if (existing) return existing.id;
-                const firstProject = this.projects.list()[0];
-                return firstProject
-                    ? this.sessions.createSession({
-                          projectId: firstProject.id,
-                          title: senderName ? `${bot.name} (${senderName})` : bot.name,
-                      }).session.id
-                    : undefined;
+            resolveOrCreateSession: async ({ bot, senderName }) => {
+                const project = await this.projects.openScratch();
+                return this.sessions.createSession({
+                    projectId: project.id,
+                    title: senderName ? `${bot.name} (${senderName})` : bot.name,
+                    approvalProfile: "auto",
+                }).session.id;
             },
             ...errOpt,
         });

@@ -980,538 +980,201 @@
 }
 
 /* ─── Bots & Channels View (v1 parity) ────────────────────────────────────── */
-.botsView,
-.botsHeaderTitleWrap,
-.botsPane,
-.botsSection,
-.botsEmpty,
-.botsAdapterCard {
+.botsView {
     display: flex;
     flex-direction: column;
-}
-.botsHeader,
-.botsHeaderLeft,
-.botsHeaderTitleRow,
-.botsHeaderActions,
-.botsBanner,
-.botsBannerCopy,
-.botsAdapterHead,
-.botsAdapterCaps {
-    display: flex;
-    align-items: center;
-}
-.botsTabs,
-.botsTab {
-    display: inline-flex;
-    align-items: center;
-}
-.botsHeader,
-.botsBanner,
-.botsAdapterHead,
-.botsAdapterCard {
-    justify-content: space-between;
-}
-.botsHeader,
-.botsHeaderTitleRow,
-.botsHeaderActions,
-.botsBanner,
-.botsAdapterCaps {
-    flex-wrap: wrap;
-}
-.botsHeaderLeft,
-.botsHeaderTitleWrap,
-.botsBannerCopy {
-    min-width: 0;
-}
-.botsHeaderActions,
-.botsBannerCopy,
-.botsAdapterHead {
-    gap: 8px;
-}
-.botsHeaderLeft,
-.botsSection,
-.botsAdapterCard {
-    gap: 10px;
-}
-.botsHeader,
-.botsBanner,
-.botsAdaptersGrid {
-    gap: 12px;
-}
-.botsBanner,
-.botsAdapterCard {
-    border-radius: var(--radius-md);
-    border: 1px solid var(--border-hairline);
-    background: var(--bg-card);
-}
-.botsHeaderTitle,
-.botsSectionTitle,
-.botsAdapterName,
-.botsEmptyTitle {
-    margin: 0;
-    font-weight: 600;
-    color: var(--text-primary);
-}
-.botsHeaderSub,
-.botsEmptyDesc,
-.botsAdapterDesc {
-    margin: 0;
-    color: var(--text-muted);
-}
-.botsView {
     height: 100%;
     min-height: 0;
     background: var(--bg-canvas);
     overflow: hidden;
 }
 .botsHeader {
-    padding: 12px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 20px;
     border-bottom: 1px solid var(--border-hairline);
     background: var(--bg-panel);
     flex-shrink: 0;
 }
-.botsHeaderLeft {
-    flex: 1 1 240px;
-}
-.botsHeaderTitleWrap {
-    gap: 2px;
-}
-.botsHeaderTitleRow {
-    gap: 7px;
-}
-.botsHeaderTitle {
-    font-size: 15px;
-}
-.botsHeaderSub {
-    font-size: 12px;
-    line-height: 1.4;
+.botsHeaderLeft,
+.botsHeaderActions,
+.botsInlineRow,
+.botsFlatTitleRow,
+.botsFlatRight {
+    display: flex;
+    align-items: center;
+    gap: 8px;
 }
 .botsTabs {
-    gap: 2px;
-    padding: 2px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-surface);
-    border: 1px solid var(--border-hairline);
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
 }
 .botsTab {
+    display: inline-flex;
+    align-items: center;
     gap: 6px;
-    padding: 4px 10px;
-    border-radius: var(--radius-xs);
-    font-size: 12px;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: var(--radius-sm);
+    font-size: 12.5px;
     font-weight: 500;
     color: var(--text-secondary);
-    transition:
-        background 120ms ease,
-        color 120ms ease;
+    cursor: pointer;
 }
 .botsTab:hover {
+    background: var(--bg-hover);
     color: var(--text-primary);
 }
 .botsTabActive {
-    background: var(--bg-elevated);
-    color: var(--text-primary);
-    box-shadow: var(--shadow-sm);
+    background: var(--accent-blue-soft);
+    color: var(--accent-blue);
 }
 .botsTabCount {
-    padding: 0 5px;
-    border-radius: var(--radius-full);
-    background: var(--bg-hover);
-    color: var(--text-muted);
-    font-size: 10.5px;
+    font-size: 11px;
+    opacity: 0.75;
     font-variant-numeric: tabular-nums;
 }
 .botsBody {
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
-    padding: 18px 20px 40px;
+    padding: 16px 20px 40px;
 }
 .botsPane {
-    max-width: 1040px;
+    max-width: 780px;
     margin: 0 auto;
-    gap: 16px;
-}
-.botsSectionTitle,
-.botsAdapterName {
-    font-size: 13px;
-}
-.botsBanner {
-    padding: 10px 14px;
-    font-size: 12px;
-    color: var(--text-secondary);
 }
 .botsEmpty {
+    display: flex;
+    flex-direction: column;
     align-items: center;
-    justify-content: center;
-    gap: 6px;
-    padding: 36px 16px;
-    border-radius: var(--radius-md);
-    border: 1px dashed var(--border-subtle);
-    text-align: center;
+    gap: 10px;
+    padding: 48px 16px;
     color: var(--text-muted);
 }
 .botsEmptyTitle {
-    margin-top: 2px;
-    font-size: 13.5px;
+    margin: 0;
+    font-size: 13px;
 }
-.botsEmptyDesc {
-    font-size: 12px;
-}
-.botsAdaptersGrid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-}
-.botsCardsGrid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
-    gap: 12px;
-}
-.botsAdapterCard {
-    padding: 14px;
-}
-.botsAdapterCardPlanned {
-    opacity: 0.78;
-}
-.botsAdapterDesc {
-    font-size: 11.5px;
-    line-height: 1.45;
-    flex: 1 1 auto;
-}
-.botsAdapterCaps {
-    gap: 6px;
-}
-.botsAdapterBtn {
-    width: 100%;
-}
-.botsRow {
-    display: inline-flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-}
-.botsCard,
-.botsSessionList,
-.botsSessionCard,
-.botsSessionDetail,
-.botsSubsection,
-.botsInlineForm,
-.botsFormSection,
-.botsList,
-.botsTriggerRow,
-.botsEndpointBox,
-.botsDeliveryList,
-.botsSessionSummary {
+.botsFlatList {
     display: flex;
     flex-direction: column;
 }
-.botsCardHead,
-.botsSessionHead,
-.botsSubsectionHead,
-.botsFormActions,
-.botsListRow,
-.botsEndpointHead,
-.botsCallbackStrip {
+.botsFlatRow {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    flex-wrap: wrap;
+    gap: 12px;
+    padding: 10px 8px;
+    border-bottom: 1px solid var(--border-hairline);
+    cursor: pointer;
 }
-.botsCard {
+.botsFlatRow:hover {
+    background: var(--bg-hover);
+}
+.botsFlatMain {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1 1 0;
+}
+.botsFlatTitle {
+    font-size: 13.5px;
+    font-weight: 500;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.botsFlatMeta {
+    font-size: 12px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.botsChevron {
+    color: var(--text-muted);
+    flex-shrink: 0;
+}
+.botsDetail {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+.botsDetailBar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
     gap: 10px;
-    padding: 14px;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--border-hairline);
-    background: var(--bg-card);
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border-hairline);
+}
+.botsDetailTitle {
+    flex: 1 1 0;
+    min-width: 0;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 .botsFormGrid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-    gap: 10px;
-}
-.botsSubsGrid {
-    display: grid;
     grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 8px;
-}
-.botsSubCard {
-    padding: 8px 10px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-panel);
-    border: 1px solid var(--border-hairline);
-}
-.botsSessionList {
-    gap: 10px;
-}
-.botsSessionCard {
-    border-radius: var(--radius-lg);
-    background: var(--bg-panel);
-    border: 1px solid var(--border-hairline);
-    overflow: hidden;
-    transition: border-color 120ms ease;
-}
-.botsSessionCard:hover,
-.botsSessionCardExpanded {
-    border-color: var(--border-strong);
-}
-.botsSessionHead {
-    padding: 12px 14px;
-}
-.botsSessionToggle {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex: 1 1 220px;
-    min-width: 0;
-    text-align: left;
-}
-.botsSessionSummary {
-    gap: 2px;
-    min-width: 0;
-    flex: 1;
-}
-.botsSessionDetail {
     gap: 12px;
-    padding: 12px 14px 14px;
+}
+.botsDetailSection {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 14px;
     border-top: 1px solid var(--border-hairline);
 }
-.botsSubsection {
-    gap: 8px;
-    padding: 10px 12px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-card);
-    border: 1px solid var(--border-hairline);
-}
-.botsSubsectionTitle {
-    margin: 0;
+.botsSectionLabel {
     font-size: 12px;
     font-weight: 600;
-    color: var(--text-primary);
+    color: var(--text-secondary);
 }
-.botsInlineForm {
-    gap: 10px;
-    padding: 10px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-panel);
-    border: 1px solid var(--border-hairline);
-}
-.botsFormSection {
-    gap: 8px;
-}
-.botsList {
-    gap: 6px;
-}
-.botsListRow {
-    padding: 4px 0;
-}
-.botsListRowMain {
-    display: inline-flex;
+.botsBindRow {
+    display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 6px;
-    flex: 1;
+    gap: 8px;
+}
+.botsBindSelect {
+    flex: 1 1 240px;
     min-width: 0;
 }
-.botsListRowTitle {
-    font-size: 12.5px;
-    font-weight: 600;
-    color: var(--text-primary);
-}
-.botsMuted {
-    font-size: 11.5px;
-    color: var(--text-muted);
-    line-height: 1.4;
-}
-.botsMonoMuted {
-    font: 11px/1.3 var(--font-mono);
-    color: var(--text-muted);
-}
-.botsPresetRow {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-}
-.botsPresetBtn {
-    padding: 4px 10px;
-    border-radius: var(--radius-xs);
-    border: 1px solid var(--border-subtle);
-    background: var(--bg-card);
-    font-size: 11.5px;
+.botsMonoUrl {
+    font: 11.5px/1.3 var(--font-mono);
     color: var(--text-secondary);
-}
-.botsPresetBtnActive {
-    border-color: var(--accent-blue-border);
-    background: var(--accent-blue-soft);
-    color: var(--accent-blue-text);
-    font-weight: 500;
-}
-.botsTimerRow {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    gap: 6px;
-}
-.botsTriggerRow {
-    gap: 6px;
-    padding: 8px 10px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-panel);
-    border: 1px solid var(--border-hairline);
-}
-.botsCallbackStrip {
-    padding: 6px 8px;
-    border-radius: var(--radius-xs);
-    background: var(--bg-canvas);
-    border: 1px solid var(--border-hairline);
-}
-.botsCallbackUrl {
-    font: 11px/1.35 var(--font-mono);
-    color: var(--text-primary);
     word-break: break-all;
 }
-.botsEndpointBox {
-    gap: 6px;
-    padding: 8px 10px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-canvas);
-    border: 1px solid var(--border-hairline);
-}
-.botsEndpointBoxCompact {
-    padding: 7px 9px;
-}
-.botsEndpointLabel {
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--text-secondary);
-}
-.botsEndpointUrl {
-    display: block;
-    padding: 6px 8px;
-    border-radius: var(--radius-xs);
-    background: var(--bg-code);
-    border: 1px solid var(--border-hairline);
-    font: 11px/1.35 var(--font-mono);
-    color: var(--text-primary);
-    word-break: break-all;
-    user-select: all;
-}
-.botsCurlDetails {
-    font-size: 11px;
-    color: var(--text-muted);
-}
-.botsCurlSummary,
-.botsDeliveriesSummary {
-    cursor: pointer;
-    user-select: none;
-}
-.botsCurlCode {
-    margin: 4px 0 0;
-    padding: 6px 8px;
-    border-radius: var(--radius-xs);
-    background: var(--bg-panel);
-    border: 1px solid var(--border-hairline);
-    font: 10.5px/1.4 var(--font-mono);
-    white-space: pre-wrap;
-    word-break: break-all;
-}
-.botsCardMeta {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-    font-size: 11.5px;
-    color: var(--text-secondary);
-}
-.botsCardMeta > span {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-}
-.botsErrInline {
-    color: var(--accent-rose);
-    font-size: 11px;
-}
-.botsTestResult {
-    padding: 6px 9px;
-    border-radius: var(--radius-xs);
-    font-size: 11.5px;
-}
-.botsTestResultOk {
-    background: var(--accent-emerald-soft);
+.botsTestOk {
+    font-size: 12px;
     color: var(--accent-emerald);
 }
-.botsTestResultFail {
-    background: var(--accent-rose-soft);
+.botsTestFail {
+    font-size: 12px;
     color: var(--accent-rose);
 }
-.botsCardFooter {
+.botsSaved {
+    font-size: 12px;
+    color: var(--accent-emerald);
+}
+.botsDetailFooter {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-    padding-top: 8px;
+    justify-content: space-between;
+    gap: 10px;
+    padding-top: 14px;
     border-top: 1px solid var(--border-hairline);
-}
-.botsDeliveries {
-    border-top: 1px solid var(--border-hairline);
-    padding-top: 6px;
-    font-size: 11px;
-    color: var(--text-muted);
-}
-.botsDeliveryList {
-    gap: 3px;
-    margin-top: 5px;
-}
-.botsDeliveryRow {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 11px;
-}
-.botsDeliveryDot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    flex-shrink: 0;
-}
-.botsDeliveryDotOk {
-    background: var(--accent-emerald);
-}
-.botsDeliveryDotFail {
-    background: var(--accent-rose);
-}
-.botsDeliveryDir {
-    font: 600 10px/1.2 var(--font-mono);
-    padding: 1px 4px;
-    border-radius: 3px;
-}
-.botsDeliveryDirIn {
-    background: var(--accent-blue-soft);
-    color: var(--accent-blue-text);
-}
-.botsDeliveryDirOut {
-    background: var(--accent-violet-soft);
-    color: var(--accent-violet);
-}
-.botsDeliveryCode,
-.botsDeliveryCodeFail {
-    font: 10.5px/1.2 var(--font-mono);
-    color: var(--text-muted);
-}
-.botsDeliveryCodeFail {
-    color: var(--accent-rose);
-}
-.botsDeliverySummary {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--text-secondary);
-}
-.botsDeliveryTime {
-    font: 10.5px/1.2 var(--font-mono);
-    color: var(--text-muted);
-    flex-shrink: 0;
 }
 
 @media (min-width: 769px) {

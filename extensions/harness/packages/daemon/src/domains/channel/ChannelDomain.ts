@@ -15,7 +15,6 @@ import {
     type SessionPersona,
 } from "@portable-devshell/harness-contracts";
 import { assertSafeUrl, Errors } from "@portable-devshell/shared";
-import { Bot } from "grammy";
 
 import {
     asObj,
@@ -332,38 +331,132 @@ function extractInboundFromPayload(
     });
 }
 
-function createDefaultGrammyAdapter(
+function splitTelegramText(text: string): string[] {
+    if (text.length <= TELEGRAM_MAX_TEXT) return [text];
+    const chunks: string[] = [];
+    for (let i = 0; i < text.length; i += TELEGRAM_MAX_TEXT) {
+        chunks.push(text.slice(i, i + TELEGRAM_MAX_TEXT));
+    }
+    return chunks;
+}
+
+function createDefaultTelegramAdapter(
     botRecord: BotRecord,
     token: string,
+    fetchImpl: ChannelFetchLike,
     onError: (error: unknown, context: string) => void,
+    onConnected: () => void,
 ): TelegramBotAdapter {
-    const grammyBot = new Bot(token);
+    const rawBase =
+        readConfigStr(botRecord.config, ["apiBaseUrl", "apiRoot"]) || "https://api.telegram.org";
+    const apiBase = `${rawBase.replace(/\/+$/u, "")}/bot${encodeURIComponent(token)}`;
     let stopped = false;
-    grammyBot.catch((err) => onError(err.error ?? err, `telegram:middleware:${botRecord.id}`));
+    let running = false;
+    let pollAbort: AbortController | undefined;
+    let pollLoop: Promise<void> | undefined;
+
+    const tgCall = async <T>(
+        method: string,
+        body?: Record<string, unknown>,
+        signal?: AbortSignal,
+    ): Promise<T> => {
+        const timeoutSig = AbortSignal.timeout(TELEGRAM_HTTP_TIMEOUT_MS);
+        const res = await fetchImpl(`${apiBase}/${method}`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(body ?? {}),
+            redirect: "manual",
+            signal: signal ? AbortSignal.any([signal, timeoutSig]) : timeoutSig,
+        });
+        const json = (await res.json().catch(() => undefined)) as
+            | { readonly ok?: boolean; readonly result?: T; readonly description?: string }
+            | undefined;
+        if (!res.ok || !json?.ok) {
+            throw new Error(
+                json?.description || `Telegram ${method} failed with HTTP ${res.status}`,
+            );
+        }
+        return json.result as T;
+    };
+
+    const sleepAbortable = (ms: number, signal: AbortSignal): Promise<void> =>
+        new Promise((resolve) => {
+            if (signal.aborted) return resolve();
+            const timer = setTimeout(() => {
+                signal.removeEventListener("abort", onAbort);
+                resolve();
+            }, ms);
+            const onAbort = () => {
+                clearTimeout(timer);
+                resolve();
+            };
+            signal.addEventListener("abort", onAbort, { once: true });
+        });
+
     return {
         sendMessage: async (chatId, text) => {
-            await grammyBot.api.sendMessage(chatId, text);
+            for (const chunk of splitTelegramText(text)) {
+                await tgCall("sendMessage", { chat_id: chatId, text: chunk });
+            }
         },
         startPolling: (onMessage) => {
-            if (stopped || grammyBot.isRunning()) return;
-            grammyBot.on("message:text", async (ctx) => {
-                await onMessage(
-                    compactObject({
-                        externalChatId: String(ctx.chat.id),
-                        text: ctx.message.text,
-                        senderName: extractTelegramSender(ctx.from),
-                    }) as TelegramInboundMessage,
-                );
-            });
-            return grammyBot
-                .start({ drop_pending_updates: Boolean(botRecord.config.dropPendingUpdates) })
-                .catch((error) => {
-                    if (!stopped) throw error;
-                });
+            if (stopped || running) return;
+            running = true;
+            pollAbort = new AbortController();
+            const signal = pollAbort.signal;
+            pollLoop = (async () => {
+                let offset = 0;
+                let retryMs = TELEGRAM_RETRY_BASE_MS;
+                if (botRecord.config.dropPendingUpdates) {
+                    try {
+                        await tgCall("deleteWebhook", { drop_pending_updates: true }, signal);
+                    } catch (error) {
+                        if (!stopped) onError(error, `telegram:init:${botRecord.id}`);
+                    }
+                }
+                while (!stopped && !signal.aborted) {
+                    try {
+                        const updates = await tgCall<readonly Record<string, unknown>[]>(
+                            "getUpdates",
+                            {
+                                offset,
+                                timeout: TELEGRAM_POLL_TIMEOUT_SEC,
+                                allowed_updates: ["message"],
+                            },
+                            signal,
+                        );
+                        retryMs = TELEGRAM_RETRY_BASE_MS;
+                        onConnected();
+                        for (const upd of updates ?? []) {
+                            const uid =
+                                typeof upd.update_id === "number" ? upd.update_id : undefined;
+                            if (uid !== undefined && uid >= offset) offset = uid + 1;
+                            const extracted = extractInboundFromPayload("telegram", upd);
+                            if (!extracted.externalChatId || !extracted.text) continue;
+                            await onMessage(
+                                compactObject({
+                                    externalChatId: extracted.externalChatId,
+                                    text: extracted.text,
+                                    senderName: extracted.senderName,
+                                }) as TelegramInboundMessage,
+                            );
+                        }
+                    } catch (error) {
+                        if (stopped || signal.aborted) break;
+                        onError(error, `telegram:poll:${botRecord.id}`);
+                        await sleepAbortable(retryMs, signal);
+                        retryMs = Math.min(TELEGRAM_RETRY_MAX_MS, retryMs * 2);
+                    }
+                }
+                running = false;
+            })();
+            return pollLoop;
         },
         stop: async () => {
             stopped = true;
-            if (grammyBot.isRunning()) await grammyBot.stop();
+            pollAbort?.abort();
+            await pollLoop?.catch(() => undefined);
+            running = false;
         },
     };
 }
@@ -398,7 +491,25 @@ export class ChannelDomain {
         this.createTelegramAdapter =
             options.createTelegramAdapter ??
             ((bot, token) =>
-                createDefaultGrammyAdapter(bot, token, (err, ctx) => this.reportError(err, ctx)));
+                createDefaultTelegramAdapter(
+                    bot,
+                    token,
+                    this.fetchImpl,
+                    (err, ctx) => {
+                        const st = this.botStats.get(bot.id) ?? {
+                            messagesIn: 0,
+                            messagesOut: 0,
+                            recentDeliveries: [],
+                        };
+                        st.lastError = Errors.message(err);
+                        this.botStats.set(bot.id, st);
+                        this.reportError(err, ctx);
+                    },
+                    () => {
+                        const st = this.botStats.get(bot.id);
+                        if (st?.lastError) st.lastError = undefined;
+                    },
+                ));
         this.webhookTimeoutMs = Math.max(
             500,
             Math.trunc(options.webhookTimeoutMs ?? DEFAULT_WEBHOOK_TIMEOUT_MS),
@@ -471,15 +582,41 @@ export class ChannelDomain {
     updateBot(id: string, patch: UpdateBotInput): BotRecord {
         const ex = this.getBot(id);
         if (!ex) throw new Error(`Bot "${id}" not found`);
-        return this.saveBot(
+        const nextConfig: JsonObject = patch.config
+            ? {
+                  ...Object.fromEntries(
+                      Object.entries(ex.config).filter(
+                          ([k]) =>
+                              (BOT_SECRET_KEYS.has(k) ||
+                                  k === "botTokenRef" ||
+                                  k === "secretRef") &&
+                              !(k in patch.config!),
+                      ),
+                  ),
+                  ...patch.config,
+              }
+            : ex.config;
+        const prevSid = readConfigStr(ex.config, ["sessionId", "defaultSessionId"]);
+        const nextSid = readConfigStr(nextConfig, ["sessionId", "defaultSessionId"]);
+        const updated = this.saveBot(
             "bot.updated",
             id,
             patch.name !== undefined ? reqStr(patch.name, "Bot name") : ex.name,
             ex.platform,
             patch.enabled ?? ex.enabled,
-            patch.config ?? ex.config,
+            nextConfig,
             ex.createdAt,
         );
+        if (patch.config !== undefined && prevSid !== nextSid) {
+            if (nextSid) {
+                this.store
+                    .stmt("UPDATE channel_bindings SET session_id = ? WHERE bot_id = ?")
+                    .run(nextSid, id);
+            } else if (prevSid) {
+                this.store.stmt("DELETE FROM channel_bindings WHERE bot_id = ?").run(id);
+            }
+        }
+        return updated;
     }
 
     deleteBot(id: string): boolean {
@@ -1070,10 +1207,17 @@ export class ChannelDomain {
             return failWebhook(403, "Chat ID not allowed", meta);
         }
         let binding = this.findBindingByExternalChat(bot.id, msg.externalChatId);
+        const boundSessionId = readConfigStr(bot.config, ["sessionId", "defaultSessionId"]);
+        if (binding && boundSessionId && binding.sessionId !== boundSessionId) {
+            this.store
+                .stmt("UPDATE channel_bindings SET session_id = ? WHERE id = ?")
+                .run(boundSessionId, binding.id);
+            binding = this.getBinding(binding.id) ?? binding;
+        }
         if (!binding) {
             const targetSessionId =
                 msg.sessionId ??
-                readConfigStr(bot.config, ["defaultSessionId"]) ??
+                boundSessionId ??
                 (await this.resolveOrCreateSession?.(
                     compactObject({
                         bot,
@@ -1304,3 +1448,8 @@ export class ChannelDomain {
         }
     }
 }
+const TELEGRAM_POLL_TIMEOUT_SEC = 25;
+const TELEGRAM_HTTP_TIMEOUT_MS = 35_000;
+const TELEGRAM_RETRY_BASE_MS = 2_000;
+const TELEGRAM_RETRY_MAX_MS = 60_000;
+const TELEGRAM_MAX_TEXT = 4_096;
