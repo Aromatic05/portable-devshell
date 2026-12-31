@@ -880,7 +880,7 @@ dependencies = [
 
 [[package]]
 name = "devshell-webrtc"
-version = "1.4.2"
+version = "1.4.3"
 dependencies = [
  "dimpl",
  "getrandom 0.4.3",
