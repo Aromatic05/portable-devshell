@@ -663,7 +663,7 @@ export const selectPendingSteers = (
     state.server.streamingByThread[threadId]?.pendingSteers ?? EMPTY_PENDING_STEERS;
 
 export const selectFindQuery = (state: ClientState, paneId = "main"): string | undefined =>
-    state.ui.findQueryByPane[paneId] ?? (paneId === "main" ? state.ui.findQuery : undefined);
+    state.ui.findQueryByPane[paneId];
 
 export const selectSessionSheet = (state: ClientState, sessionId: string): WorkspaceSheetState =>
     state.ui.sheetBySession[sessionId] ?? createDefaultSheetState();

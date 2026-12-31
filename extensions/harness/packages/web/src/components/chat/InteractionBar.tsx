@@ -473,7 +473,6 @@ export function InteractionBar({
         const sid = sessionId ?? child?.sessionId;
         if (!sid) return;
         if (child?.role === "sidechat") {
-            client.setSideChatOpen(sid, true);
             client.setSheetState(sid, { selectedSideChatId: childThreadId });
         } else if (onOpenSubagents) {
             onOpenSubagents(childThreadId);

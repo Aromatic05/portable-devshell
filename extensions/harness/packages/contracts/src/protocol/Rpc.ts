@@ -262,16 +262,7 @@ export interface RpcMethods {
         Tid & PromptIn & { readonly mode?: InteractMode; readonly idempotencyKey?: string },
         Turn
     >;
-    "threads.steer": RpcReq<Tid & PromptIn & { readonly idempotencyKey?: string }, Turn>;
     "threads.abort": RpcReq<Tid, { readonly aborted: boolean }>;
-    "threads.switchModel": RpcReq<
-        Tid & { readonly model: string; readonly reasoningEffort?: ReasoningEffort },
-        Thread
-    >;
-    "threads.setReasoningEffort": RpcReq<
-        Tid & { readonly reasoningEffort: ReasoningEffort },
-        Thread
-    >;
     "threads.setConfig": RpcReq<
         Tid & {
             readonly model?: string;
@@ -305,15 +296,6 @@ export interface RpcMethods {
             readonly attachments?: readonly AttachmentRef[];
         },
         { readonly resolved: boolean }
-    >;
-    "threads.interactSubagent": RpcReq<
-        Tid & { readonly message: string; readonly mode?: InteractMode },
-        { readonly sent: boolean }
-    >;
-    "threads.interruptSubagent": RpcReq<Tid, { readonly interrupted: boolean }>;
-    "threads.readSubagentTranscript": RpcReq<
-        Tid & { readonly limit?: number },
-        readonly StepItem[]
     >;
     "threads.clear": RpcReq<Tid, { readonly cleared: boolean; readonly thread?: Thread }>;
     "threads.getItem": RpcReq<Tid & { readonly itemId: string }, StepItem>;
@@ -474,10 +456,6 @@ export interface RpcMethods {
     >;
     "review.updateComment": RpcReq<
         { readonly commentId: string } & Partial<Pick<DiffComment, "body" | "resolved">>,
-        DiffComment
-    >;
-    "review.resolveComment": RpcReq<
-        { readonly commentId: string; readonly resolved: boolean },
         DiffComment
     >;
     "review.deleteComment": RpcReq<{ readonly commentId: string }, DelRes>;

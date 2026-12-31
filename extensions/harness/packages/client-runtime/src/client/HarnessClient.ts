@@ -128,8 +128,12 @@ export class HarnessClient {
                     if (state === "reconnecting" || state === "disconnected")
                         this.store.dispatch({ type: "server/reset_streaming" });
                 },
-                onBootstrap: (snapshot) =>
-                    this.store.dispatch({ type: "server/bootstrap", snapshot }),
+                onBootstrap: (snapshot) => {
+                    this.store.dispatch({ type: "server/bootstrap", snapshot });
+                    for (const tid of this.store.getState().server.subscribedThreadIds) {
+                        void this.loadThreadTranscript(tid).catch(() => {});
+                    }
+                },
                 onEvent: (event) => this.store.dispatch({ type: "server/event", event }),
                 onTransient: (frame) => this.store.dispatch({ type: "server/transient", frame }),
             },
@@ -293,8 +297,6 @@ export class HarnessClient {
     };
     readonly patchWorkspaceState = (sessionId: string, patch: SessionWorkspaceUiPatch): void =>
         void this.store.dispatch({ type: "ui/patch_workspace", sessionId, patch });
-    readonly setSideChatOpen = (sessionId: string, open: boolean): void =>
-        void this.store.dispatch({ type: "ui/set_side_chat_open", sessionId, open });
     readonly toggleHiddenModel = (modelKey: string): void =>
         void this.store.dispatch({ type: "ui/toggle_hidden_model", modelKey });
     readonly setFindQuery = (query: string | undefined, paneId = "main"): void =>
@@ -443,9 +445,8 @@ export class HarnessClient {
                         "This projected subagent does not support interactive messages",
                     );
                 }
-                await this.threads.interactSubagent({
-                    threadId,
-                    message: prompt,
+                await this.threads.send({
+                    ...base,
                     ...(options.mode ? { mode: options.mode } : {}),
                 });
                 this.clearDraft(threadId);
@@ -459,13 +460,11 @@ export class HarnessClient {
                         ...base,
                         turnId: draft.editingQueuedTurnId,
                     })
-                  : options.mode === "steer"
-                    ? await this.threads.steer({ ...base, ...idem })
-                    : await this.threads.send({
-                          ...base,
-                          ...(options.mode ? { mode: options.mode } : {}),
-                          ...idem,
-                      });
+                  : await this.threads.send({
+                        ...base,
+                        ...(options.mode ? { mode: options.mode } : {}),
+                        ...idem,
+                    });
             this.clearDraft(threadId);
             return turn;
         } catch (err) {

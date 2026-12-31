@@ -396,7 +396,7 @@ export const DiffPanel = memo(function DiffPanel({
     };
     const toggleResolve = async (c: DiffComment) => {
         const upd = await runAction(() =>
-            client.review.resolveComment({ commentId: c.id, resolved: !c.resolved }),
+            client.review.updateComment({ commentId: c.id, resolved: !c.resolved }),
         );
         if (upd) pDiff({ comments: comments.map((x) => (x.id === c.id ? upd : x)) });
     };

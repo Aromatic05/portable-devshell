@@ -552,40 +552,9 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
                 )
             ).turn,
     );
-    m("threads.steer", async (p): Promise<Turn> => {
-        const threadId = rpcReqStr(p, "threadId");
-        const prompt = optRaw(p, "prompt") ?? "";
-        const attachments = optAtts(p);
-        const res = await sessions.steer(
-            threadId,
-            compactObject({ prompt, attachments }) as Parameters<SessionDomain["steer"]>[1],
-        );
-        return (
-            res.turn ?? {
-                id: `trn_steer_${Date.now()}`,
-                threadId,
-                state: "running",
-                prompt,
-                ...(attachments?.length ? { attachments } : {}),
-                createdAt: new Date().toISOString(),
-            }
-        );
-    });
     m(
         "threads.abort",
         async (p) => (await sessions.abortThread(rpcReqStr(p, "threadId")), { aborted: true }),
-    );
-    m("threads.switchModel", async (p) => {
-        const threadId = rpcReqStr(p, "threadId");
-        const t = await sessions.switchModel(threadId, rpcReqStr(p, "model"));
-        const effort = rpcOptStr(p, "reasoningEffort") as ReasoningEffort | undefined;
-        return effort ? sessions.switchReasoning(threadId, effort) : t;
-    });
-    m("threads.setReasoningEffort", (p) =>
-        sessions.switchReasoning(
-            rpcReqStr(p, "threadId"),
-            rpcReqStr(p, "reasoningEffort") as ReasoningEffort,
-        ),
     );
     m("threads.setConfig", async (p) => {
         const threadId = rpcReqStr(p, "threadId");
@@ -693,31 +662,6 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
         );
         return { resolved: true };
     });
-    m("threads.interactSubagent", async (p) => {
-        await sessions.interactAgent(
-            rpcReqStr(p, "threadId"),
-            ".",
-            compactObject({
-                message: rpcReqStr(p, "message"),
-                mode: rpcOptStr(p, "mode") as InteractMode | undefined,
-            }) as { readonly message: string; readonly mode?: InteractMode },
-        );
-        return { sent: true };
-    });
-    m(
-        "threads.interruptSubagent",
-        async (p) => (await sessions.abortThread(rpcReqStr(p, "threadId")), { interrupted: true }),
-    );
-    q(
-        "threads.readSubagentTranscript",
-        async (p, ctx) =>
-            (
-                await sessions.readThreadTranscript(
-                    rpcReqStr(p, "threadId"),
-                    pickOpt(p, [], ["limit"], [], { signal: ctx.signal }),
-                )
-            ).items,
-    );
 
     // ─── Providers ───────────────────────────────────────────────────────────
 
@@ -1059,9 +1003,6 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
         return comment;
     });
     m("review.updateComment", patchBy("commentId", review.updateComment.bind(review)));
-    m("review.resolveComment", (p) =>
-        review.resolveComment(rpcReqStr(p, "commentId"), rpcOptBool(p, "resolved") ?? true),
-    );
     m("review.deleteComment", delBy("commentId", review.deleteComment.bind(review)));
     q("review.listPrs", (p) => review.listPrs(rpcReqStr(p, "sessionId")));
     m("review.linkPr", (p) => review.linkPr(reqFields(p, ["sessionId", "url"])));

@@ -612,7 +612,7 @@ export const TerminalScreen: React.FC<TerminalScreenProps> = ({ client, onQuit }
                             REASONING_EFFORTS.length
                     ]!;
                 void client.threads
-                    .setReasoningEffort({ threadId: activeThread.id, reasoningEffort: next })
+                    .setConfig({ threadId: activeThread.id, reasoningEffort: next })
                     .then(() =>
                         dispatchTui({ type: "set_notice", text: `Reasoning effort -> ${next}` }),
                     )

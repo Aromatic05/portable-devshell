@@ -16,14 +16,6 @@ import {
     formatCompactNumber,
     formatReasoningEffortLabel,
 } from "../../lib/format.js";
-import {
-    hideModel,
-    isModelHidden,
-    loadHiddenModelsMap,
-    subscribeHiddenModels,
-    unhideModel,
-    type HiddenModelsMap,
-} from "../../lib/hiddenModels.js";
 import styles from "../../styles/Overlays.module.css";
 import * as Ic from "../ui/Icons.js";
 import { Popover } from "../ui/Popover.js";
@@ -56,7 +48,6 @@ interface PickerState {
     readonly hlIdx: number;
     readonly hlEffIdx: number;
     readonly refreshingId?: string;
-    readonly hiddenMap: HiddenModelsMap;
 }
 
 interface FlatModelRow {
@@ -113,11 +104,16 @@ export function ModelPickerPopover({
         focusCol: "models",
         hlIdx: 0,
         hlEffIdx: 0,
-        hiddenMap: loadHiddenModelsMap(),
     }));
     const patch = (p: Partial<PickerState>) => setSt((prev) => ({ ...prev, ...p }));
-
-    useEffect(() => subscribeHiddenModels(() => patch({ hiddenMap: loadHiddenModelsMap() })), []);
+    const hiddenSet = useMemo(() => new Set(state.ui.hiddenModels), [state.ui.hiddenModels]);
+    const isHidden = (drvId: string, mId: string) =>
+        hiddenSet.has(`${drvId}:${mId}`) || hiddenSet.has(mId);
+    const restoreHiddenForDriver = (drvId: string) => {
+        for (const key of state.ui.hiddenModels) {
+            if (key.startsWith(`${drvId}:`)) client.toggleHiddenModel(key);
+        }
+    };
 
     // Initialize ONLY on false -> true transition so live driver/favorite updates never reset navigation.
     useEffect(() => {
@@ -126,7 +122,7 @@ export function ModelPickerPopover({
                 allowCrossDriver &&
                 state.server.favoriteModels.some(
                     (f) =>
-                        !isModelHidden(st.hiddenMap, f.driverInstanceId, f.modelId) &&
+                        !isHidden(f.driverInstanceId, f.modelId) &&
                         readyDrivers.some((d) => d.id === f.driverInstanceId),
                 );
             const col =
@@ -169,7 +165,7 @@ export function ModelPickerPopover({
                 if (!allowed(drv)) continue;
                 for (const m of collectDriverModels(drv)) {
                     if (
-                        !isModelHidden(st.hiddenMap, drv.id, m.id) &&
+                        !isHidden(drv.id, m.id) &&
                         `${m.name ?? ""} ${m.id} ${drv.name} ${drv.kind}`.toLowerCase().includes(q)
                     ) {
                         out.push({
@@ -184,7 +180,7 @@ export function ModelPickerPopover({
         }
         if (st.activeCol === FAVORITES_COL) {
             for (const fav of state.server.favoriteModels) {
-                if (isModelHidden(st.hiddenMap, fav.driverInstanceId, fav.modelId)) continue;
+                if (isHidden(fav.driverInstanceId, fav.modelId)) continue;
                 const drv = state.server.drivers[fav.driverInstanceId];
                 const found =
                     drv && isDriverReady(drv) && allowed(drv)
@@ -196,7 +192,7 @@ export function ModelPickerPopover({
         }
         if (activeDriver && isDriverReady(activeDriver)) {
             for (const m of collectDriverModels(activeDriver)) {
-                if (isModelHidden(st.hiddenMap, activeDriver.id, m.id)) hidden += 1;
+                if (isHidden(activeDriver.id, m.id)) hidden += 1;
                 else
                     out.push({
                         driver: activeDriver,
@@ -215,7 +211,7 @@ export function ModelPickerPopover({
         q,
         readyDrivers,
         st.activeCol,
-        st.hiddenMap,
+        hiddenSet,
         state.server.drivers,
         state.server.favoriteModels,
     ]);
@@ -569,7 +565,7 @@ export function ModelPickerPopover({
                                         <Btn
                                             size="xs"
                                             icon={<Ic.RotateCcwIcon size={12} />}
-                                            onClick={() => unhideModel(activeDriver.id)}
+                                            onClick={() => restoreHiddenForDriver(activeDriver.id)}
                                         >
                                             {t("Restore hidden models")}
                                         </Btn>
@@ -679,7 +675,9 @@ export function ModelPickerPopover({
                                                 title={t("Hide model")}
                                                 onClick={(e) => {
                                                     e.stopPropagation();
-                                                    hideModel(row.driver.id, row.model.id);
+                                                    client.toggleHiddenModel(
+                                                        `${row.driver.id}:${row.model.id}`,
+                                                    );
                                                 }}
                                             >
                                                 <Ic.XIcon size={11} />
@@ -697,7 +695,7 @@ export function ModelPickerPopover({
                                 variant="ghost"
                                 size="xs"
                                 icon={<Ic.RotateCcwIcon size={11} />}
-                                onClick={() => unhideModel(activeDriver.id)}
+                                onClick={() => restoreHiddenForDriver(activeDriver.id)}
                             >
                                 {t("Restore {count} hidden", { count: hiddenCount })}
                             </Btn>

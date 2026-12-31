@@ -225,7 +225,7 @@ export async function selectOverlayModel(
             return await queueDriverSwitch(ctx, session.id, entry.driverInstanceId, entry.model.id);
         }
         if (entry.model.id === thread.model) return ok(ctx, `Already using ${entry.model.id}`);
-        await ctx.client.threads.switchModel({ threadId: thread.id, model: entry.model.id });
+        await ctx.client.threads.setConfig({ threadId: thread.id, model: entry.model.id });
         return ok(ctx, `Switched model to ${entry.model.id}`);
     } catch (err) {
         return fail(ctx, `Model switch failed: ${errMsg(err)}`);
@@ -452,7 +452,7 @@ async function executeSlashCommand(
                     throw new CommandUsageError("Usage: /reasoning <low|medium|high|xhigh|max>");
                 const thr = needThread();
                 clear();
-                await ctx.client.threads.setReasoningEffort({
+                await ctx.client.threads.setConfig({
                     threadId: thr.id,
                     reasoningEffort: effort,
                 });
@@ -581,15 +581,13 @@ async function executeSlashCommand(
             case "abort": {
                 const thr = needThread();
                 clear();
-                await (thr.role === "subagent"
-                    ? ctx.client.threads.interruptSubagent({ threadId: thr.id })
-                    : ctx.client.threads.abort({ threadId: thr.id }));
+                await ctx.client.threads.abort({ threadId: thr.id });
                 return ok(ctx, "Aborted active turn");
             }
             case "steer": {
                 const thr = needThread();
                 const prompt = requireVal(parsed.rawArgs || undefined, "Usage: /steer <message>");
-                await ctx.client.threads.steer({ threadId: thr.id, prompt });
+                await ctx.client.threads.send({ threadId: thr.id, prompt, mode: "steer" });
                 clear();
                 return ok(ctx, "Steer sent");
             }

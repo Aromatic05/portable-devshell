@@ -175,9 +175,7 @@ export interface UiSlice {
     readonly overlay: UiOverlay;
     readonly sheetBySession: Readonly<Record<string, WorkspaceSheetState>>;
     readonly workspaceBySession: Readonly<Record<string, SessionWorkspaceUiState>>;
-    readonly sideChatOpenBySession: Readonly<Record<string, boolean>>;
     readonly hiddenModels: readonly string[];
-    readonly findQuery?: string;
     readonly findQueryByPane: Readonly<Record<string, string>>;
     readonly sidebar: {
         readonly search: string;
@@ -268,7 +266,6 @@ export type ClientAction =
           readonly sessionId: string;
           readonly patch: SessionWorkspaceUiPatch;
       }
-    | { readonly type: "ui/set_side_chat_open"; readonly sessionId: string; readonly open: boolean }
     | { readonly type: "ui/toggle_hidden_model"; readonly modelKey: string }
     | {
           readonly type: "ui/set_find_query";
@@ -342,7 +339,6 @@ const createInitialClientState = (): ClientState => ({
         overlay: "none",
         sheetBySession: {},
         workspaceBySession: {},
-        sideChatOpenBySession: {},
         hiddenModels: [],
         findQueryByPane: {},
         sidebar: {
@@ -559,7 +555,6 @@ function pruneUi(
         optimisticByThread: filterRecord(ui.optimisticByThread, keepThread),
         sheetBySession: filterRecord(ui.sheetBySession, keepSession),
         workspaceBySession: filterRecord(ui.workspaceBySession, keepSession),
-        sideChatOpenBySession: filterRecord(ui.sideChatOpenBySession, keepSession),
         requestedFileBySession: filterRecord(ui.requestedFileBySession, keepSession),
     };
 }
@@ -1551,15 +1546,6 @@ function reduceClientState(
                 workspaceBySession: { ...u.workspaceBySession, [action.sessionId]: next },
             });
         }
-        case "ui/set_side_chat_open":
-            return u.sideChatOpenBySession[action.sessionId] === action.open
-                ? state
-                : patchUi(state, {
-                      sideChatOpenBySession: {
-                          ...u.sideChatOpenBySession,
-                          [action.sessionId]: action.open,
-                      },
-                  });
         case "ui/toggle_hidden_model":
             return patchUi(state, {
                 hiddenModels: u.hiddenModels.includes(action.modelKey)
@@ -1569,18 +1555,12 @@ function reduceClientState(
         case "ui/set_find_query": {
             const paneId = action.paneId ?? "main";
             const curVal = u.findQueryByPane[paneId];
-            if (curVal === action.query && (paneId !== "main" || u.findQuery === action.query)) {
-                return state;
-            }
+            if (curVal === action.query) return state;
             const findQueryByPane =
                 action.query === undefined
                     ? omitKey(u.findQueryByPane, paneId)
                     : { ...u.findQueryByPane, [paneId]: action.query };
-            const nextUi =
-                paneId === "main"
-                    ? setOpt({ ...u, findQueryByPane }, "findQuery", action.query)
-                    : { ...u, findQueryByPane };
-            return { ...state, ui: nextUi };
+            return { ...state, ui: { ...u, findQueryByPane } };
         }
         case "ui/patch_sidebar":
             return patchUi(state, { sidebar: { ...u.sidebar, ...action.patch } });

@@ -191,18 +191,16 @@ export const SubagentsPanel = memo(function SubagentsPanel({
 
     const selectNode = (node: SubagentNode) => {
         client.setSheetState(sessionId, { selectedSubagentId: node.thread.id });
-        if (node.backingKind === "projected") {
-            void client.threads
-                .readSubagentTranscript({ threadId: node.thread.id })
-                .catch(() => {});
-        } else if (!client.store.getState().server.itemsByThread[node.thread.id]) {
+        if (
+            node.backingKind === "projected" ||
+            !client.store.getState().server.itemsByThread[node.thread.id]
+        ) {
             void client.loadThreadTranscript(node.thread.id).catch(() => {});
         }
     };
 
     const openMain = (threadId: string) => client.navigate({ view: "chat", sessionId, threadId });
-    const stopNode = (threadId: string) =>
-        void runAction(() => client.threads.interruptSubagent({ threadId }));
+    const stopNode = (threadId: string) => void runAction(() => client.threads.abort({ threadId }));
 
     const renderNode = (node: SubagentNode) => {
         const { thread, path, backingKind, elapsedMs, depth, children } = node;

@@ -630,7 +630,7 @@ export function Composer({
                 }),
             );
         } else {
-            void runAction(() => client.threads.switchModel({ threadId, model: mId }));
+            void runAction(() => client.threads.setConfig({ threadId, model: mId }));
         }
     };
 
@@ -638,7 +638,7 @@ export function Composer({
         if (isLaunchpad) patch({ launchReasoning: effort });
         else if (threadId && isOwned)
             void runAction(() =>
-                client.threads.setReasoningEffort({ threadId, reasoningEffort: effort }),
+                client.threads.setConfig({ threadId, reasoningEffort: effort }),
             );
     };
     const handleApproval = (profile: ApprovalProfile) => {
@@ -738,7 +738,12 @@ export function Composer({
             return true;
         }
         if (cmd === "steer" && args)
-            return (void runAction(() => client.threads.steer({ threadId, prompt: args })), true);
+            return (
+                void runAction(() =>
+                    client.threads.send({ threadId, prompt: args, mode: "steer" }),
+                ),
+                true
+            );
         if (cmd === "fork") {
             void runAction(async () => {
                 const res = await client.sessions.fork({
@@ -880,11 +885,7 @@ export function Composer({
 
     const handleStop = () => {
         if (!threadId) return;
-        void runAction<unknown>(() =>
-            thread?.backing.kind === "projected"
-                ? client.threads.interruptSubagent({ threadId })
-                : client.threads.abort({ threadId }),
-        );
+        void runAction<unknown>(() => client.threads.abort({ threadId }));
     };
 
     const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
