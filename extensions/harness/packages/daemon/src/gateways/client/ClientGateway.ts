@@ -1,0 +1,835 @@
+import { createReadStream, existsSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
+import type { IncomingMessage, Server as HttpServer, ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { extname, join, relative, resolve, sep } from "node:path";
+import { Readable, type Duplex } from "node:stream";
+
+import { createAdaptorServer } from "@hono/node-server";
+import {
+    ControlOfflineError,
+    type TerminalAttachment,
+    type TerminalStreamMessage,
+} from "@portable-devshell/harness-bridge-devshell";
+import {
+    HARNESS_PROTOCOL_VERSION,
+    HARNESS_WS_SUBPROTOCOL,
+    type ChangeEventEnvelope,
+    type DaemonHealth,
+    type JsonValue,
+    type RpcRequestEnvelope,
+    type RpcResponseEnvelope,
+    type TransientFrame,
+} from "@portable-devshell/harness-contracts";
+import { Hono, type Context } from "hono";
+import { WebSocket, WebSocketServer } from "ws";
+
+import { safeTokenEquals, truncateUtf8Bytes, type ChangeBus } from "../../base/index.js";
+import type { McpGateway } from "../mcp/McpGateway.js";
+import { AttachmentStore } from "./Attachments.js";
+import { DomainRouteRegistry, RpcRouteError, toRpcErrorShape } from "./DomainRouteRegistry.js";
+import { registerClientRpcRoutes, type DaemonDomains } from "./RpcHandlers.js";
+
+export interface DrainResult {
+    readonly ok: boolean;
+    readonly draining: boolean;
+    readonly drained: boolean;
+    readonly activeTurnCount: number;
+    readonly elapsedMs: number;
+}
+
+export interface ClientGatewayOptions {
+    readonly host?: string;
+    readonly port?: number;
+    readonly token?: string;
+    readonly webDistDir?: string;
+    readonly attachmentsDir: string;
+    readonly attachmentMaxBytes?: number;
+    readonly attachmentGracePeriodMs?: number;
+    readonly mcpGateway: McpGateway;
+    readonly domains: DaemonDomains;
+    readonly onDrain: (timeoutMs: number) => Promise<DrainResult>;
+}
+
+const MIME_BY_EXT: Readonly<Record<string, string>> = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".ico": "image/x-icon",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".ttf": "font/ttf",
+    ".map": "application/json; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+    ".wasm": "application/wasm",
+};
+
+const ACTIVE_ATTACHMENT_MIMES = new Set([
+    "text/html",
+    "image/svg+xml",
+    "application/xhtml+xml",
+    "text/javascript",
+    "application/javascript",
+]);
+
+const DEFAULT_ATTACHMENT_MAX_BYTES = 50 * 1024 * 1024;
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+function isAllowedLocalOrigin(origin: string | undefined, hostHeader: string | undefined): boolean {
+    if (!origin) return true;
+    try {
+        const parsed = new URL(origin);
+        if (hostHeader && parsed.host.toLowerCase() === hostHeader.toLowerCase()) return true;
+        return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+    } catch {
+        return false;
+    }
+}
+
+function readCallbackSecret(headers: Headers): string | undefined {
+    const direct =
+        headers.get("x-callback-secret")?.trim() || headers.get("x-webhook-secret")?.trim();
+    if (direct) return direct;
+    const auth = headers.get("authorization")?.trim();
+    return auth?.toLowerCase().startsWith("bearer ")
+        ? auth.slice(7).trim() || undefined
+        : undefined;
+}
+
+async function readBoundedBody(req: Request, maxBytes: number): Promise<Uint8Array> {
+    const reader = req.body?.getReader();
+    if (!reader) return new Uint8Array(0);
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > maxBytes) {
+            await reader.cancel().catch(() => {});
+            throw new Error(`Attachment exceeds maximum size of ${maxBytes} bytes`);
+        }
+        chunks.push(value);
+    }
+    return Buffer.concat(chunks, total);
+}
+
+const normalizePrefix = (raw: string | string[] | null | undefined): string => {
+    const s = (Array.isArray(raw) ? raw[0] : raw)?.trim() ?? "";
+    return !s || s === "/" ? "" : (s.startsWith("/") ? s : `/${s}`).replace(/\/+$/u, "");
+};
+
+const resolvedPath = (
+    pathname: string,
+    rawPrefix: string | string[] | null | undefined,
+): string => {
+    const prefix = normalizePrefix(rawPrefix);
+    if (!prefix) return pathname;
+    if (pathname === prefix) return "/";
+    return pathname.startsWith(`${prefix}/`) ? pathname.slice(prefix.length) || "/" : pathname;
+};
+
+function decodeWsData(raw: unknown): string {
+    if (typeof raw === "string") return raw;
+    if (Buffer.isBuffer(raw)) return raw.toString("utf8");
+    if (Array.isArray(raw)) return Buffer.concat(raw).toString("utf8");
+    if (raw instanceof ArrayBuffer) return Buffer.from(raw).toString("utf8");
+    return "";
+}
+
+function safeWsSend(ws: WebSocket, payload: string): void {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    try {
+        ws.send(payload);
+    } catch {
+        // ignore closed/errored socket
+    }
+}
+
+function safeWsClose(ws: WebSocket, code: number, reason: string): void {
+    if (ws.readyState !== WebSocket.OPEN && ws.readyState !== WebSocket.CONNECTING) return;
+    try {
+        ws.close(code, truncateUtf8Bytes(reason, 120).text);
+    } catch {
+        try {
+            ws.terminate();
+        } catch {
+            // ignore
+        }
+    }
+}
+
+function extractGatewayToken(
+    headers: Headers | IncomingMessage["headers"],
+    url: URL,
+): string | undefined {
+    const get = (name: string): string | undefined => {
+        if (headers instanceof Headers) return headers.get(name) ?? undefined;
+        const v = headers[name.toLowerCase()];
+        return Array.isArray(v) ? v[0] : v;
+    };
+    const direct = get("x-devshell-gateway-token")?.trim();
+    if (direct) return direct;
+    const auth = get("authorization")?.trim();
+    if (auth) {
+        const bearer = /^Bearer\s+(.+)$/iu.exec(auth);
+        if (bearer?.[1]) return bearer[1].trim();
+        const basic = /^Basic\s+(.+)$/iu.exec(auth);
+        if (basic?.[1]) {
+            try {
+                const decoded = Buffer.from(basic[1].trim(), "base64").toString("utf8");
+                const idx = decoded.indexOf(":");
+                if (idx !== -1) return decoded.slice(idx + 1);
+            } catch {
+                // ignore malformed basic auth
+            }
+        }
+    }
+    return url.searchParams.get("token")?.trim() || undefined;
+}
+
+const injectBaseHref = (html: string, prefix: string): string =>
+    !prefix || /<base\s/iu.test(html)
+        ? html
+        : html.replace(
+              /<head([^>]*)>/iu,
+              `<head$1><base href="${prefix.replace(/"/gu, "&quot;")}/" />`,
+          );
+
+const errJson = (c: Context, code: string, message: string, status: 400 | 401 | 404 | 413 | 503) =>
+    c.json({ error: { code, message } }, status);
+
+async function readJsonBody<T>(c: Context, fallback: T): Promise<T> {
+    return c.req.json<T>().catch(() => fallback);
+}
+
+function serializeTerminalMessage(msg: TerminalStreamMessage): string {
+    if (msg.kind === "closed" && msg.error instanceof Error) {
+        return JSON.stringify({
+            ...msg,
+            error: {
+                message: msg.error.message,
+                ...("code" in msg.error ? { code: (msg.error as { code?: unknown }).code } : {}),
+            },
+        });
+    }
+    return JSON.stringify(msg);
+}
+
+function rejectUpgrade(socket: Duplex, status: number, text: string): void {
+    try {
+        socket.write(
+            `HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Type: text/plain\r\n\r\n${text}`,
+        );
+    } catch {
+        // ignore
+    }
+    socket.destroy();
+}
+
+/**
+ * Edge protocol gateway: WS `/rpc`, sidecar HTTP endpoints (`/api/attachments`, webhooks,
+ * callbacks, `/mcp/bridge`), edge `WS /ws/terminal`, ops (`/api/health`, `/api/admin/drain`,
+ * `/api/admin/reload-web-dist`), and static Web UI serving.
+ */
+export class ClientGateway {
+    readonly routes = new DomainRouteRegistry();
+    readonly attachments: AttachmentStore;
+
+    private readonly host: string;
+    private readonly requestedPort: number;
+    private readonly token?: string;
+    private readonly mcpGateway: McpGateway;
+    private readonly domains: DaemonDomains;
+    private readonly bus: ChangeBus;
+    private readonly onDrain: (timeoutMs: number) => Promise<DrainResult>;
+
+    private webDistDir?: string;
+    private cachedIndexHtml?: string;
+    private draining = false;
+    private closed = false;
+    private httpServer?: HttpServer;
+    private boundPort?: number;
+
+    private readonly rpcWss: WebSocketServer;
+    private readonly terminalWss: WebSocketServer;
+    private readonly rpcClients = new Set<WebSocket>();
+    private readonly terminalClients = new Set<WebSocket>();
+    private readonly inflightRpc = new Set<AbortController>();
+    private readonly rpcAbortBySocket = new WeakMap<WebSocket, Set<AbortController>>();
+    private readonly attachmentMaxBytes: number;
+    private unsubChanges?: () => void;
+    private unsubTransient?: () => void;
+
+    constructor(options: ClientGatewayOptions) {
+        this.host = options.host ?? "127.0.0.1";
+        this.requestedPort = options.port ?? 4190;
+        this.token = options.token?.trim() || undefined;
+        this.webDistDir = options.webDistDir ? resolve(options.webDistDir) : undefined;
+        this.mcpGateway = options.mcpGateway;
+        this.domains = options.domains;
+        this.bus = options.domains.bus;
+        this.onDrain = options.onDrain;
+        this.attachmentMaxBytes = options.attachmentMaxBytes ?? DEFAULT_ATTACHMENT_MAX_BYTES;
+        this.attachments = new AttachmentStore({
+            dir: options.attachmentsDir,
+            ...(options.attachmentMaxBytes !== undefined
+                ? { maxBytes: options.attachmentMaxBytes }
+                : {}),
+            ...(options.attachmentGracePeriodMs !== undefined
+                ? { gracePeriodMs: options.attachmentGracePeriodMs }
+                : {}),
+        });
+        registerClientRpcRoutes(this.routes, this.domains);
+
+        this.rpcWss = new WebSocketServer({
+            noServer: true,
+            handleProtocols: (protocols: Set<string>) =>
+                protocols.has(HARNESS_WS_SUBPROTOCOL) ? HARNESS_WS_SUBPROTOCOL : false,
+        });
+        this.terminalWss = new WebSocketServer({ noServer: true });
+    }
+
+    isDraining = (): boolean => this.draining;
+    getPort = (): number | undefined => this.boundPort;
+    getBaseUrl = (): string => `http://${this.host}:${this.boundPort ?? this.requestedPort}`;
+    getWebDistDir = (): string | undefined => this.webDistDir;
+
+    setDraining(draining: boolean): void {
+        this.draining = draining;
+        this.routes.setDraining(draining);
+    }
+
+    reloadWebDist(nextDir?: string): { readonly webDistDir?: string; readonly exists: boolean } {
+        if (nextDir?.trim()) this.webDistDir = resolve(nextDir.trim());
+        this.cachedIndexHtml = undefined;
+        return {
+            ...(this.webDistDir ? { webDistDir: this.webDistDir } : {}),
+            exists: Boolean(this.webDistDir && existsSync(this.webDistDir)),
+        };
+    }
+
+    getHealth(): DaemonHealth {
+        return {
+            ok: !this.draining && !this.closed,
+            protocolVersion: HARNESS_PROTOCOL_VERSION,
+            revision: this.bus.getRevision(),
+            draining: this.draining,
+            activeTurnCount: this.domains.sessions.liveRegistry.getActiveTurnCount(),
+            controlConnected: this.domains.workspace.pool.isConnected(),
+        };
+    }
+
+    async start(): Promise<{ readonly host: string; readonly port: number }> {
+        if (this.httpServer) return { host: this.host, port: this.boundPort ?? this.requestedPort };
+        const app = this.buildHonoApp();
+        const server = createAdaptorServer({ fetch: app.fetch }) as HttpServer;
+
+        // Route `/mcp/bridge` directly to `McpGateway.handleNodeRequest` for zero-buffer SSE.
+        const honoListeners = server.listeners("request").slice();
+        server.removeAllListeners("request");
+        server.on("request", (req: IncomingMessage, res: ServerResponse) => {
+            const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
+            const path = resolvedPath(url.pathname, req.headers["x-forwarded-prefix"]);
+            if (path === "/mcp/bridge" || path.startsWith("/mcp/bridge/")) {
+                void this.mcpGateway.handleNodeRequest(req, res).catch(() => {
+                    if (!res.headersSent) res.statusCode = 500;
+                    if (!res.writableEnded) res.end();
+                });
+                return;
+            }
+            for (const fn of honoListeners) {
+                (fn as (r: IncomingMessage, s: ServerResponse) => void).call(server, req, res);
+            }
+        });
+        server.on("upgrade", (req, socket, head) => this.handleUpgrade(req, socket, head));
+
+        this.unsubChanges = this.bus.subscribeChanges((ev) => this.broadcastRpc(ev));
+        this.unsubTransient = this.bus.subscribeTransient((fr) => this.broadcastRpc(fr));
+
+        await new Promise<void>((res, rej) => {
+            const onErr = (err: Error) => {
+                server.off("listening", onOk);
+                rej(err);
+            };
+            const onOk = () => {
+                server.off("error", onErr);
+                res();
+            };
+            server.once("error", onErr);
+            server.once("listening", onOk);
+            server.listen(this.requestedPort, this.host);
+        });
+
+        this.httpServer = server;
+        this.boundPort = (server.address() as AddressInfo).port;
+        return { host: this.host, port: this.boundPort };
+    }
+
+    async close(): Promise<void> {
+        if (this.closed) return;
+        this.closed = true;
+        this.setDraining(true);
+        this.unsubChanges?.();
+        this.unsubChanges = undefined;
+        this.unsubTransient?.();
+        this.unsubTransient = undefined;
+        for (const c of this.inflightRpc) c.abort();
+        this.inflightRpc.clear();
+        for (const ws of [...this.rpcClients, ...this.terminalClients]) {
+            safeWsClose(ws, 1001, "daemon shutting down");
+        }
+        this.rpcClients.clear();
+        this.terminalClients.clear();
+        this.rpcWss.close();
+        this.terminalWss.close();
+        const server = this.httpServer;
+        this.httpServer = undefined;
+        if (server) {
+            await new Promise<void>((done) => {
+                server.close(() => done());
+                server.closeIdleConnections?.();
+                server.closeAllConnections?.();
+            });
+        }
+    }
+
+    // ─── Hono HTTP Routes ────────────────────────────────────────────────────
+
+    private buildHonoApp(): Hono {
+        const app = new Hono();
+
+        app.use("*", async (c, next) => {
+            if (!this.token) return next();
+            const url = new URL(c.req.url);
+            const path = resolvedPath(url.pathname, c.req.header("x-forwarded-prefix"));
+            if (path.startsWith("/api/webhooks/") || path.startsWith("/api/callbacks/")) {
+                return next();
+            }
+            const provided = extractGatewayToken(c.req.raw.headers, url);
+            if (!provided || !safeTokenEquals(this.token, provided)) {
+                return errJson(c, "auth.unauthorized", "Unauthorized", 401);
+            }
+            return next();
+        });
+
+        app.get("/api/health", (c) => c.json(this.getHealth(), 200));
+
+        app.post("/api/admin/drain", async (c) => {
+            const body = await readJsonBody<{ timeoutMs?: unknown }>(c, {});
+            const timeoutMs =
+                typeof body.timeoutMs === "number" && Number.isFinite(body.timeoutMs)
+                    ? Math.max(0, Math.trunc(body.timeoutMs))
+                    : 30_000;
+            return c.json(await this.onDrain(timeoutMs), 200);
+        });
+
+        app.post("/api/admin/reload-web-dist", async (c) => {
+            const body = await readJsonBody<{ webDistDir?: unknown }>(c, {});
+            const nextDir = typeof body.webDistDir === "string" ? body.webDistDir : undefined;
+            return c.json({ ok: true, ...this.reloadWebDist(nextDir) }, 200);
+        });
+
+        app.post("/api/attachments", async (c) => {
+            if (this.draining) return errJson(c, "daemon.draining", "Daemon is draining", 503);
+            try {
+                const ct = c.req.header("content-type") ?? "";
+                const cl = Number(c.req.header("content-length"));
+                const maxAllowed = ct.includes("multipart/form-data")
+                    ? this.attachmentMaxBytes + 65_536
+                    : this.attachmentMaxBytes;
+                if (Number.isFinite(cl) && cl > maxAllowed) {
+                    return errJson(
+                        c,
+                        "attachments.upload_failed",
+                        `Attachment exceeds maximum size of ${this.attachmentMaxBytes} bytes`,
+                        413,
+                    );
+                }
+                let name = c.req.header("x-filename")?.trim() || "attachment.bin";
+                let mimeType = ct.split(";")[0]?.trim() || "application/octet-stream";
+                let data: Uint8Array;
+                if (ct.includes("multipart/form-data")) {
+                    const file = (await c.req.formData()).get("file");
+                    if (!(file instanceof Blob)) {
+                        return errJson(c, "attachments.missing_file", "Field 'file' required", 400);
+                    }
+                    if (file.size > this.attachmentMaxBytes) {
+                        return errJson(
+                            c,
+                            "attachments.upload_failed",
+                            `Attachment exceeds maximum size of ${this.attachmentMaxBytes} bytes`,
+                            413,
+                        );
+                    }
+                    const named = file as Blob & { readonly name?: string };
+                    if (typeof named.name === "string" && named.name.trim()) name = named.name;
+                    mimeType = file.type || "application/octet-stream";
+                    data = new Uint8Array(await file.arrayBuffer());
+                } else {
+                    data = await readBoundedBody(c.req.raw, this.attachmentMaxBytes);
+                }
+                return c.json(await this.attachments.save({ name, mimeType, data }), 201);
+            } catch (error) {
+                const msg = error instanceof Error ? error.message : String(error);
+                return errJson(
+                    c,
+                    "attachments.upload_failed",
+                    msg,
+                    msg.includes("maximum size") ? 413 : 400,
+                );
+            }
+        });
+
+        app.get("/api/attachments/:id", async (c) => {
+            const found = await this.attachments.get(c.req.param("id"));
+            if (!found) return errJson(c, "attachments.not_found", "Not found", 404);
+            const baseMime = found.meta.mimeType.split(";")[0]!.trim().toLowerCase();
+            const isActive = ACTIVE_ATTACHMENT_MIMES.has(baseMime);
+            const body = Readable.toWeb(createReadStream(found.filePath)) as ReadableStream;
+            return new Response(body, {
+                status: 200,
+                headers: {
+                    "content-type": found.meta.mimeType,
+                    "content-length": String(found.meta.size),
+                    "content-disposition": `${isActive ? "attachment" : "inline"}; filename="${found.meta.name}"`,
+                    "cache-control": "private, max-age=86400",
+                    "x-content-type-options": "nosniff",
+                    ...(isActive ? { "content-security-policy": "sandbox" } : {}),
+                },
+            });
+        });
+
+        app.post("/api/webhooks/:channelId", async (c) => {
+            if (this.draining) return c.json({ ok: false, error: "daemon.draining" }, 503);
+            let body: unknown = {};
+            try {
+                const raw = await c.req.text();
+                body = raw.trim() ? JSON.parse(raw) : {};
+            } catch {
+                return c.json({ ok: false, error: "Invalid JSON webhook body" }, 400);
+            }
+            const headers: Record<string, string> = {};
+            c.req.raw.headers.forEach((v, k) => (headers[k.toLowerCase()] = v));
+            const res = await this.domains.channels.handleWebhook(
+                c.req.param("channelId"),
+                body,
+                headers,
+            );
+            return c.json(res, res.status as 200 | 202 | 400 | 401 | 404 | 409 | 503);
+        });
+
+        app.post("/api/callbacks/:callbackId", async (c: Context) => {
+            if (this.draining) return c.json({ ok: false, error: "daemon.draining" }, 503);
+            let payload: JsonValue | undefined;
+            try {
+                const raw = await c.req.text();
+                if (raw.trim()) payload = JSON.parse(raw) as JsonValue;
+            } catch {
+                return c.json({ ok: false, error: "Invalid JSON callback body" }, 400);
+            }
+            const secret = readCallbackSecret(c.req.raw.headers);
+            const res = this.domains.automation.handleCallback(
+                c.req.param("callbackId") ?? "",
+                payload,
+                secret ? { secret } : undefined,
+            );
+            return c.json(res, res.status as 200 | 202 | 400 | 401 | 404 | 409 | 503);
+        });
+
+        app.get("*", (c) => this.serveWebStatic(c.req.raw));
+        return app;
+    }
+
+    private async serveWebStatic(req: Request): Promise<Response> {
+        const prefix = normalizePrefix(req.headers.get("x-forwarded-prefix"));
+        const relPath = resolvedPath(new URL(req.url).pathname, prefix);
+        if (
+            relPath.startsWith("/api/") ||
+            relPath === "/rpc" ||
+            relPath.startsWith("/ws/") ||
+            relPath.startsWith("/mcp/")
+        ) {
+            return new Response(
+                JSON.stringify({ error: { code: "http.not_found", message: "Not found" } }),
+                { status: 404, headers: { "content-type": "application/json" } },
+            );
+        }
+        if (!this.webDistDir || !existsSync(this.webDistDir)) {
+            return new Response(
+                JSON.stringify({
+                    error: { code: "web_dist.missing", message: "Web UI bundle not found" },
+                }),
+                { status: 404, headers: { "content-type": "application/json" } },
+            );
+        }
+
+        const rootDir = resolve(this.webDistDir);
+        const trimmed = relPath.replace(/^\/+/u, "");
+        if (trimmed) {
+            const candidate = resolve(rootDir, trimmed);
+            const rel = relative(rootDir, candidate);
+            if (!rel.startsWith("..") && !rel.startsWith(sep)) {
+                const info = await stat(candidate).catch(() => undefined);
+                if (info?.isFile()) {
+                    const ext = extname(candidate).toLowerCase();
+                    const mime = MIME_BY_EXT[ext] ?? "application/octet-stream";
+                    const buf = await readFile(candidate);
+                    return new Response(
+                        ext === ".html" ? injectBaseHref(buf.toString("utf8"), prefix) : buf,
+                        {
+                            status: 200,
+                            headers: {
+                                "content-type": mime,
+                                "cache-control":
+                                    ext !== ".html" && trimmed.startsWith("assets/")
+                                        ? "public, max-age=31536000, immutable"
+                                        : "no-cache",
+                            },
+                        },
+                    );
+                }
+            }
+        }
+
+        try {
+            this.cachedIndexHtml ??= await readFile(join(rootDir, "index.html"), "utf8");
+            return new Response(injectBaseHref(this.cachedIndexHtml, prefix), {
+                status: 200,
+                headers: {
+                    "content-type": "text/html; charset=utf-8",
+                    "cache-control": "no-cache",
+                },
+            });
+        } catch {
+            return new Response("index.html not found", { status: 404 });
+        }
+    }
+
+    // ─── WebSocket Upgrades (`/rpc` & `/ws/terminal`) ────────────────────────
+
+    private handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
+        if (this.closed) return rejectUpgrade(socket, 503, "Service Unavailable");
+        const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
+        if (this.token) {
+            const provided = extractGatewayToken(req.headers, url);
+            if (!provided || !safeTokenEquals(this.token, provided)) {
+                return rejectUpgrade(socket, 401, "Unauthorized");
+            }
+        } else if (!isAllowedLocalOrigin(req.headers.origin, req.headers.host)) {
+            return rejectUpgrade(socket, 403, "Forbidden origin");
+        }
+        const path = resolvedPath(url.pathname, req.headers["x-forwarded-prefix"]);
+        if (path === "/rpc") {
+            this.rpcWss.handleUpgrade(req, socket, head, (ws) => this.attachRpcSocket(ws));
+        } else if (path === "/ws/terminal") {
+            this.terminalWss.handleUpgrade(req, socket, head, (ws) => {
+                void this.attachTerminalSocket(ws, url);
+            });
+        } else {
+            rejectUpgrade(socket, 404, "Not Found");
+        }
+    }
+
+    private attachRpcSocket(ws: WebSocket): void {
+        this.rpcClients.add(ws);
+        const inflight = new Set<AbortController>();
+        this.rpcAbortBySocket.set(ws, inflight);
+        ws.on("close", () => {
+            this.rpcClients.delete(ws);
+            for (const ctrl of inflight) ctrl.abort();
+            inflight.clear();
+        });
+        ws.on("error", () => this.rpcClients.delete(ws));
+        ws.on("message", (raw) => void this.handleRpcMessage(ws, raw));
+    }
+
+    private async handleRpcMessage(ws: WebSocket, raw: unknown): Promise<void> {
+        let parsed: unknown;
+        try {
+            parsed = JSON.parse(decodeWsData(raw));
+        } catch {
+            return;
+        }
+        if (
+            typeof parsed !== "object" ||
+            parsed === null ||
+            Array.isArray(parsed) ||
+            (parsed as { type?: unknown }).type !== "req"
+        ) {
+            return;
+        }
+        const env = parsed as RpcRequestEnvelope;
+        if (typeof env.id !== "string" || typeof env.method !== "string") return;
+
+        const ctrl = new AbortController();
+        this.inflightRpc.add(ctrl);
+        const socketInflight = this.rpcAbortBySocket.get(ws);
+        socketInflight?.add(ctrl);
+
+        let response: RpcResponseEnvelope;
+        try {
+            const result = await this.routes.dispatch(env.method, env.params, {
+                signal: ctrl.signal,
+                requestId: env.id,
+            });
+            response = {
+                type: "res",
+                id: env.id,
+                ok: true,
+                ...(result !== undefined ? { result } : {}),
+            };
+        } catch (error) {
+            response = { type: "res", id: env.id, ok: false, error: toRpcErrorShape(error).error };
+        } finally {
+            socketInflight?.delete(ctrl);
+            this.inflightRpc.delete(ctrl);
+        }
+        safeWsSend(ws, JSON.stringify(response));
+    }
+
+    private broadcastRpc(envelope: ChangeEventEnvelope | TransientFrame): void {
+        if (this.rpcClients.size === 0) return;
+        const payload = JSON.stringify(envelope);
+        for (const ws of this.rpcClients) safeWsSend(ws, payload);
+    }
+
+    private async attachTerminalSocket(ws: WebSocket, url: URL): Promise<void> {
+        this.terminalClients.add(ws);
+        const abort = new AbortController();
+        let attachment: TerminalAttachment | undefined;
+        let closed = false;
+        const cleanup = () => {
+            closed = true;
+            this.terminalClients.delete(ws);
+            abort.abort();
+            try {
+                attachment?.close();
+            } catch {
+                // ignore
+            }
+        };
+        ws.on("close", cleanup);
+        ws.on("error", cleanup);
+
+        try {
+            const sid = url.searchParams.get("sessionId")?.trim() || undefined;
+            let instance = url.searchParams.get("instance")?.trim() || undefined;
+            let workspacePath = url.searchParams.get("workspace")?.trim() || undefined;
+            if (sid) {
+                const session = this.domains.sessions.getSession(sid);
+                const project = session ? this.domains.projects.get(session.projectId) : undefined;
+                const active = session?.activeThreadId
+                    ? this.domains.sessions.getThread(session.activeThreadId)
+                    : undefined;
+                instance ??= project?.instance;
+                workspacePath ??= active?.workspaceOverride?.path ?? project?.path;
+            }
+            const transport = await this.domains.workspace.openTerminalTransport(
+                instance ?? "local",
+                abort.signal,
+            );
+            if (closed) return;
+
+            let terminalId = url.searchParams.get("terminalId")?.trim() || undefined;
+            const rawGen = Number(url.searchParams.get("generation"));
+            let generation = Number.isSafeInteger(rawGen) ? rawGen : 0;
+            let version = 0;
+            let openedHere = false;
+            if (!terminalId) {
+                const opened = await transport.open({
+                    workspace: workspacePath ?? process.cwd(),
+                    cols: Math.max(20, Number(url.searchParams.get("cols")) || 120),
+                    rows: Math.max(5, Number(url.searchParams.get("rows")) || 32),
+                });
+                ({ terminalId, generation, version } = opened);
+                openedHere = true;
+            }
+            if (closed) {
+                if (openedHere) {
+                    await transport.kill({ terminalId, generation, version }).catch(() => {});
+                }
+                return;
+            }
+
+            attachment = await transport.attach({
+                terminalId,
+                generation,
+                fromSeq: Math.max(0, Number(url.searchParams.get("fromSeq")) || 0),
+            });
+            if (closed) {
+                attachment.close();
+                if (openedHere) {
+                    await transport.kill({ terminalId, generation, version }).catch(() => {});
+                }
+                return;
+            }
+
+            let clientSeq = 0;
+            ws.on("message", (raw) => {
+                if (!attachment) return;
+                let msg: Record<string, unknown>;
+                try {
+                    msg = JSON.parse(decodeWsData(raw)) as Record<string, unknown>;
+                } catch {
+                    return;
+                }
+                const kind = String(msg.type ?? msg.kind ?? "");
+                const seq =
+                    typeof msg.clientSeq === "number" && Number.isSafeInteger(msg.clientSeq)
+                        ? msg.clientSeq
+                        : ++clientSeq;
+                const id = { terminalId: terminalId!, generation, version };
+                if ((kind === "input" || kind === "data") && typeof msg.data === "string") {
+                    void attachment.sendInput(msg.data, { ...id, clientSeq: seq }).catch(() => {});
+                } else if (
+                    kind === "resize" &&
+                    typeof msg.cols === "number" &&
+                    typeof msg.rows === "number"
+                ) {
+                    void attachment
+                        .sendResize(msg.cols, msg.rows, { ...id, clientSeq: seq })
+                        .catch(() => {});
+                } else if (kind === "ack" && typeof msg.throughSeq === "number") {
+                    void attachment.ack(id, msg.throughSeq).catch(() => {});
+                } else if (kind === "control" && typeof msg.takeover === "boolean") {
+                    void attachment
+                        .sendControl?.(msg.takeover, { ...id, clientSeq: seq })
+                        .catch(() => {});
+                }
+            });
+
+            while (!closed && ws.readyState === WebSocket.OPEN) {
+                const msg = await attachment.next();
+                if (msg.kind === "seed" || msg.kind === "controlChanged") {
+                    version = msg.session.version;
+                }
+                safeWsSend(ws, serializeTerminalMessage(msg));
+                if (msg.kind === "closed" || msg.kind === "exit") break;
+            }
+            safeWsClose(ws, 1000, "terminal ended");
+        } catch (error) {
+            const code =
+                error instanceof ControlOfflineError
+                    ? "control.offline"
+                    : error instanceof RpcRouteError
+                      ? error.code
+                      : "terminal.unavailable";
+            const message =
+                error instanceof Error ? error.message : "DevShell terminal unavailable";
+            safeWsSend(ws, JSON.stringify({ kind: "error", code, message }));
+            safeWsSend(ws, JSON.stringify({ kind: "closed", error: { code, message } }));
+            safeWsClose(ws, 1011, message);
+        } finally {
+            cleanup();
+        }
+    }
+}

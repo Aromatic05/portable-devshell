@@ -1,19 +1,29 @@
 import { useSyncExternalStore } from "react";
+
 import { ZH } from "./i18n/zh.js";
 
-export type Locale = "en" | "zh-CN";
+export type Locale = "zh" | "en";
+export type I18nKey = string;
+export type I18nParams = Readonly<Record<string, string | number>>;
+export type Translator = (key: I18nKey, params?: I18nParams) => string;
+
 export const LOCALE_STORAGE_KEY = "devshell.harness.locale";
+
+export function normalizeLocale(raw: string | undefined): Locale {
+    if (!raw) return "zh";
+    return raw.toLowerCase().startsWith("en") ? "en" : "zh";
+}
 
 function detectLocale(): Locale {
     try {
         const stored = globalThis.localStorage?.getItem(LOCALE_STORAGE_KEY);
-        if (stored === "zh-CN" || stored === "en") return stored;
+        if (stored) return normalizeLocale(stored);
     } catch {
         // Ignore storage errors
     }
-    return typeof navigator !== "undefined" && navigator.language?.toLowerCase().startsWith("zh")
-        ? "zh-CN"
-        : "en";
+    return typeof navigator !== "undefined" && navigator.language?.toLowerCase().startsWith("en")
+        ? "en"
+        : "zh";
 }
 
 let currentLocale: Locale = detectLocale();
@@ -21,20 +31,27 @@ const listeners = new Set<() => void>();
 
 export const getLocale = (): Locale => currentLocale;
 
-export function setLocale(next: Locale): void {
-    if (next === currentLocale) return;
-    currentLocale = next;
+export function setModuleLocale(next: Locale | "zh-CN"): void {
+    const normalized = normalizeLocale(next);
+    if (normalized === currentLocale) return;
+    currentLocale = normalized;
     try {
-        globalThis.localStorage?.setItem(LOCALE_STORAGE_KEY, next);
+        globalThis.localStorage?.setItem(LOCALE_STORAGE_KEY, normalized);
     } catch {
         // Ignore storage errors
     }
-    if (typeof document !== "undefined") document.documentElement.lang = next;
+    if (typeof document !== "undefined") {
+        document.documentElement.lang = normalized === "zh" ? "zh-CN" : "en";
+    }
     for (const fn of listeners) fn();
 }
 
+export const setLocale = setModuleLocale;
+
 export function initLocale(): Locale {
-    if (typeof document !== "undefined") document.documentElement.lang = currentLocale;
+    if (typeof document !== "undefined") {
+        document.documentElement.lang = currentLocale === "zh" ? "zh-CN" : "en";
+    }
     return currentLocale;
 }
 
@@ -45,21 +62,26 @@ const subscribeLocale = (fn: () => void) => {
     };
 };
 
-type Translator = (key: string, params?: Record<string, string | number>) => string;
-const makeT =
-    (loc: Locale): Translator =>
-    (key, params) => {
-        const raw = loc === "zh-CN" ? (ZH[key] ?? key) : key;
-        return params
-            ? raw.replace(/\{(\w+)\}/gu, (_, k: string) => String(params[k] ?? `{${k}}`))
-            : raw;
-    };
+export function translate(locale: Locale, key: I18nKey, params?: I18nParams): string {
+    const raw = locale === "zh" ? (ZH[key] ?? key) : key;
+    if (!params) return raw;
+    return raw.replace(/\{(\w+)\}/gu, (_, k: string) =>
+        Object.prototype.hasOwnProperty.call(params, k) ? String(params[k]) : `{${k}}`,
+    );
+}
 
-const T_BY_LOCALE: Record<Locale, Translator> = { en: makeT("en"), "zh-CN": makeT("zh-CN") };
+const T_BY_LOCALE: Record<Locale, Translator> = {
+    zh: (key, params) => translate("zh", key, params),
+    en: (key, params) => translate("en", key, params),
+};
 
 export const t: Translator = (key, params) => T_BY_LOCALE[currentLocale](key, params);
 
-export function useI18n() {
+export function useI18n(): {
+    readonly locale: Locale;
+    readonly t: Translator;
+    readonly setLocale: (next: Locale | "zh-CN") => void;
+} {
     const locale = useSyncExternalStore(subscribeLocale, getLocale, getLocale);
-    return { locale, t: T_BY_LOCALE[locale], setLocale };
+    return { locale, t: T_BY_LOCALE[locale], setLocale: setModuleLocale };
 }

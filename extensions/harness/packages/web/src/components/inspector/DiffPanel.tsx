@@ -1,1097 +1,1134 @@
-import type { HarnessClient } from "@portable-devshell/harness-client-runtime";
-import type * as C from "@portable-devshell/harness-contracts";
+import { selectSessionWorkspace } from "@portable-devshell/harness-client-runtime";
+import type {
+    CheckpointInfo,
+    DiffComment,
+    GitDiffFile,
+    LinkedPr,
+} from "@portable-devshell/harness-contracts";
 import {
-    Fragment,
+    memo,
+    useCallback,
     useEffect,
     useMemo,
-    useRef,
     useState,
     type KeyboardEvent,
     type ReactNode,
 } from "react";
-import { buildSplitDiffRows, parseUnifiedPatch, type ParsedDiffLine } from "../../lib/format.js";
-import { useI18n } from "../../lib/i18n.js";
-import { inferLanguageFromPath, tokenizeLine } from "../../lib/syntax.js";
-import "../../styles/panels.css";
-import type { BadgeVariant } from "../ui/Badge.js";
-import * as Ic from "../ui/Icons.js";
-import { Textarea } from "../ui/Input.js";
-import { PopoverMenu, type PopoverMenuOption } from "../ui/PopoverMenu.js";
-import { Btn, ConfirmButton, CopyButton, Tag } from "../ui/Primitives.js";
 
-export type VcsBranchEntry = C.VcsBranchInfo;
+import {
+    useHarness,
+    useHarnessSelector,
+    useI18n,
+    useRunAction,
+} from "../../context/HarnessContext.js";
+import {
+    buildSplitDiffRows,
+    formatRelativeTime,
+    parseUnifiedPatch,
+    type ParsedDiffLine,
+} from "../../lib/format.js";
+import { highlightCodeHtml, sanitizeHtml } from "../../lib/markdown.js";
+import s from "../../styles/Inspector.module.css";
+import * as I from "../ui/Icons.js";
+import {
+    Btn,
+    ConfirmButton,
+    CopyButton,
+    IconBtn,
+    Input,
+    SegmentedControl,
+    SelectMenu,
+    Switch,
+    Tag,
+    Textarea,
+    type BadgeVariant,
+    type SelectMenuOption,
+} from "../ui/Primitives.js";
 
-export interface DiffPanelProps {
-    threadId?: string;
-    executionMode?: C.ExecutionMode;
-    client: HarnessClient;
-    files: readonly C.DiffFileRecord[];
-    comments: readonly C.DiffCommentRecord[];
-    vcsBranches?: readonly VcsBranchEntry[];
-    compareBaseRef?: string;
-    globalSettings?: C.GlobalSettings;
-    diffIgnoreWhitespace?: boolean;
-    onChangeCompareBaseRef?: (baseRef: string | undefined) => void;
-    onToggleDiffIgnoreWhitespace?: (ignore: boolean) => void;
-    onRefreshDiff: (threadId: string) => void;
-    onRefreshDiffAndVcs: (threadId: string) => void;
-    onSafe: <T>(p: Promise<T>) => Promise<T | void>;
+const MAX_INITIAL_DIFF_LINES = 400;
+
+const DIFF_STATUS_BADGE: Readonly<Record<GitDiffFile["status"], readonly [string, BadgeVariant]>> =
+    {
+        added: ["A", "emerald"],
+        untracked: ["U", "emerald"],
+        modified: ["M", "amber"],
+        deleted: ["D", "rose"],
+        renamed: ["R", "blue"],
+    };
+
+const DIFF_EXT: Readonly<Record<string, string>> = Object.fromEntries(
+    "ts,tsx:typescript|js,jsx:javascript|json:json|css:css|html,xml:xml|md:markdown|py:python|rs:rust|go:go|sh:bash|yml,yaml:yaml|toml:ini|sql:sql|c:c|cpp:cpp|java:java"
+        .split("|")
+        .flatMap((g) => {
+            const [exts, lang] = g.split(":");
+            return exts!.split(",").map((e) => [e, lang!]);
+        }),
+);
+
+function detectDiffLang(path: string): string | undefined {
+    const dot = path.lastIndexOf(".");
+    return dot > 0 ? DIFF_EXT[path.slice(dot + 1).toLowerCase()] : undefined;
 }
 
-const HEAD_REF = "__head__";
-const STATUS_META: Record<C.DiffFileRecord["status"], [string, BadgeVariant]> = {
-    added: ["A", "emerald"],
-    deleted: ["D", "rose"],
-    renamed: ["R", "violet"],
-    modified: ["M", "amber"],
-};
+function diffLineHtml(line: ParsedDiffLine, lang?: string): string {
+    const pfx =
+        line.kind === "add" || line.kind === "del" || line.kind === "context"
+            ? (line.content[0] ?? "")
+            : "";
+    return `${pfx}${highlightCodeHtml(pfx ? line.content.slice(1) : line.content, lang)}`;
+}
 
-function renderDiffCode(line: ParsedDiffLine, lang: string) {
-    if (line.kind === "hunk" || line.kind === "meta") return line.content;
-    const prefix = /^[+\- ]/u.test(line.content) ? line.content[0] : "";
-    const tokens = tokenizeLine(prefix ? line.content.slice(1) : line.content, lang);
+function DiffSection({
+    title,
+    count,
+    open,
+    onToggle,
+    children,
+}: {
+    readonly title: string;
+    readonly count: number;
+    readonly open: boolean;
+    readonly onToggle: () => void;
+    readonly children: ReactNode;
+}) {
     return (
-        <>
-            {prefix && <span className="diff-prefix">{prefix}</span>}
-            {tokens.map((t, i) =>
-                t.kind === "plain" ? (
-                    <Fragment key={i}>{t.value}</Fragment>
-                ) : (
-                    <span key={i} className={`tok-${t.kind}`}>
-                        {t.value}
-                    </span>
-                ),
-            )}
-        </>
+        <div className={s.diffCard}>
+            <button
+                type="button"
+                className={`${s.panelHead} ${s.rowBetween}`}
+                style={{ width: "100%" }}
+                onClick={onToggle}
+            >
+                <span className={s.rowLeft}>
+                    {open ? <I.ChevronDownIcon size={12} /> : <I.ChevronRightIcon size={12} />}
+                    <span className={s.title12}>{title}</span>
+                </span>
+                <Tag>{count}</Tag>
+            </button>
+            {open && <div className={s.diffCommitBar}>{children}</div>}
+        </div>
     );
 }
 
-const buildCommitDraft = (files: readonly C.DiffFileRecord[]): string => {
-    if (!files.length) return "";
-    const names = files.slice(0, 3).map((f) => f.path.split("/").pop() || f.path);
-    const verb = files.every((f) => f.status === "added")
-        ? "add"
-        : files.every((f) => f.status === "deleted")
-          ? "remove"
-          : "update";
-    return `chore: ${verb} ${files.length} ${files.length === 1 ? "file" : "files"} (${names.join(", ")}${files.length > 3 ? `, +${files.length - 3} more` : ""})`;
+interface DiffViewState {
+    readonly mode: "unified" | "split";
+    readonly baseRef: string;
+    readonly ignoreWs: boolean;
+    readonly wrap: boolean;
+    readonly collapsed: Readonly<Record<string, boolean>>;
+    readonly expandedFull: Readonly<Record<string, boolean>>;
+    readonly busy?: string;
+    readonly target?: {
+        readonly filePath: string;
+        readonly line: number;
+        readonly side?: "old" | "new";
+    };
+    readonly editId?: string;
+    readonly editBody: string;
+    readonly sendToAgent: boolean;
+    readonly sec: { readonly prs: boolean; readonly cp: boolean };
+}
+
+interface DiffExtrasState {
+    readonly branches: readonly string[];
+    readonly prs: readonly LinkedPr[];
+    readonly cps: readonly CheckpointInfo[];
+    readonly prTitle: string;
+    readonly prDraft: boolean;
+    readonly prUrl: string;
+    readonly cpNote: string;
+}
+
+const INIT_EXTRAS: DiffExtrasState = {
+    branches: [],
+    prs: [],
+    cps: [],
+    prTitle: "",
+    prDraft: false,
+    prUrl: "",
+    cpNote: "",
 };
 
-export function DiffPanel({
+/** Full Git Diff, Stage/Commit/Push, Branch Switcher, Inline Review Comments, PRs & Checkpoints panel. */
+export const DiffPanel = memo(function DiffPanel({
+    sessionId,
     threadId,
-    executionMode,
-    client,
-    files,
-    comments,
-    vcsBranches,
-    compareBaseRef,
-    globalSettings,
-    diffIgnoreWhitespace,
-    onChangeCompareBaseRef,
-    onToggleDiffIgnoreWhitespace,
-    onRefreshDiff,
-    onRefreshDiffAndVcs,
-    onSafe,
-}: DiffPanelProps) {
-    const { t } = useI18n();
-    const [selectedPath, setSelectedPath] = useState<string | undefined>(files[0]?.path);
-    const [viewMode, setViewMode] = useState<"unified" | "split">(() =>
-        globalSettings?.diffLayout === "split" ? "split" : "unified",
+    visible = true,
+}: {
+    readonly sessionId: string;
+    readonly threadId?: string;
+    readonly visible?: boolean;
+}) {
+    const { client } = useHarness();
+    const { proj, tid, diffUi, diffLayout, diffIgnoreWs, wordWrap } = useHarnessSelector(
+        (st) => {
+            const sess = st.server.sessions[sessionId];
+            return {
+                proj: sess ? st.server.projects[sess.projectId] : undefined,
+                tid: threadId ?? sess?.activeThreadId,
+                diffUi: selectSessionWorkspace(st, sessionId).diff,
+                diffLayout: st.server.settings.diffLayout,
+                diffIgnoreWs: st.server.settings.diffIgnoreWhitespace,
+                wordWrap: st.server.settings.wordWrap,
+            };
+        },
+        (a, b) =>
+            a.proj === b.proj &&
+            a.tid === b.tid &&
+            a.diffUi === b.diffUi &&
+            a.diffLayout === b.diffLayout &&
+            a.diffIgnoreWs === b.diffIgnoreWs &&
+            a.wordWrap === b.wordWrap,
     );
-    const [wordWrap, setWordWrap] = useState(() => globalSettings?.wordWrap ?? true);
-    const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
-    const [commentTarget, setCommentTarget] = useState<
-        { index: number; line: number } | undefined
-    >();
-    const [commentBody, setCommentBody] = useState("");
-    const [editId, setEditId] = useState<string | undefined>();
-    const [editBody, setEditBody] = useState("");
-    const [commitMsg, setCommitMsg] = useState("");
-    const [vcsBusy, setVcsBusy] = useState<string | undefined>();
-    const [feedback, setFeedback] = useState<
-        { kind: "success" | "error"; text: string } | undefined
-    >();
+    const { t } = useI18n();
+    const runAction = useRunAction();
 
-    const linesRef = useRef<HTMLDivElement | null>(null);
-    const commitRef = useRef<HTMLInputElement | null>(null);
-    const fbTimer = useRef<number | null>(null);
-    const mounted = useRef(true);
+    const [view, setView] = useState<DiffViewState>(() => ({
+        mode: diffLayout === "split" ? "split" : "unified",
+        baseRef: "",
+        ignoreWs: Boolean(diffIgnoreWs),
+        wrap: wordWrap !== false,
+        collapsed: {},
+        expandedFull: {},
+        editBody: "",
+        sendToAgent: true,
+        sec: { prs: false, cp: false },
+    }));
+    const [ex, setEx] = useState<DiffExtrasState>(INIT_EXTRAS);
 
-    useEffect(() => {
-        mounted.current = true;
-        return () => {
-            mounted.current = false;
-            if (fbTimer.current !== null) window.clearTimeout(fbTimer.current);
-        };
-    }, []);
-    useEffect(() => {
-        if (globalSettings?.diffLayout !== undefined)
-            setViewMode(globalSettings.diffLayout === "split" ? "split" : "unified");
-    }, [globalSettings?.diffLayout]);
-    useEffect(() => {
-        if (globalSettings?.wordWrap !== undefined) setWordWrap(globalSettings.wordWrap);
-    }, [globalSettings?.wordWrap]);
-    useEffect(() => {
-        if (!files.length) {
-            setSelectedPath(undefined);
-            return;
+    const pView = useCallback((p: Partial<DiffViewState>) => setView((v) => ({ ...v, ...p })), []);
+    const pEx = useCallback((p: Partial<DiffExtrasState>) => setEx((x) => ({ ...x, ...p })), []);
+    const pDiff = useCallback(
+        (diff: Partial<typeof diffUi>) => client.patchWorkspaceState(sessionId, { diff }),
+        [client, sessionId],
+    );
+    const flipSec = (k: keyof DiffViewState["sec"]) =>
+        setView((v) => ({ ...v, sec: { ...v.sec, [k]: !v.sec[k] } }));
+
+    const tgt = useMemo(() => ({ sessionId, ...(tid ? { threadId: tid } : {}) }), [sessionId, tid]);
+
+    const refresh = useCallback(async () => {
+        pView({ busy: "loading" });
+        try {
+            const diffReq = {
+                ...tgt,
+                ...(view.baseRef ? { baseRef: view.baseRef } : {}),
+                ...(view.ignoreWs ? { ignoreWhitespace: true } : {}),
+            };
+            const [status, files, comments, branches, prs, cps] = await Promise.all([
+                client.workspace.gitStatus(tgt).catch(() => undefined),
+                client.workspace.gitDiff(diffReq).catch(() => [] as GitDiffFile[]),
+                client.review.listComments({ sessionId }).catch(() => [] as DiffComment[]),
+                client.workspace.gitBranches(tgt).catch(() => [] as string[]),
+                client.review.listPrs({ sessionId }).catch(() => [] as LinkedPr[]),
+                client.workspace.listCheckpoints({ sessionId }).catch(() => [] as CheckpointInfo[]),
+            ]);
+            pDiff({ ...(status ? { status } : {}), files, comments });
+            pEx({ branches, prs, cps });
+        } finally {
+            setView((v) => (v.busy === "loading" ? { ...v, busy: undefined } : v));
         }
-        if (!selectedPath || !files.some((f) => f.path === selectedPath))
-            setSelectedPath(files[0].path);
-    }, [files, selectedPath]);
-    useEffect(() => {
-        setCommentTarget(undefined);
-        setCommentBody("");
-        setEditId(undefined);
-        setEditBody("");
-    }, [selectedPath, threadId]);
-    useEffect(() => {
-        setCollapsed(new Set());
-        setCommitMsg("");
-        setFeedback(undefined);
-    }, [threadId]);
+    }, [client, pDiff, pEx, pView, proj, sessionId, tgt, view.baseRef, view.ignoreWs]);
 
-    const compareOpts = useMemo<PopoverMenuOption[]>(() => {
-        const opts: PopoverMenuOption[] = [
+    useEffect(() => {
+        if (visible) void refresh();
+    }, [visible, refresh]);
+
+    const busy = async <T,>(tag: string, fn: () => Promise<T>, msg?: string) => {
+        pView({ busy: tag });
+        try {
+            return await runAction(fn, msg);
+        } finally {
+            setView((v) => (v.busy === tag ? { ...v, busy: undefined } : v));
+        }
+    };
+
+    const { status, files, comments } = diffUi;
+    const stagedCount = files.filter((f) => f.staged).length;
+    const openComments = comments.filter((c) => !c.resolved);
+
+    const branchOpts = useMemo<readonly SelectMenuOption[]>(() => {
+        const set = new Set(ex.branches);
+        if (status?.branch) set.add(status.branch);
+        return Array.from(set)
+            .sort((a, b) => a.localeCompare(b))
+            .map((b) => ({
+                value: b,
+                label: b,
+                ...(b === status?.branch ? { description: t("current branch") } : {}),
+            }));
+    }, [ex.branches, status?.branch, t]);
+
+    const baseOpts = useMemo<readonly SelectMenuOption[]>(
+        () => [
             {
-                value: HEAD_REF,
+                value: "",
                 label: t("Working tree (HEAD)"),
                 description: t("Uncommitted local changes"),
-                icon: <Ic.GitBranchIcon size={12} />,
             },
-        ];
-        const seen = new Set<string>();
-        for (const b of vcsBranches ?? []) {
-            if (seen.has(b.name)) continue;
-            seen.add(b.name);
-            opts.push({
-                value: b.name,
-                label: b.name,
-                description: b.current ? t("current branch") : b.remote ? t("remote") : t("local"),
-                icon: <Ic.GitBranchIcon size={12} />,
+            ...branchOpts,
+        ],
+        [branchOpts, t],
+    );
+
+    const switchBranch = async (branch: string) => {
+        if (
+            branch &&
+            branch !== status?.branch &&
+            (await busy("br", () => client.workspace.gitSwitchBranch({ ...tgt, branch })))?.ok
+        )
+            void refresh();
+    };
+    const stage = async (paths?: readonly string[]) => {
+        const msg = paths ? undefined : t("Staged all changes.");
+        if (
+            (
+                await busy(
+                    "st",
+                    () => client.workspace.gitStage({ ...tgt, ...(paths ? { paths } : {}) }),
+                    msg,
+                )
+            )?.ok
+        )
+            void refresh();
+    };
+    const unstage = async (paths?: readonly string[]) => {
+        const msg = paths ? undefined : t("Unstaged all changes.");
+        if (
+            (
+                await busy(
+                    "st",
+                    () => client.workspace.gitUnstage({ ...tgt, ...(paths ? { paths } : {}) }),
+                    msg,
+                )
+            )?.ok
+        )
+            void refresh();
+    };
+    const discard = async (path: string) => {
+        if (
+            (
+                await busy(
+                    "dc",
+                    () => client.workspace.gitDiscard({ ...tgt, paths: [path] }),
+                    t("Discarded changes."),
+                )
+            )?.ok
+        )
+            void refresh();
+    };
+    const genMsg = async () => {
+        const res = await busy("gen", () =>
+            client.workspace.generateCommitMessage({ ...tgt, staged: stagedCount > 0 }),
+        );
+        if (res?.message) pDiff({ commitMsg: res.message });
+    };
+    const commit = async () => {
+        const message = diffUi.commitMsg.trim();
+        if (!message) return;
+        if (
+            (
+                await busy(
+                    "cm",
+                    () => client.workspace.gitCommit({ ...tgt, message }),
+                    t("Changes committed."),
+                )
+            )?.sha
+        ) {
+            pDiff({ commitMsg: "" });
+            void refresh();
+        }
+    };
+    const push = async () => {
+        if (
+            (await busy("ps", () => client.workspace.gitPush(tgt), t("Pushed changes to remote.")))
+                ?.ok
+        )
+            void refresh();
+    };
+
+    const addComment = async (filePath: string, line: number, side?: "old" | "new") => {
+        const body = (diffUi.commentDraftByFile[filePath] ?? "").trim();
+        if (!body) return;
+        const msg = view.sendToAgent ? t("Sent review comments to agent") : undefined;
+        const created = await busy(
+            "cmt",
+            () =>
+                client.review.addComment({
+                    sessionId,
+                    filePath,
+                    lineStart: line,
+                    ...(side ? { side } : {}),
+                    body,
+                    sendToAgent: view.sendToAgent,
+                }),
+            msg,
+        );
+        if (created) {
+            pDiff({
+                comments: [...comments, created],
+                commentDraftByFile: { ...diffUi.commentDraftByFile, [filePath]: "" },
             });
+            pView({ target: undefined });
         }
-        if (compareBaseRef && !seen.has(compareBaseRef))
-            opts.push({
-                value: compareBaseRef,
-                label: compareBaseRef,
-                description: t("custom ref"),
-                icon: <Ic.GitBranchIcon size={12} />,
-            });
-        return opts;
-    }, [vcsBranches, compareBaseRef, t]);
-
-    const activeFile = useMemo(
-        () => files.find((f) => f.path === selectedPath) ?? files[0],
-        [files, selectedPath],
-    );
-    const activeLang = useMemo(
-        () => (activeFile ? inferLanguageFromPath(activeFile.path) : ""),
-        [activeFile],
-    );
-    const parsedLines = useMemo(
-        () => (activeFile ? parseUnifiedPatch(activeFile.patch) : []),
-        [activeFile],
-    );
-    const splitRows = useMemo(
-        () => (viewMode === "split" ? buildSplitDiffRows(parsedLines) : []),
-        [viewMode, parsedLines],
-    );
-    const unresolved = useMemo(() => comments.filter((c) => !c.resolved), [comments]);
-    const stagedCount = useMemo(() => files.filter((f) => f.staged).length, [files]);
-    const ignoreWs = diffIgnoreWhitespace ?? globalSettings?.diffIgnoreWhitespace ?? true;
-
-    const { byIndex, unmatched } = useMemo(() => {
-        const map = new Map<number, C.DiffCommentRecord[]>(),
-            newIdx = new Map<number, number>(),
-            delIdx = new Map<number, number>();
-        parsedLines.forEach((l, i) => {
-            if (
-                (l.kind === "add" || l.kind === "context") &&
-                l.newLine !== undefined &&
-                !newIdx.has(l.newLine)
-            )
-                newIdx.set(l.newLine, i);
-            else if (l.kind === "del" && l.oldLine !== undefined && !delIdx.has(l.oldLine))
-                delIdx.set(l.oldLine, i);
-        });
-        const extra: C.DiffCommentRecord[] = [];
-        for (const c of activeFile ? comments.filter((x) => x.filePath === activeFile.path) : []) {
-            const ti = newIdx.get(c.line) ?? delIdx.get(c.line);
-            if (ti === undefined) extra.push(c);
-            else map.set(ti, [...(map.get(ti) ?? []), c]);
+    };
+    const saveEdit = async (commentId: string) => {
+        const body = view.editBody.trim();
+        const upd = body
+            ? await runAction(() => client.review.updateComment({ commentId, body }))
+            : undefined;
+        if (upd) {
+            pDiff({ comments: comments.map((c) => (c.id === commentId ? upd : c)) });
+            pView({ editId: undefined, editBody: "" });
         }
-        return { byIndex: map, unmatched: extra };
-    }, [parsedLines, comments, activeFile]);
-
-    if (!threadId)
-        return (
-            <div className="empty-panel-state">
-                <Ic.FileDiffIcon size={16} />
-                <span>{t("Select a session to review file changes.")}</span>
-            </div>
+    };
+    const toggleResolve = async (c: DiffComment) => {
+        const upd = await runAction(() =>
+            client.review.updateComment({ commentId: c.id, resolved: !c.resolved }),
         );
-
-    const renderCompare = () =>
-        onChangeCompareBaseRef || vcsBranches?.length ? (
-            <PopoverMenu
-                className="diff-compare-menu"
-                ariaLabel={t("Compare diff against branch")}
-                value={compareBaseRef || HEAD_REF}
-                options={compareOpts}
-                disabled={!onChangeCompareBaseRef}
-                size="sm"
-                searchable={compareOpts.length > 6}
-                searchPlaceholder={t("Filter branches...")}
-                onChange={(v) => onChangeCompareBaseRef?.(v === HEAD_REF ? undefined : v)}
-            />
-        ) : null;
-
-    const renderFb = () =>
-        feedback ? (
-            <div
-                className={`diff-vcs-feedback diff-vcs-feedback--${feedback.kind}`}
-                role={feedback.kind === "error" ? "alert" : "status"}
-                data-testid="diff-vcs-feedback"
-            >
-                <span className="diff-vcs-feedback-text">{feedback.text}</span>
-                <button
-                    type="button"
-                    className="diff-vcs-feedback-close"
-                    aria-label={t("Dismiss message")}
-                    onClick={() => setFeedback(undefined)}
-                >
-                    <Ic.XIcon size={11} />
-                </button>
-            </div>
-        ) : null;
-
-    if (!files.length) {
-        return (
-            <div className="empty-panel-state">
-                <Ic.FileDiffIcon size={16} />
-                <span>
-                    {compareBaseRef
-                        ? t("No differences against {ref}.", { ref: compareBaseRef })
-                        : t("No file changes yet.")}
-                </span>
-                {renderFb()}
-                <div className="diff-empty-actions">
-                    {renderCompare()}
-                    {onToggleDiffIgnoreWhitespace && (
-                        <button
-                            type="button"
-                            className={`diff-toggle-btn${ignoreWs ? " diff-toggle-btn--active" : ""}`}
-                            aria-pressed={ignoreWs}
-                            onClick={() => onToggleDiffIgnoreWhitespace(!ignoreWs)}
-                        >
-                            <span>{t("Ignore WS")}</span>
-                        </button>
-                    )}
-                    <Btn
-                        icon={<Ic.RefreshIcon size={12} />}
-                        onClick={() => onRefreshDiff(threadId)}
-                    >
-                        {t("Refresh Diff")}
-                    </Btn>
-                </div>
-            </div>
+        if (upd) pDiff({ comments: comments.map((x) => (x.id === c.id ? upd : x)) });
+    };
+    const delComment = async (commentId: string) => {
+        if ((await runAction(() => client.review.deleteComment({ commentId })))?.deleted)
+            pDiff({ comments: comments.filter((c) => c.id !== commentId) });
+    };
+    const sendReview = async () => {
+        if (!tid || !openComments.length) return;
+        const prompt = openComments
+            .map((c) => `- ${c.filePath}:${c.lineStart} — ${c.body}`)
+            .join("\n");
+        await busy(
+            "rev",
+            () => client.threads.send({ threadId: tid, prompt }),
+            t("Sent review comments to agent"),
         );
-    }
-
-    const pushFb = (kind: "success" | "error", text: string) => {
-        if (!mounted.current) return;
-        setFeedback({ kind, text });
-        if (fbTimer.current !== null) {
-            window.clearTimeout(fbTimer.current);
-            fbTimer.current = null;
-        }
-        if (kind === "success")
-            fbTimer.current = window.setTimeout(() => {
-                if (mounted.current) setFeedback(undefined);
-                fbTimer.current = null;
-            }, 6000);
     };
 
-    const runVcs = async (
-        tag: string,
-        fn: () => Promise<C.VcsMutationResult>,
-        okFb: string,
-        errFb: string,
-        onOk?: (r: C.VcsMutationResult) => string | void,
-    ) => {
-        if (vcsBusy) return;
-        setVcsBusy(tag);
-        setFeedback(undefined);
-        try {
-            const res = await fn();
-            onRefreshDiffAndVcs(threadId);
-            const custom = res.ok ? onOk?.(res) : undefined;
-            pushFb(res.ok ? "success" : "error", custom || res.summary || (res.ok ? okFb : errFb));
-        } catch (err: unknown) {
-            pushFb("error", err instanceof Error ? err.message : String(err));
-        } finally {
-            if (mounted.current) setVcsBusy(undefined);
-        }
+    const linkPr = async () => {
+        const url = ex.prUrl.trim();
+        const pr = url
+            ? await busy("pr", () => client.review.linkPr({ sessionId, url }), t("PR linked"))
+            : undefined;
+        if (pr) pEx({ prUrl: "", prs: [...ex.prs, pr] });
     };
-
-    const toggleCollapse = (p: string) =>
-        setCollapsed((prev) => {
-            const n = new Set(prev);
-            if (n.has(p)) n.delete(p);
-            else n.add(p);
-            return n;
-        });
-    const allCollapsed = files.every((f) => collapsed.has(f.path));
-    const activeCollapsed = Boolean(activeFile && collapsed.has(activeFile.path));
-
-    const submitComment = (sendToAgent: boolean) => {
-        const body = commentBody.trim();
-        if (!activeFile || !commentTarget || !body) return;
-        void onSafe(
-            client.addDiffComment({
-                threadId,
-                filePath: activeFile.path,
-                line: commentTarget.line,
-                body,
-                sendToAgent,
-            }),
+    const createPr = async () => {
+        const title = ex.prTitle.trim();
+        const pr = title
+            ? await busy(
+                  "pr",
+                  () =>
+                      client.workspace.createPr({
+                          sessionId,
+                          title,
+                          ...(ex.prDraft ? { draft: true } : {}),
+                      }),
+                  t("Pull request created."),
+              )
+            : undefined;
+        if (pr) pEx({ prTitle: "", prDraft: false, prs: [pr, ...ex.prs] });
+    };
+    const refreshPr = async (pr: LinkedPr) => {
+        const upd = await busy(
+            "pr",
+            () => client.workspace.getPrStatus({ sessionId, prRef: pr.number ?? pr.url }),
+            t("PR status refreshed"),
         );
-        setCommentBody("");
-        setCommentTarget(undefined);
-        if (linesRef.current) linesRef.current.scrollLeft = 0;
+        if (upd) pEx({ prs: ex.prs.map((x) => (x.id === pr.id ? upd : x)) });
     };
-    const saveEdit = (cid: string) => {
-        if (!editBody.trim()) return;
-        void onSafe(client.editDiffComment(threadId, cid, editBody.trim()));
-        setEditId(undefined);
-        setEditBody("");
+    const unlinkPr = async (prId: string) => {
+        if ((await busy("pr", () => client.review.unlinkPr({ prId }), t("PR unlinked")))?.deleted)
+            pEx({ prs: ex.prs.filter((x) => x.id !== prId) });
     };
-    const onCommentKey = (
-        e: KeyboardEvent<HTMLTextAreaElement>,
-        onSave: () => void,
-        onCancel: () => void,
-    ) => {
-        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-        if (e.key === "Escape") {
-            e.preventDefault();
-            e.stopPropagation();
-            onCancel();
-        } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-            e.preventDefault();
-            onSave();
-        }
+    const createCp = async () => {
+        const message = ex.cpNote.trim();
+        const cp = await busy(
+            "cp",
+            () => client.workspace.createCheckpoint({ sessionId, ...(message ? { message } : {}) }),
+            t("Checkpoint created"),
+        );
+        if (cp) pEx({ cpNote: "", cps: [cp, ...ex.cps] });
+    };
+    const restoreCp = async (ref: string) => {
+        if (
+            (
+                await busy(
+                    "cp",
+                    () => client.workspace.restoreCheckpoint({ sessionId, ref }),
+                    t("Restored checkpoint {ref}", { ref }),
+                )
+            )?.restored
+        )
+            void refresh();
     };
 
-    const renderCommentEditor = (opts: {
-        rows: number;
-        ariaLabel: string;
-        placeholder?: string;
-        value: string;
-        onChange: (v: string) => void;
-        onCancel: () => void;
-        onSubmit: () => void;
-        actionsClass: string;
-        extraActions?: ReactNode;
-        submitLabel: string;
-        submitIcon?: ReactNode;
-    }) => (
-        <>
-            <Textarea
-                rows={opts.rows}
-                autoFocus
-                aria-label={opts.ariaLabel}
-                placeholder={opts.placeholder}
-                value={opts.value}
-                onChange={(e) => opts.onChange(e.target.value)}
-                onKeyDown={(e) => onCommentKey(e, opts.onSubmit, opts.onCancel)}
-            />
-            <div className={opts.actionsClass}>
-                <Btn variant="ghost" onClick={opts.onCancel}>
-                    {t("Cancel")}
-                </Btn>
-                {opts.extraActions}
-                <Btn
-                    variant="primary"
-                    icon={opts.submitIcon}
-                    disabled={!opts.value.trim()}
-                    onClick={opts.onSubmit}
-                >
-                    {opts.submitLabel}
-                </Btn>
-            </div>
-        </>
-    );
-
-    const renderComment = (c: C.DiffCommentRecord) => (
-        <div
-            key={c.id}
-            className={`diff-comment-thread${c.resolved ? " diff-comment-thread--resolved" : ""}`}
-        >
-            <div className="diff-comment-meta">
-                <div className="diff-comment-meta-left">
-                    <Ic.MessageSquareIcon size={11} />
-                    <span className="mono tabular-nums">L{c.line}</span>
-                    <Tag variant={c.resolved ? "emerald" : "blue"}>
-                        {c.resolved ? t("resolved") : t("review note")}
+    const renderComment = (c: DiffComment) => (
+        <div key={c.id} className={s.commentBox}>
+            <div className={s.rowBetween}>
+                <div className={s.rowLeft}>
+                    <Tag variant="blue" mono>
+                        {t("Line {n}", { n: c.lineStart })}
                     </Tag>
+                    {c.resolved && <Tag variant="emerald">{t("resolved")}</Tag>}
                 </div>
-                <div className="diff-comment-actions">
-                    {editId !== c.id && (
-                        <button
-                            type="button"
-                            className="diff-comment-icon-btn"
-                            aria-label={t("Edit comment")}
-                            title={t("Edit comment")}
-                            onClick={() => {
-                                setEditId(c.id);
-                                setEditBody(c.body);
-                            }}
-                        >
-                            <Ic.PencilIcon size={11} />
-                        </button>
-                    )}
-                    <button
-                        type="button"
-                        className="diff-comment-icon-btn diff-comment-icon-btn--danger"
-                        aria-label={t("Delete comment")}
-                        title={t("Delete comment")}
-                        onClick={() => void onSafe(client.deleteDiffComment(threadId, c.id))}
+                <div className={s.inlineActions}>
+                    <IconBtn label={t("Resolve")} onClick={() => void toggleResolve(c)}>
+                        <I.CheckIcon size={12} />
+                    </IconBtn>
+                    <IconBtn
+                        label={t("Edit comment")}
+                        onClick={() => pView({ editId: c.id, editBody: c.body })}
                     >
-                        <Ic.TrashIcon size={11} />
-                    </button>
-                    <button
-                        type="button"
-                        className="diff-resolve-btn"
-                        aria-pressed={c.resolved}
-                        onClick={() =>
-                            void onSafe(client.resolveDiffComment(threadId, c.id, !c.resolved))
-                        }
-                    >
-                        <Ic.CheckIcon size={11} />
-                        <span>{c.resolved ? t("Reopen") : t("Resolve")}</span>
-                    </button>
+                        <I.PencilIcon size={11} />
+                    </IconBtn>
+                    <ConfirmButton
+                        iconOnly
+                        icon={<I.TrashIcon size={11} />}
+                        ariaLabel={t("Delete comment")}
+                        onConfirm={() => void delComment(c.id)}
+                    />
                 </div>
             </div>
-            {editId === c.id ? (
-                <div className="diff-comment-edit-box">
-                    {renderCommentEditor({
-                        rows: 2,
-                        ariaLabel: t("Edit diff review comment"),
-                        value: editBody,
-                        onChange: setEditBody,
-                        onCancel: () => {
-                            setEditId(undefined);
-                            setEditBody("");
-                        },
-                        onSubmit: () => saveEdit(c.id),
-                        actionsClass: "diff-comment-edit-actions",
-                        submitLabel: t("Update"),
-                    })}
+            {view.editId === c.id ? (
+                <div className={s.colGap4}>
+                    <Textarea
+                        value={view.editBody}
+                        onChange={(e) => pView({ editBody: e.target.value })}
+                    />
+                    <div className={s.inlineActions}>
+                        <Btn
+                            size="xs"
+                            variant="ghost"
+                            onClick={() => pView({ editId: undefined, editBody: "" })}
+                        >
+                            {t("Cancel")}
+                        </Btn>
+                        <Btn size="xs" variant="primary" onClick={() => void saveEdit(c.id)}>
+                            {t("Save")}
+                        </Btn>
+                    </div>
                 </div>
             ) : (
-                <div className="diff-comment-text">{c.body}</div>
+                <div className={s.text115}>{c.body}</div>
             )}
         </div>
     );
 
-    const renderCommentBox = (line: number) => (
-        <div className="diff-comment-box" data-testid="diff-comment-box">
-            <div className="diff-comment-box-label">
-                {t("Review comment on")}{" "}
-                <code className="mono">
-                    {activeFile?.path}:{line}
-                </code>
+    const renderComposer = (filePath: string, line: number, side?: "old" | "new") => {
+        const draft = diffUi.commentDraftByFile[filePath] ?? "";
+        const setDraft = (val: string) =>
+            pDiff({ commentDraftByFile: { ...diffUi.commentDraftByFile, [filePath]: val } });
+        const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                e.preventDefault();
+                void addComment(filePath, line, side);
+            } else if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                pView({ target: undefined });
+            }
+        };
+        return (
+            <div className={s.commentBox} data-testid="diff-comment-composer">
+                <div className={s.metaLine}>
+                    <span>{t("Review comment on")}</span>
+                    <span className={s.mono}>{filePath}</span>
+                    <Tag variant="blue" mono>
+                        {t("Line {n}", { n: line })}
+                    </Tag>
+                </div>
+                <Textarea
+                    autoFocus
+                    value={draft}
+                    placeholder={t("Write review feedback... (⌘Enter to send, Esc to cancel)")}
+                    onChange={(e) => setDraft(e.target.value)}
+                    onKeyDown={onKey}
+                />
+                <div className={s.rowBetween}>
+                    <Switch
+                        checked={view.sendToAgent}
+                        onChange={(sendToAgent) => pView({ sendToAgent })}
+                        label={t("Also send to agent")}
+                    />
+                    <div className={s.inlineActions}>
+                        <Btn size="xs" variant="ghost" onClick={() => pView({ target: undefined })}>
+                            {t("Cancel")}
+                        </Btn>
+                        <Btn
+                            size="xs"
+                            variant="primary"
+                            disabled={!draft.trim()}
+                            onClick={() => void addComment(filePath, line, side)}
+                        >
+                            {t("Submit")}
+                        </Btn>
+                    </div>
+                </div>
             </div>
-            {renderCommentEditor({
-                rows: 3,
-                ariaLabel: t("Diff review comment"),
-                placeholder: t("Write review feedback... (⌘Enter to send, Esc to cancel)"),
-                value: commentBody,
-                onChange: setCommentBody,
-                onCancel: () => {
-                    setCommentTarget(undefined);
-                    setCommentBody("");
-                },
-                onSubmit: () => submitComment(true),
-                actionsClass: "diff-comment-box-actions",
-                extraActions: (
-                    <Btn disabled={!commentBody.trim()} onClick={() => submitComment(false)}>
-                        {t("Save")}
-                    </Btn>
-                ),
-                submitLabel: t("Send to Agent"),
-                submitIcon: <Ic.SendIcon size={11} />,
-            })}
-        </div>
-    );
-
-    const toggleLine = (index: number, line?: number) => {
-        if (line === undefined) return;
-        setCommentTarget((p) => (p?.index === index ? undefined : { index, line }));
-        setCommentBody("");
+        );
     };
 
-    return (
-        <div className="diff-panel" data-testid="diff-panel">
-            <div className="diff-toolbar diff-toolbar--extended">
-                <div className="diff-toolbar-left">
-                    <div
-                        className="segmented-control"
-                        role="group"
-                        aria-label={t("Diff view mode")}
-                    >
-                        {(["unified", "split"] as const).map((m) => (
-                            <button
-                                key={m}
-                                type="button"
-                                className={`segmented-btn${viewMode === m ? " segmented-btn--active" : ""}`}
-                                onClick={() => setViewMode(m)}
-                            >
-                                {m === "unified" ? t("Unified") : t("Split")}
-                            </button>
-                        ))}
-                    </div>
-                    {renderCompare()}
-                </div>
-                <div className="diff-toolbar-right">
-                    {unresolved.length > 0 && (
-                        <Btn
-                            variant="primary"
-                            icon={<Ic.SendIcon size={11} />}
-                            className="diff-send-review-btn"
-                            testId="diff-send-review-btn"
-                            onClick={() =>
-                                void onSafe(
-                                    client.sendMessage({
-                                        threadId,
-                                        mode: "followUp",
-                                        executionMode: executionMode ?? "local-hybrid",
-                                        message: [
-                                            "Please address the following diff review comments:",
-                                            ...unresolved.map(
-                                                (c) => `- \`${c.filePath}:${c.line}\`: ${c.body}`,
-                                            ),
-                                        ].join("\n"),
-                                    }),
-                                )
-                            }
-                        >
-                            {t("Send Review ({count})", { count: unresolved.length })}
-                        </Btn>
-                    )}
-                    {(
-                        [
-                            [
-                                "ws",
-                                t("Ignore WS"),
-                                ignoreWs,
-                                undefined,
-                                () => onToggleDiffIgnoreWhitespace?.(!ignoreWs),
-                            ],
-                            [
-                                "wrap",
-                                t("Wrap"),
-                                wordWrap,
-                                t("Toggle word wrap"),
-                                () => setWordWrap((p) => !p),
-                            ],
-                            [
-                                "collapse",
-                                allCollapsed ? t("Expand All") : t("Collapse All"),
-                                undefined,
-                                allCollapsed ? t("Expand all files") : t("Collapse all files"),
-                                () =>
-                                    setCollapsed(
-                                        allCollapsed
-                                            ? new Set()
-                                            : new Set(files.map((f) => f.path)),
-                                    ),
-                            ],
-                        ] as const
-                    ).map(([k, label, active, aria, onClick]) => (
-                        <button
-                            key={k}
-                            type="button"
-                            className={`diff-toggle-btn${active ? " diff-toggle-btn--active" : ""}`}
-                            aria-pressed={active}
-                            aria-label={aria}
-                            onClick={onClick}
-                        >
-                            <span>{label}</span>
-                        </button>
-                    ))}
-                    <Btn
-                        variant="ghost"
-                        icon={<Ic.RefreshIcon size={12} />}
-                        aria-label={t("Refresh diff")}
-                        onClick={() => onRefreshDiff(threadId)}
-                    >
-                        {t("Refresh")}
-                    </Btn>
-                </div>
-            </div>
+    const renderFile = (file: GitDiffFile, fileIdx: number) => {
+        const fileKey = `${file.path}:${file.staged ? "s" : "u"}`;
+        const isCol = view.collapsed[fileKey] ?? (files.length > 3 && fileIdx > 0);
+        const fileCmts = comments.filter((c) => c.filePath === file.path);
+        const toggleCol = () => pView({ collapsed: { ...view.collapsed, [fileKey]: !isCol } });
+        const toggleStage = () => void (file.staged ? unstage([file.path]) : stage([file.path]));
+        const [statusCode, statusVariant] = DIFF_STATUS_BADGE[file.status] ?? ["M", "neutral"];
 
-            <div className="diff-git-bar" data-testid="diff-git-bar">
-                <div className="diff-git-bar-top">
-                    <div className="diff-git-bar-status">
-                        <Ic.GitBranchIcon size={12} />
-                        <span className="tabular-nums">
-                            {stagedCount > 0
-                                ? t("{staged}/{total} staged", {
-                                      staged: stagedCount,
-                                      total: files.length,
-                                  })
-                                : t(
-                                      files.length === 1
-                                          ? "{count} file changed"
-                                          : "{count} files changed",
-                                      { count: files.length },
-                                  )}
-                        </span>
-                    </div>
-                    <div className="diff-git-bar-actions">
-                        {(
-                            [
-                                [
-                                    "stage-all",
-                                    "secondary",
-                                    Boolean(vcsBusy) || stagedCount === files.length,
-                                    vcsBusy === "stage-all" ? t("Staging...") : t("Stage All"),
-                                    () =>
-                                        void runVcs(
-                                            "stage-all",
-                                            () => client.stageThreadChanges(threadId),
-                                            t("Staged all changes."),
-                                            t("Failed to stage changes."),
-                                        ),
-                                ],
-                                [
-                                    "gen-msg",
-                                    "ghost",
-                                    Boolean(vcsBusy),
-                                    vcsBusy === "gen-msg" ? t("Generating...") : t("AI Commit Msg"),
-                                    () => {
-                                        if (vcsBusy) return;
-                                        setVcsBusy("gen-msg");
-                                        setFeedback(undefined);
-                                        void client
-                                            .generateCommitMessage(threadId)
-                                            .then(
-                                                (r) => r?.message?.trim(),
-                                                () => "",
-                                            )
-                                            .then((msg) => {
-                                                if (!mounted.current) return;
-                                                setCommitMsg(msg || buildCommitDraft(files));
-                                                commitRef.current?.focus();
-                                                setVcsBusy(undefined);
-                                            });
-                                    },
-                                    <Ic.SparklesIcon key="s" size={11} />,
-                                    "diff-ai-commit-btn",
-                                ],
-                                [
-                                    "push",
-                                    "ghost",
-                                    Boolean(vcsBusy),
-                                    vcsBusy === "push" ? t("Pushing...") : t("Push"),
-                                    () =>
-                                        void runVcs(
-                                            "push",
-                                            () => client.pushThreadChanges(threadId),
-                                            t("Pushed changes to remote."),
-                                            t("Failed to push changes."),
-                                        ),
-                                    undefined,
-                                    "diff-push-btn",
-                                ],
-                                [
-                                    "pr",
-                                    "ghost",
-                                    Boolean(vcsBusy),
-                                    vcsBusy === "pr" ? t("Creating PR...") : t("Create PR"),
-                                    () =>
-                                        void runVcs(
-                                            "pr",
-                                            () => client.createPullRequest(threadId),
-                                            t("Pull request created."),
-                                            t("Failed to create pull request."),
-                                            (r) =>
-                                                r.prUrl
-                                                    ? `${r.summary || "PR created"} · ${r.prUrl}`
-                                                    : undefined,
-                                        ),
-                                    undefined,
-                                    "diff-create-pr-btn",
-                                ],
-                            ] as readonly (readonly [
-                                string,
-                                "secondary" | "ghost",
-                                boolean,
-                                string,
-                                () => void,
-                                ReactNode?,
-                                string?,
-                            ])[]
-                        ).map(([k, variant, disabled, label, onClick, icon, testId]) => (
-                            <Btn
-                                key={k}
-                                variant={variant}
-                                icon={icon}
-                                testId={testId}
-                                disabled={disabled}
-                                onClick={onClick}
-                            >
-                                {label}
-                            </Btn>
-                        ))}
-                    </div>
-                </div>
-                <form
-                    className="diff-commit-form"
-                    onSubmit={(e) => {
-                        e.preventDefault();
-                        if (!commitMsg.trim()) return;
-                        void runVcs(
-                            "commit",
-                            () =>
-                                client.commitThreadChanges(
-                                    threadId,
-                                    commitMsg.trim(),
-                                    stagedCount === 0,
-                                ),
-                            t("Changes committed."),
-                            t("Commit failed."),
-                            (r) => {
-                                if (mounted.current) setCommitMsg("");
-                                const h = r.commitHash?.slice(0, 7);
-                                return h
-                                    ? r.summary.includes(h)
-                                        ? r.summary
-                                        : `Committed ${h}${r.summary ? ` · ${r.summary}` : ""}`
-                                    : undefined;
-                            },
-                        );
-                    }}
-                >
-                    <input
-                        ref={commitRef}
-                        type="text"
-                        className="ui-input ui-input--sm diff-commit-input"
-                        aria-label={t("Commit message")}
-                        placeholder={t("Commit message...")}
-                        value={commitMsg}
-                        disabled={Boolean(vcsBusy)}
-                        onChange={(e) => setCommitMsg(e.target.value)}
-                    />
+        const shown = new Set<string>();
+        let body: ReactNode = null;
+        if (!isCol) {
+            const lang = detectDiffLang(file.path);
+            const parsedAll = file.patch ? parseUnifiedPatch(file.patch) : [];
+            const isCapped =
+                !view.expandedFull[fileKey] && parsedAll.length > MAX_INITIAL_DIFF_LINES;
+            const parsed = isCapped ? parsedAll.slice(0, MAX_INITIAL_DIFF_LINES) : parsedAll;
+            const byLine = new Map<number, DiffComment[]>();
+            for (const c of fileCmts)
+                byLine.set(c.lineStart, [...(byLine.get(c.lineStart) ?? []), c]);
+            const openCmt = (line: number, side?: "old" | "new") => {
+                pDiff({ commentLineByFile: { ...diffUi.commentLineByFile, [file.path]: line } });
+                pView({ target: { filePath: file.path, line, ...(side ? { side } : {}) } });
+            };
+            const wrapSt = view.wrap
+                ? undefined
+                : ({ whiteSpace: "pre", wordBreak: "normal" } as const);
+            const showAllBtn = isCapped ? (
+                <div className={s.emptyPanelState} style={{ padding: "8px 12px" }}>
                     <Btn
-                        type="submit"
-                        variant="primary"
-                        className="diff-commit-submit-btn"
-                        disabled={Boolean(vcsBusy) || !commitMsg.trim()}
-                        icon={
-                            vcsBusy === "commit" ? (
-                                <span className="diff-spinner" aria-hidden="true" />
-                            ) : (
-                                <Ic.CheckIcon size={11} />
-                            )
+                        size="xs"
+                        variant="secondary"
+                        onClick={() =>
+                            pView({ expandedFull: { ...view.expandedFull, [fileKey]: true } })
                         }
                     >
-                        {vcsBusy === "commit" ? t("Committing...") : t("Commit")}
+                        {t("Show all ({count})", { count: parsedAll.length })}
                     </Btn>
-                </form>
-                {renderFb()}
-            </div>
+                </div>
+            ) : null;
 
-            <div className="diff-file-list" aria-label={t("Changed files")}>
-                {files.map((f) => {
-                    const [letter, variant] = STATUS_META[f.status];
-                    const active = f.path === activeFile?.path;
-                    const fc = comments.filter((c) => c.filePath === f.path).length;
-                    return (
-                        <div
-                            key={f.path}
-                            className={`diff-file-row${active ? " diff-file-row--active" : ""}`}
-                        >
-                            <button
-                                type="button"
-                                className={`diff-file-btn${active ? " diff-file-btn--active" : ""}`}
-                                onClick={() => {
-                                    if (active && collapsed.has(f.path)) toggleCollapse(f.path);
-                                    setSelectedPath(f.path);
-                                }}
-                            >
-                                <div className="diff-file-btn-left">
-                                    <Tag variant={variant} mono>
-                                        {letter}
-                                    </Tag>
-                                    <span className="diff-file-path" dir="ltr" title={f.path}>
-                                        {f.path}
-                                    </span>
-                                    {f.staged && <Tag variant="emerald">{t("Staged")}</Tag>}
-                                </div>
-                                <div className="diff-stats tabular-nums">
-                                    {fc > 0 && (
-                                        <Tag variant="blue" mono>
-                                            {fc}
-                                        </Tag>
-                                    )}
-                                    <span className="diff-add-stat">+{f.additions}</span>
-                                    <span className="diff-del-stat">-{f.deletions}</span>
-                                </div>
-                            </button>
-                            <div className="diff-file-row-actions">
-                                <CopyButton
-                                    text={f.path}
-                                    label={t("Copy {path}", { path: f.path })}
-                                    title={t("Copy file path")}
-                                    iconOnly
-                                    className="diff-file-copy-btn"
-                                />
-                                <button
-                                    type="button"
-                                    className="diff-file-action-btn"
-                                    disabled={Boolean(vcsBusy)}
-                                    onClick={() =>
-                                        void runVcs(
-                                            `${f.staged ? "unstage" : "stage"}:${f.path}`,
-                                            () =>
-                                                f.staged
-                                                    ? client.unstageThreadChanges(threadId, [
-                                                          f.path,
-                                                      ])
-                                                    : client.stageThreadChanges(threadId, [f.path]),
-                                            `${f.staged ? "Unstaged" : "Staged"} ${f.path}.`,
-                                            `Failed to ${f.staged ? "unstage" : "stage"} ${f.path}.`,
-                                        )
-                                    }
-                                >
-                                    {vcsBusy === `${f.staged ? "unstage" : "stage"}:${f.path}`
-                                        ? "..."
-                                        : f.staged
-                                          ? t("Unstage")
-                                          : t("Stage")}
-                                </button>
-                                <ConfirmButton
-                                    label={t("Discard")}
-                                    confirmLabel={
-                                        vcsBusy === `discard:${f.path}`
-                                            ? t("Discarding...")
-                                            : t("Confirm discard?")
-                                    }
-                                    className="diff-file-action-btn diff-file-action-btn--danger"
-                                    confirmWrapClass="diff-file-discard-confirm"
-                                    confirmClassName="diff-file-action-btn diff-file-action-btn--confirm"
-                                    cancelClassName="diff-file-action-btn diff-file-action-btn--cancel"
-                                    cancelAriaLabel={t("Cancel discard")}
-                                    cancelIcon={<Ic.XIcon size={10} />}
-                                    disabled={Boolean(vcsBusy)}
-                                    resetKey={`${threadId}:${f.path}`}
-                                    onConfirm={() =>
-                                        runVcs(
-                                            `discard:${f.path}`,
-                                            () => client.discardThreadChanges(threadId, [f.path]),
-                                            `Discarded changes in ${f.path}.`,
-                                            `Failed to discard ${f.path}.`,
-                                        )
-                                    }
-                                />
-                            </div>
-                        </div>
-                    );
-                })}
-            </div>
-
-            {activeFile && (
-                <div className="diff-viewer">
-                    <div className="diff-viewer-header" dir="ltr">
-                        <div className="diff-viewer-header-left">
-                            <button
-                                type="button"
-                                className="diff-collapse-btn"
-                                aria-expanded={!activeCollapsed}
-                                aria-label={
-                                    activeCollapsed
-                                        ? `Expand ${activeFile.path}`
-                                        : `Collapse ${activeFile.path}`
-                                }
-                                onClick={() => toggleCollapse(activeFile.path)}
-                            >
-                                {activeCollapsed ? (
-                                    <Ic.ChevronRightIcon size={12} />
-                                ) : (
-                                    <Ic.ChevronDownIcon size={12} />
-                                )}
-                            </button>
-                            <span className="diff-viewer-filename" title={activeFile.path}>
-                                {activeFile.path}
-                            </span>
-                        </div>
-                        <div className="diff-viewer-header-right">
-                            <CopyButton
-                                text={activeFile.path}
-                                label={t("Copy file path")}
-                                iconOnly
-                                className="diff-copy-btn"
-                            />
-                        </div>
-                    </div>
-                    {activeCollapsed ? (
-                        <button
-                            type="button"
-                            className="diff-collapsed-notice"
-                            onClick={() => toggleCollapse(activeFile.path)}
-                        >
-                            {t("Diff collapsed (+{add} -{del}) · Click to expand", {
-                                add: activeFile.additions,
-                                del: activeFile.deletions,
-                            })}
-                        </button>
-                    ) : !parsedLines.length ? (
-                        <div className="diff-empty-patch">
-                            {t("Patch preview unavailable (+{add} -{del}).", {
-                                add: activeFile.additions,
-                                del: activeFile.deletions,
-                            })}
-                        </div>
-                    ) : viewMode === "split" ? (
-                        <div
-                            ref={linesRef}
-                            className={`diff-lines diff-lines--split${wordWrap ? " diff-lines--wrap" : ""}`}
-                            dir="ltr"
-                            data-testid="diff-split-view"
-                        >
-                            <div className="diff-split-inner">
-                                {splitRows.map((row, ri) => {
-                                    if (row.kind === "hunk" || row.kind === "meta")
-                                        return (
+            body = !parsed.length ? (
+                <div className={s.emptyPanelState} style={{ padding: 12 }}>
+                    {t("Patch preview unavailable (+{add} -{del}).", {
+                        add: file.additions,
+                        del: file.deletions,
+                    })}
+                </div>
+            ) : view.mode === "split" ? (
+                <div className={s.diffLines}>
+                    <table className={s.diffSplitTable}>
+                        <tbody>
+                            {buildSplitDiffRows(parsed).map((row, idx) => {
+                                if (row.kind !== "pair")
+                                    return (
+                                        <tr key={idx} className={s.diffHunk}>
+                                            <td colSpan={4}>{row.hunkLine?.content}</td>
+                                        </tr>
+                                    );
+                                const l = row.left?.line,
+                                    r = row.right?.line;
+                                const rLine = r?.commentLine ?? l?.commentLine;
+                                const lc = rLine ? byLine.get(rLine) : undefined;
+                                lc?.forEach((c) => shown.add(c.id));
+                                const showComp =
+                                    rLine !== undefined &&
+                                    view.target?.filePath === file.path &&
+                                    view.target.line === rLine;
+                                return (
+                                    <tr key={idx}>
+                                        <td
+                                            className={`${s.diffSplitNum}${l?.kind === "del" ? ` ${s.diffDel}` : ""}`}
+                                            onClick={() =>
+                                                l?.commentLine && openCmt(l.commentLine, "old")
+                                            }
+                                        >
+                                            {l?.oldLine ?? ""}
+                                        </td>
+                                        <td
+                                            className={l?.kind === "del" ? s.diffDel : undefined}
+                                            style={wrapSt}
+                                            dangerouslySetInnerHTML={{
+                                                __html: sanitizeHtml(
+                                                    l ? diffLineHtml(l, lang) : "",
+                                                ),
+                                            }}
+                                        />
+                                        <td
+                                            className={`${s.diffSplitNum}${r?.kind === "add" ? ` ${s.diffAdd}` : ""}`}
+                                            onClick={() =>
+                                                r?.commentLine && openCmt(r.commentLine, "new")
+                                            }
+                                        >
+                                            {r?.newLine ?? ""}
+                                        </td>
+                                        <td
+                                            className={r?.kind === "add" ? s.diffAdd : undefined}
+                                            style={wrapSt}
+                                        >
                                             <div
-                                                key={`sh-${ri}`}
-                                                className={`diff-split-hunk${row.kind === "meta" ? " diff-split-meta" : ""}`}
-                                            >
-                                                {row.hunkLine?.content ?? ""}
-                                            </div>
-                                        );
-                                    const rowComms = [
-                                        ...(row.left ? (byIndex.get(row.left.index) ?? []) : []),
-                                        ...(row.right && row.right.index !== row.left?.index
-                                            ? (byIndex.get(row.right.index) ?? [])
-                                            : []),
-                                    ];
-                                    const activeC =
-                                        commentTarget &&
-                                        (commentTarget.index === row.left?.index ||
-                                            commentTarget.index === row.right?.index)
-                                            ? commentTarget
-                                            : undefined;
-                                    return (
-                                        <Fragment key={`sr-${ri}`}>
-                                            <div className="diff-split-row">
-                                                {[row.left, row.right].map((cell, side) => (
-                                                    <button
-                                                        key={side}
-                                                        type="button"
-                                                        disabled={
-                                                            !cell ||
-                                                            cell.line.commentLine === undefined
-                                                        }
-                                                        className={`diff-split-cell${!cell ? " diff-split-cell--empty" : side === 0 && cell.line.kind === "del" ? " diff-line--del" : side === 1 && cell.line.kind === "add" ? " diff-line--add" : ""}`}
-                                                        onClick={() =>
-                                                            cell &&
-                                                            toggleLine(
-                                                                cell.index,
-                                                                cell.line.commentLine,
-                                                            )
-                                                        }
-                                                    >
-                                                        <span className="diff-line-num tabular-nums">
-                                                            {side === 0
-                                                                ? (cell?.line.oldLine ?? "")
-                                                                : (cell?.line.newLine ?? "")}
-                                                        </span>
-                                                        <span className="diff-line-code">
-                                                            {cell
-                                                                ? renderDiffCode(
-                                                                      cell.line,
-                                                                      activeLang,
-                                                                  )
-                                                                : ""}
-                                                        </span>
-                                                    </button>
-                                                ))}
-                                            </div>
-                                            {rowComms.map(renderComment)}
-                                            {activeC && renderCommentBox(activeC.line)}
-                                        </Fragment>
-                                    );
-                                })}
+                                                dangerouslySetInnerHTML={{
+                                                    __html: sanitizeHtml(
+                                                        r ? diffLineHtml(r, lang) : "",
+                                                    ),
+                                                }}
+                                            />
+                                            {lc?.map(renderComment)}
+                                            {showComp &&
+                                                renderComposer(file.path, rLine, view.target?.side)}
+                                        </td>
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
+                    {showAllBtn}
+                </div>
+            ) : (
+                <div className={s.diffLines}>
+                    {parsed.map((line, idx) => {
+                        const cls =
+                            line.kind === "add"
+                                ? s.diffAdd
+                                : line.kind === "del"
+                                  ? s.diffDel
+                                  : line.kind === "hunk" || line.kind === "meta"
+                                    ? s.diffHunk
+                                    : "";
+                        const cLine = line.commentLine;
+                        const lc = cLine ? byLine.get(cLine) : undefined;
+                        lc?.forEach((c) => shown.add(c.id));
+                        const showComp =
+                            cLine !== undefined &&
+                            view.target?.filePath === file.path &&
+                            view.target.line === cLine;
+                        const click = () =>
+                            cLine && openCmt(cLine, line.kind === "del" ? "old" : "new");
+                        const html =
+                            line.kind === "hunk" || line.kind === "meta"
+                                ? highlightCodeHtml(line.content)
+                                : diffLineHtml(line, lang);
+                        return (
+                            <div key={idx}>
+                                <div
+                                    className={`${s.diffLine}${cls ? ` ${cls}` : ""}`}
+                                    style={wrapSt}
+                                >
+                                    <button
+                                        type="button"
+                                        className={s.diffGutter}
+                                        title={cLine ? t("Diff review comment") : undefined}
+                                        onClick={click}
+                                    >
+                                        {line.oldLine ?? ""}
+                                    </button>
+                                    <button type="button" className={s.diffGutter} onClick={click}>
+                                        {line.newLine ?? ""}
+                                    </button>
+                                    <span
+                                        className={s.flex1}
+                                        dangerouslySetInnerHTML={{ __html: html }}
+                                    />
+                                </div>
+                                {lc?.map(renderComment)}
+                                {showComp && renderComposer(file.path, cLine, view.target?.side)}
                             </div>
+                        );
+                    })}
+                    {showAllBtn}
+                </div>
+            );
+        }
+
+        const orphans = !isCol ? fileCmts.filter((c) => !shown.has(c.id)) : [];
+        return (
+            <div key={fileKey} className={s.diffCard}>
+                <div className={`${s.diffFileHeader}${isCol ? "" : ` ${s.diffFileHeaderOpen}`}`}>
+                    <button type="button" className={`${s.rowLeft} ${s.flex1}`} onClick={toggleCol}>
+                        {isCol ? <I.ChevronRightIcon size={12} /> : <I.ChevronDownIcon size={12} />}
+                        <Tag variant={statusVariant} mono>
+                            {statusCode}
+                        </Tag>
+                        <span className={s.diffFilePath} dir="ltr" title={file.path}>
+                            {file.path}
+                        </span>
+                    </button>
+                    <div className={s.inlineActions}>
+                        {file.staged && <Tag variant="emerald">{t("Staged")}</Tag>}
+                        {fileCmts.length > 0 && isCol && (
+                            <Tag variant="blue">{fileCmts.length}</Tag>
+                        )}
+                        <span className={s.diffStatAdd}>+{file.additions}</span>
+                        <span className={s.diffStatDel}>-{file.deletions}</span>
+                        {!view.baseRef && (
+                            <>
+                                <Btn size="xs" variant="ghost" onClick={toggleStage}>
+                                    {t(file.staged ? "Unstage" : "Stage")}
+                                </Btn>
+                                <ConfirmButton
+                                    size="xs"
+                                    variant="ghost"
+                                    label={t("Discard")}
+                                    confirmLabel={t("Confirm discard?")}
+                                    onConfirm={() => void discard(file.path)}
+                                />
+                            </>
+                        )}
+                        <CopyButton iconOnly text={file.path} ariaLabel={t("Copy file path")} />
+                    </div>
+                </div>
+                {body}
+                {orphans.length > 0 && (
+                    <div className={s.colGap4}>
+                        <div className={s.sectionSubhead} style={{ padding: "4px 10px" }}>
+                            {t("Additional comments ({count})", { count: orphans.length })}
                         </div>
-                    ) : (
-                        <div
-                            ref={linesRef}
-                            className={`diff-lines${wordWrap ? " diff-lines--wrap" : ""}`}
-                            dir="ltr"
-                        >
-                            <div className="diff-lines-inner">
-                                {parsedLines.map((line, i) => {
-                                    const nonInter = line.kind === "hunk" || line.kind === "meta";
-                                    const aria =
-                                        nonInter || line.commentLine === undefined
-                                            ? line.kind === "meta"
-                                                ? "Diff metadata"
-                                                : "Diff hunk header"
-                                            : line.kind === "add"
-                                              ? `Comment on added line ${line.commentLine}`
-                                              : line.kind === "del"
-                                                ? `Comment on deleted line ${line.commentLine}`
-                                                : `Comment on line ${line.commentLine}`;
-                                    return (
-                                        <Fragment key={`${activeFile.path}-${i}`}>
-                                            <button
-                                                type="button"
-                                                className={`diff-line${line.kind !== "context" ? ` diff-line--${line.kind}` : ""}`}
-                                                disabled={nonInter}
-                                                aria-label={aria}
-                                                onClick={() =>
-                                                    !nonInter && toggleLine(i, line.commentLine)
-                                                }
-                                            >
-                                                <span className="diff-line-num tabular-nums">
-                                                    {line.oldLine ?? ""}
-                                                </span>
-                                                <span className="diff-line-num tabular-nums">
-                                                    {line.newLine ?? ""}
-                                                </span>
-                                                <span className="diff-line-add-btn">
-                                                    {nonInter ? "" : "+"}
-                                                </span>
-                                                <span className="diff-line-code">
-                                                    {renderDiffCode(line, activeLang)}
-                                                </span>
-                                            </button>
-                                            {(byIndex.get(i) ?? []).map(renderComment)}
-                                            {!nonInter &&
-                                                line.commentLine !== undefined &&
-                                                commentTarget?.index === i &&
-                                                renderCommentBox(line.commentLine)}
-                                        </Fragment>
-                                    );
-                                })}
-                            </div>
-                        </div>
-                    )}
-                    {!activeCollapsed && unmatched.length > 0 && (
-                        <div className="diff-unmatched-footer">
-                            <div className="diff-unmatched-title">
-                                {t("Additional comments ({count})", { count: unmatched.length })}
-                            </div>
-                            {unmatched.map(renderComment)}
-                        </div>
+                        {orphans.map(renderComment)}
+                    </div>
+                )}
+            </div>
+        );
+    };
+
+    const setAllCol = (col: boolean) =>
+        pView({
+            collapsed: Object.fromEntries(
+                files.map((f) => [`${f.path}:${f.staged ? "s" : "u"}`, col]),
+            ),
+        });
+    const modeOpts = [
+        { value: "unified" as const, label: t("Unified") },
+        { value: "split" as const, label: t("Split") },
+    ];
+    const branchTrig = (
+        <span className="h-select-val">
+            <I.GitBranchIcon size={12} />
+            <span className="h-ellipsis h-mono">{status?.branch ?? "HEAD"}</span>
+        </span>
+    );
+
+    return (
+        <section className={s.flexColFill} data-testid="sheet-diff-panel">
+            <div className={s.diffTabs}>
+                <div className={s.rowLeft}>
+                    <SegmentedControl
+                        value={view.mode}
+                        ariaLabel={t("Diff view mode")}
+                        options={modeOpts}
+                        onChange={(mode) => {
+                            pView({ mode });
+                            if (mode === "split") client.setSheetState(sessionId, { wide: true });
+                        }}
+                    />
+                    {status?.isRepo && branchOpts.length > 0 && (
+                        <SelectMenu
+                            value={status.branch ?? ""}
+                            options={branchOpts}
+                            ariaLabel={t("Switch git branch")}
+                            searchPlaceholder={t("Filter branches...")}
+                            searchable
+                            triggerContent={branchTrig}
+                            onChange={(b) => void switchBranch(b)}
+                        />
                     )}
                 </div>
+                <div className={s.inlineActions}>
+                    <Btn
+                        size="xs"
+                        variant={view.ignoreWs ? "primary" : "ghost"}
+                        onClick={() => pView({ ignoreWs: !view.ignoreWs })}
+                    >
+                        {t("Ignore WS")}
+                    </Btn>
+                    <IconBtn
+                        label={t("Toggle word wrap")}
+                        variant={view.wrap ? "secondary" : "ghost"}
+                        onClick={() => pView({ wrap: !view.wrap })}
+                    >
+                        <I.WrapTextIcon size={12} />
+                    </IconBtn>
+                    {files.length > 0 && (
+                        <>
+                            <Btn size="xs" variant="ghost" onClick={() => setAllCol(false)}>
+                                {t("Expand All")}
+                            </Btn>
+                            <Btn size="xs" variant="ghost" onClick={() => setAllCol(true)}>
+                                {t("Collapse All")}
+                            </Btn>
+                        </>
+                    )}
+                    <IconBtn label={t("Refresh diff")} onClick={() => void refresh()}>
+                        <I.RefreshIcon size={12} />
+                    </IconBtn>
+                </div>
+            </div>
+
+            <div className={s.toolbar}>
+                <span className={s.muted11}>{t("Base")}</span>
+                <SelectMenu
+                    value={view.baseRef}
+                    options={baseOpts}
+                    ariaLabel={t("Compare diff against branch")}
+                    searchPlaceholder={t("Filter branches...")}
+                    searchable
+                    onChange={(baseRef) => pView({ baseRef })}
+                />
+                {status?.isRepo && !view.baseRef && (
+                    <>
+                        <Tag variant="neutral">
+                            {t("{staged}/{total} staged", {
+                                staged: stagedCount,
+                                total: files.length,
+                            })}
+                        </Tag>
+                        {files.length > 0 && (
+                            <>
+                                <Btn
+                                    size="xs"
+                                    variant="secondary"
+                                    disabled={Boolean(view.busy)}
+                                    onClick={() => void stage()}
+                                >
+                                    {t("Stage All")}
+                                </Btn>
+                                {stagedCount > 0 && (
+                                    <Btn
+                                        size="xs"
+                                        variant="ghost"
+                                        disabled={Boolean(view.busy)}
+                                        onClick={() => void unstage()}
+                                    >
+                                        {t("Unstage all")}
+                                    </Btn>
+                                )}
+                            </>
+                        )}
+                    </>
+                )}
+                {openComments.length > 0 && tid && (
+                    <Btn
+                        size="xs"
+                        variant="primary"
+                        icon={<I.MessageSquareIcon size={11} />}
+                        onClick={() => void sendReview()}
+                    >
+                        {t("Send Review ({count})", { count: openComments.length })}
+                    </Btn>
+                )}
+            </div>
+
+            {status?.isRepo && !view.baseRef && (
+                <div className={s.diffCommitBar}>
+                    <div className={s.rowGap6}>
+                        <Input
+                            size="sm"
+                            className={s.flex1}
+                            value={diffUi.commitMsg}
+                            aria-label={t("Commit message")}
+                            placeholder={t("Commit message...")}
+                            onChange={(e) => pDiff({ commitMsg: e.target.value })}
+                        />
+                        <Btn
+                            size="xs"
+                            variant="secondary"
+                            icon={<I.SparklesIcon size={11} />}
+                            disabled={Boolean(view.busy) || !files.length}
+                            onClick={() => void genMsg()}
+                        >
+                            {t(view.busy === "gen" ? "Generating..." : "AI Commit Msg")}
+                        </Btn>
+                    </div>
+                    <div className={s.rowBetween}>
+                        <div className={s.metaLine}>
+                            {status.ahead ? <Tag variant="blue">↑{status.ahead}</Tag> : null}
+                            {status.behind ? <Tag variant="amber">↓{status.behind}</Tag> : null}
+                        </div>
+                        <div className={s.inlineActions}>
+                            <Btn
+                                size="xs"
+                                variant="primary"
+                                icon={<I.SendIcon size={11} />}
+                                disabled={!diffUi.commitMsg.trim() || Boolean(view.busy)}
+                                onClick={() => void commit()}
+                            >
+                                {t(view.busy === "cm" ? "Committing..." : "Commit")}
+                            </Btn>
+                            <Btn
+                                size="xs"
+                                variant="secondary"
+                                disabled={Boolean(view.busy)}
+                                onClick={() => void push()}
+                            >
+                                {t(view.busy === "ps" ? "Pushing..." : "Push")}
+                            </Btn>
+                        </div>
+                    </div>
+                </div>
             )}
-        </div>
+
+            <div className={s.scrollArea}>
+                {view.busy === "loading" && !files.length ? (
+                    <div className={s.emptyPanelState}>
+                        <span className={s.spinner} aria-hidden="true" /> {t("Loading...")}
+                    </div>
+                ) : status && !status.isRepo ? (
+                    <div className={s.emptyPanelState}>{t("No git repo")}</div>
+                ) : !files.length ? (
+                    <div className={s.emptyPanelState}>
+                        {view.baseRef
+                            ? t("No differences against {ref}.", { ref: view.baseRef })
+                            : t("No file changes yet.")}
+                    </div>
+                ) : (
+                    files.map(renderFile)
+                )}
+
+                <DiffSection
+                    title={t("Pull Requests")}
+                    count={ex.prs.length}
+                    open={view.sec.prs}
+                    onToggle={() => flipSec("prs")}
+                >
+                    {ex.prs.map((pr) => (
+                        <div key={pr.id} className={s.deviceRow}>
+                            <div className={s.colFlex1}>
+                                <a
+                                    href={pr.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className={`${s.rowLeft} ${s.title12}`}
+                                >
+                                    <span className={s.ellipsis}>
+                                        {pr.number ? `#${pr.number} ` : ""}
+                                        {pr.title || pr.url}
+                                    </span>
+                                    <I.ArrowUpRightIcon size={11} />
+                                </a>
+                                <div className={s.metaLine}>
+                                    <Tag
+                                        variant={
+                                            pr.state === "merged"
+                                                ? "violet"
+                                                : pr.state === "open"
+                                                  ? "emerald"
+                                                  : "neutral"
+                                        }
+                                    >
+                                        {pr.state}
+                                    </Tag>
+                                    {pr.headBranch && (
+                                        <span className={s.mono}>
+                                            {pr.headBranch}
+                                            {pr.baseBranch ? ` → ${pr.baseBranch}` : ""}
+                                        </span>
+                                    )}
+                                </div>
+                            </div>
+                            <div className={s.inlineActions}>
+                                <IconBtn label={t("Refresh")} onClick={() => void refreshPr(pr)}>
+                                    <I.RefreshIcon size={11} />
+                                </IconBtn>
+                                <ConfirmButton
+                                    iconOnly
+                                    icon={<I.TrashIcon size={11} />}
+                                    ariaLabel={t("Unlink PR")}
+                                    onConfirm={() => void unlinkPr(pr.id)}
+                                />
+                            </div>
+                        </div>
+                    ))}
+                    <div className={s.rowGap6}>
+                        <Input
+                            size="sm"
+                            className={s.flex1}
+                            value={ex.prUrl}
+                            placeholder={t("Paste existing PR URL to link...")}
+                            onChange={(e) => pEx({ prUrl: e.target.value })}
+                        />
+                        <Btn
+                            size="xs"
+                            variant="secondary"
+                            icon={<I.LinkIcon size={11} />}
+                            disabled={!ex.prUrl.trim() || Boolean(view.busy)}
+                            onClick={() => void linkPr()}
+                        >
+                            {t("Link")}
+                        </Btn>
+                    </div>
+                    <div className={s.rowGap6}>
+                        <Input
+                            size="sm"
+                            className={s.flex1}
+                            value={ex.prTitle}
+                            placeholder={t("PR title...")}
+                            onChange={(e) => pEx({ prTitle: e.target.value })}
+                        />
+                        <Switch
+                            checked={ex.prDraft}
+                            onChange={(prDraft) => pEx({ prDraft })}
+                            label={t("Draft PR")}
+                        />
+                        <Btn
+                            size="xs"
+                            variant="primary"
+                            disabled={!ex.prTitle.trim() || Boolean(view.busy)}
+                            onClick={() => void createPr()}
+                        >
+                            {t(view.busy === "pr" ? "Creating PR..." : "Create PR")}
+                        </Btn>
+                    </div>
+                </DiffSection>
+
+                <DiffSection
+                    title={t("Checkpoints")}
+                    count={ex.cps.length}
+                    open={view.sec.cp}
+                    onToggle={() => flipSec("cp")}
+                >
+                    <div className={s.rowGap6}>
+                        <Input
+                            size="sm"
+                            className={s.flex1}
+                            value={ex.cpNote}
+                            placeholder={t("Checkpoint note (optional)...")}
+                            onChange={(e) => pEx({ cpNote: e.target.value })}
+                        />
+                        <Btn
+                            size="xs"
+                            variant="secondary"
+                            icon={<I.PlusIcon size={11} />}
+                            disabled={Boolean(view.busy)}
+                            onClick={() => void createCp()}
+                        >
+                            {t("Create")}
+                        </Btn>
+                    </div>
+                    {!ex.cps.length ? (
+                        <div className={s.muted11}>{t("No checkpoints yet.")}</div>
+                    ) : (
+                        ex.cps.map((cp) => (
+                            <div key={cp.ref} className={s.deviceRow}>
+                                <div className={s.colFlex1}>
+                                    <span className={`${s.title12} ${s.ellipsis}`}>
+                                        {cp.message || cp.ref}
+                                    </span>
+                                    <span className={s.metaLine}>
+                                        <span className={s.mono}>{cp.ref}</span>
+                                        <span>{formatRelativeTime(cp.createdAt)}</span>
+                                    </span>
+                                </div>
+                                <ConfirmButton
+                                    size="xs"
+                                    variant="secondary"
+                                    icon={<I.RotateCcwIcon size={11} />}
+                                    label={t("Restore")}
+                                    confirmLabel={t("Confirm Restore")}
+                                    onConfirm={() => void restoreCp(cp.ref)}
+                                />
+                            </div>
+                        ))
+                    )}
+                </DiffSection>
+            </div>
+        </section>
     );
-}
+});

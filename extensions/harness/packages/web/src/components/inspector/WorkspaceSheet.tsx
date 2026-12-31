@@ -1,858 +1,526 @@
-import type {
-    HarnessClient,
-    TerminalExecResponse,
-} from "@portable-devshell/harness-client-runtime";
-import type * as C from "@portable-devshell/harness-contracts";
 import {
-    lazy,
-    Suspense,
+    selectSessionSheet,
+    selectSessionWorkspace,
+    selectThreadTimeline,
+} from "@portable-devshell/harness-client-runtime";
+import type {
+    AssistantMessageItem,
+    ListeningPortEntry,
+} from "@portable-devshell/harness-contracts";
+import {
+    memo,
+    useCallback,
     useEffect,
-    useMemo,
     useRef,
     useState,
-    type KeyboardEvent,
-    type ReactNode,
+    type FormEvent,
+    type PointerEvent,
 } from "react";
+
 import {
-    buildThreadTree,
-    flattenThreadTree,
-    formatBackgroundStatusLabel,
-    formatDriverLabel,
-    formatElapsedDuration,
-    formatRelativeTime,
-    formatTimeShort,
-    getBackgroundStatusDotClass,
-    getBackgroundStatusTagVariant,
-    getRunStateDotClass,
-    isThreadActiveRunState,
-} from "../../lib/format.js";
-import { useI18n } from "../../lib/i18n.js";
-import "../../styles/panels.css";
-import * as Ic from "../ui/Icons.js";
-import { Textarea } from "../ui/Input.js";
-import {
-    Btn,
-    ConfirmButton,
-    Dot,
-    IconBtn,
-    Tag,
-    useAsyncAction,
-    useEscapeGuard,
-    useThreadSubagentActivity,
-} from "../ui/Primitives.js";
+    useHarness,
+    useHarnessSelector,
+    useI18n,
+    useRunAction,
+} from "../../context/HarnessContext.js";
+import { clamp } from "../../lib/format.js";
+import s from "../../styles/Inspector.module.css";
+import { Composer } from "../chat/Composer.js";
+import { ThreadPane } from "../chat/ThreadPane.js";
+import * as I from "../ui/Icons.js";
+import { Btn, ConfirmButton, Dot, IconBtn, Tag } from "../ui/Primitives.js";
+import { DiffPanel } from "./DiffPanel.js";
+import { SubagentsPanel } from "./SubagentsPanel.js";
+import { TasksPanel } from "./TasksPanel.js";
 import { WorkspaceFilesTab } from "./WorkspaceFilesTab.js";
 
-const LazyDiffPanel = lazy(() => import("./DiffPanel.js").then((m) => ({ default: m.DiffPanel })));
-const LazyTerminalDrawer = lazy(() =>
-    import("./TerminalDrawer.js").then((m) => ({ default: m.TerminalDrawer })),
-);
+type SheetMode = "diff" | "files" | "tasks" | "subagents" | "side-chat" | "browser";
 
-export type WorkspacePanelKind =
-    "launcher" | "browser" | "terminal" | "files" | "diff" | "devices" | "subagents" | "side-chat";
-export interface WorkspaceTab {
-    id: string;
-    kind: WorkspacePanelKind;
-}
-export interface SideChatMessage {
-    readonly id: string;
-    readonly role: "user" | "assistant" | "system";
-    readonly text: string;
-    readonly createdAt?: string;
-}
+const BASE_MODES = [
+    ["diff", "Diff", I.FileDiffIcon],
+    ["files", "Files", I.FileIcon],
+    ["tasks", "Tasks", I.TerminalIcon],
+    ["subagents", "Subagents", I.BotIcon],
+    ["side-chat", "Side Chat", I.MessageSquareIcon],
+] as const;
 
-export interface WorkspaceSheetProps {
-    open: boolean;
-    tabs: readonly WorkspaceTab[];
-    activeTabId: string;
-    wide: boolean;
-    client: HarnessClient;
-    activeThread?: C.ThreadRecord;
-    activeProject?: C.ProjectRecord;
-    allThreads: readonly C.ThreadRecord[];
-    activeItems?: readonly C.StepItem[];
-    activeTurns?: readonly C.TurnRecord[];
-    drivers: readonly C.DriverStatusEntry[];
-    instances: readonly C.InstanceStatusEntry[];
-    controlConnected: boolean;
-    diffFiles: readonly C.DiffFileRecord[];
-    diffComments: readonly C.DiffCommentRecord[];
-    globalSettings?: C.GlobalSettings;
-    diffIgnoreWhitespace?: boolean;
-    terminalWsUrl?: string;
-    terminalToken?: string;
-    vcsBranches?: readonly C.VcsBranchInfo[];
-    compareBaseRef?: string;
-    sideThreads?: readonly C.ThreadRecord[];
-    requestedFilePath?: string;
-    requestedFileLine?: number;
-    onConsumeRequestedFile?: () => void;
-    onSelectTab: (tabId: string) => void;
-    onAddLauncherTab: () => void;
-    onOpenPanelInActiveTab: (kind: Exclude<WorkspacePanelKind, "launcher">) => void;
-    onCloseTab: (tabId: string) => void;
-    onToggleWide: () => void;
-    onCloseSheet: () => void;
-    onSelectThread: (threadId: string) => void;
-    onOpenNewThread: (projectId?: string) => void;
-    onToggleDiffIgnoreWhitespace?: (ignore: boolean) => void;
-    onChangeCompareBaseRef?: (baseRef: string | undefined) => void;
-    onRefreshDiffAndVcs: (threadId: string) => void;
-    onRefreshDiff: (threadId: string) => void;
-    onSendSideChat: (message: string, sideThreadId?: string) => Promise<void>;
-    onCopyPath?: (path: string) => void;
-    onInsertMention?: (ref: string) => void;
-    onSafe: <T>(p: Promise<T>) => Promise<T | void>;
+const BROWSER_MODE = ["browser", "Browser", I.GlobeIcon] as const;
+
+function resolveSheetMode(kind: string | undefined): SheetMode {
+    if (
+        kind === "diff" ||
+        kind === "files" ||
+        kind === "tasks" ||
+        kind === "subagents" ||
+        kind === "side-chat" ||
+        kind === "browser"
+    ) {
+        return kind;
+    }
+    return "diff";
 }
 
-const PANELS: Record<WorkspacePanelKind, [string, (s: number) => ReactNode]> = {
-    launcher: ["New Tab", (s) => <Ic.PlusIcon size={s} />],
-    browser: ["Browser", (s) => <Ic.GlobeIcon size={s} />],
-    terminal: ["Terminal", (s) => <Ic.TerminalIcon size={s} />],
-    files: ["Files", (s) => <Ic.FileIcon size={s} />],
-    diff: ["Diff", (s) => <Ic.FileDiffIcon size={s} />],
-    devices: ["Devices", (s) => <Ic.SmartphoneIcon size={s} />],
-    subagents: ["Subagents", (s) => <Ic.BotIcon size={s} />],
-    "side-chat": ["Side Chat", (s) => <Ic.MessageSquareIcon size={s} />],
-};
-const KEYS: ReadonlyArray<[Exclude<WorkspacePanelKind, "launcher">, string]> = [
-    ["browser", "B"],
-    ["terminal", "T"],
-    ["files", "F"],
-    ["diff", "D"],
-    ["devices", "M"],
-    ["subagents", "A"],
-    ["side-chat", "S"],
-];
-
-const EMPTY_ITEMS: readonly C.StepItem[] = [];
-const EMPTY_TURNS: readonly C.TurnRecord[] = [];
-
-function SideChatTab({
-    activeThread,
-    activeProject,
-    sideThreads,
-    onSendSideChat,
-    onSelectThread,
-    onOpenNewThread,
+function BrowserPanel({
+    sessionId,
+    threadId,
+    visible,
 }: {
-    activeThread?: C.ThreadRecord;
-    activeProject?: C.ProjectRecord;
-    sideThreads: readonly C.ThreadRecord[];
-    onSendSideChat: (message: string, sideThreadId?: string) => Promise<void>;
-    onSelectThread: (id: string) => void;
-    onOpenNewThread: (pid?: string) => void;
+    readonly sessionId: string;
+    readonly threadId?: string;
+    readonly visible: boolean;
 }) {
+    const { client } = useHarness();
+    const instance = useHarnessSelector((st) => {
+        const sess = st.server.sessions[sessionId];
+        return (sess ? st.server.projects[sess.projectId]?.instance : undefined) || "local";
+    });
     const { t } = useI18n();
-    const [selId, setSelId] = useState<string | undefined>(sideThreads[0]?.id);
-    const [draft, setDraft] = useState("");
-    const sendAct = useAsyncAction();
-    const [msgs, setMsgs] = useState<SideChatMessage[]>([]);
+    const [inputUrl, setInputUrl] = useState("");
+    const [activeUrl, setActiveUrl] = useState("");
+    const [ports, setPorts] = useState<readonly ListeningPortEntry[]>([]);
+    const mountedRef = useRef(true);
+    useEffect(() => () => void (mountedRef.current = false), []);
+
+    const openUrl = useCallback((raw: string) => {
+        const url = raw.trim();
+        setInputUrl(url);
+        setActiveUrl(url);
+    }, []);
+
+    const loadPorts = useCallback(async () => {
+        const next = await client.workspace
+            .listPorts({ sessionId, ...(threadId ? { threadId } : {}) })
+            .catch(() => []);
+        if (mountedRef.current) setPorts(next);
+    }, [client.workspace, sessionId, threadId]);
 
     useEffect(() => {
-        if (!sideThreads.length) setSelId(undefined);
-        else if (!selId || !sideThreads.some((t) => t.id === selId)) setSelId(sideThreads[0]?.id);
-    }, [sideThreads, selId]);
-    useEffect(() => {
-        setDraft("");
-        sendAct.clear();
-        setMsgs([]);
-    }, [activeThread?.id, selId]);
+        if (visible) void loadPorts();
+    }, [visible, loadPorts]);
 
-    const activeSide = sideThreads.find((t) => t.id === selId);
-    const submit = () => {
-        const text = draft.trim();
-        if (!text || sendAct.busy) return;
-        setDraft("");
-        setMsgs((p) => [
-            ...p,
-            { id: `side-u-${Date.now()}`, role: "user", text, createdAt: new Date().toISOString() },
-        ]);
-        void sendAct.run(() => onSendSideChat(text, activeSide?.id));
+    const onSubmit = (e: FormEvent<HTMLFormElement>) => {
+        e.preventDefault();
+        openUrl(inputUrl);
     };
-
-    const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-        if (!e.nativeEvent.isComposing && e.keyCode !== 229 && e.key === "Enter" && !e.shiftKey) {
-            e.preventDefault();
-            submit();
-        }
-    };
+    const hint = t(
+        "Attach browser previews or inspect live dev servers exposed by your active DevShell workspace instance ({instance}).",
+        { instance },
+    );
 
     return (
-        <div className="sidechat-panel" data-testid="sheet-sidechat-panel">
-            <div className="sheet-pane-head">
-                <span className="settings-subhead">{t("Side Chat")}</span>
+        <section className={s.flexColFill} data-testid="sheet-browser-panel">
+            <div className={s.panelHead}>
+                <div className={s.rowLeft}>
+                    <I.GlobeIcon size={13} />
+                    <span className={s.title12}>{t("DevShell Browser Bridge")}</span>
+                </div>
+                <div className={s.inlineActions}>
+                    <Btn size="xs" variant="ghost" onClick={() => void loadPorts()}>
+                        {t("Sync Workspace State")}
+                    </Btn>
+                    <IconBtn label={t("Refresh")} onClick={() => void loadPorts()}>
+                        <I.RefreshIcon size={12} />
+                    </IconBtn>
+                </div>
+            </div>
+            <form className={s.toolbar} onSubmit={onSubmit}>
+                <input
+                    type="url"
+                    className={`h-input h-input-sm ${s.flex1}`}
+                    placeholder="http://localhost:3000"
+                    aria-label={t("Browser")}
+                    value={inputUrl}
+                    onChange={(e) => setInputUrl(e.target.value)}
+                />
+                <Btn type="submit" size="xs" variant="primary">
+                    {t("Open")}
+                </Btn>
+                <Btn size="xs" variant="ghost" onClick={() => openUrl("")}>
+                    {t("Clear")}
+                </Btn>
+            </form>
+            <div className={s.subagentsChipBar}>
+                <span className={s.muted11}>{t("Listening Ports")}</span>
+                <div className={s.rowLeft}>
+                    {ports.length === 0 ? (
+                        <span className={s.muted11}>{t("No listening ports")}</span>
+                    ) : (
+                        ports.map((p) => (
+                            <button
+                                key={`${p.port}:${p.url}`}
+                                type="button"
+                                className={s.sidechatChip}
+                                title={p.url}
+                                onClick={() => openUrl(p.url)}
+                            >
+                                {p.process ? `:${p.port} ${p.process}` : `:${p.port}`}
+                            </button>
+                        ))
+                    )}
+                </div>
+            </div>
+            {activeUrl ? (
+                <iframe
+                    src={activeUrl}
+                    className={s.browserFrame}
+                    title={t("Browser")}
+                    sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+                />
+            ) : (
+                <div className={s.emptyPanelState}>{hint}</div>
+            )}
+        </section>
+    );
+}
+
+function SheetSideChatPanel({
+    sessionId,
+    visible,
+}: {
+    readonly sessionId: string;
+    readonly visible: boolean;
+}) {
+    const { client, notify } = useHarness();
+    const { mainThreadId, sideThreads, active, lastAnsText } = useHarnessSelector(
+        (st) => {
+            const threads = Object.values(st.server.threads)
+                .filter((th) => th.sessionId === sessionId && th.role === "sidechat")
+                .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+            const selectedId = selectSessionSheet(st, sessionId).selectedSideChatId;
+            const cur = threads.find((th) => th.id === selectedId) ?? threads.at(-1);
+            const lastAns = cur
+                ? [...selectThreadTimeline(st, cur.id).items]
+                      .reverse()
+                      .find(
+                          (it): it is AssistantMessageItem =>
+                              it.kind === "assistant_message" && Boolean(it.text.trim()),
+                      )?.text
+                : undefined;
+            return {
+                mainThreadId: st.server.sessions[sessionId]?.activeThreadId,
+                sideThreads: threads,
+                active: cur,
+                lastAnsText: lastAns,
+            };
+        },
+        (a, b) =>
+            a.mainThreadId === b.mainThreadId &&
+            a.active === b.active &&
+            a.lastAnsText === b.lastAnsText &&
+            a.sideThreads.length === b.sideThreads.length &&
+            a.sideThreads.every((th, i) => th === b.sideThreads[i]),
+    );
+    const { t } = useI18n();
+    const runAction = useRunAction();
+
+    const createSide = useCallback(async (): Promise<string | undefined> => {
+        const created = await runAction(() => client.sessions.createSideChat({ sessionId }));
+        if (!created) return undefined;
+        client.setSheetState(sessionId, { selectedSideChatId: created.id });
+        return created.id;
+    }, [client, runAction, sessionId]);
+
+    const writeToMain = () => {
+        if (!active || !lastAnsText || !mainThreadId) return;
+        const prompt = `${t("From side chat ({label}):", { label: active.displayName || active.segment })}\n\n${lastAnsText}`;
+        void runAction(
+            () => client.threads.send({ threadId: mainThreadId, prompt }),
+            t("Added to main chat"),
+        );
+    };
+    const deleteSide = () => {
+        if (!active) return;
+        const rest = sideThreads.filter((th) => th.id !== active.id);
+        void runAction(async () => {
+            await client.sessions.deleteSideChat({ threadId: active.id });
+            client.setSheetState(sessionId, { selectedSideChatId: rest.at(-1)?.id });
+            if (!rest.length) notify(t("Deleted side chat"), "info");
+        });
+    };
+    const openMain = () =>
+        active && client.navigate({ view: "chat", sessionId, threadId: active.id });
+
+    return (
+        <section className={s.flexColFill} data-testid="sheet-sidechat-panel">
+            <div className={s.sidechatHead}>
+                <span className={s.sidechatTitle}>{t("Side Chat")}</span>
                 <Btn
-                    icon={<Ic.PlusIcon size={12} />}
-                    onClick={() => onOpenNewThread(activeProject?.id)}
+                    size="xs"
+                    variant="secondary"
+                    icon={<I.PlusIcon size={12} />}
+                    onClick={() => void createSide()}
                 >
-                    {t("New Session")}
+                    {t("New Side Chat")}
                 </Btn>
             </div>
-            {sideThreads.length > 0 && (
-                <div className="sidechat-threads-bar" role="tablist" aria-label={t("Side threads")}>
-                    {sideThreads.map((st) => (
-                        <button
-                            key={st.id}
-                            type="button"
-                            role="tab"
-                            aria-selected={st.id === activeSide?.id}
-                            className={`sidechat-thread-chip${st.id === activeSide?.id ? " sidechat-thread-chip--active" : ""}`}
-                            onClick={() => setSelId(st.id)}
-                        >
-                            <span className={getRunStateDotClass(st.runState)} />
-                            <span className="sidechat-thread-chip-title" dir="auto">
-                                {st.title}
-                            </span>
-                        </button>
-                    ))}
-                </div>
-            )}
-            <div className="sidechat-status-bar">
-                <span className="sidechat-status-title" dir="auto">
-                    {activeSide
-                        ? t("Linked: {title}", { title: activeSide.title })
-                        : activeThread
-                          ? t("No side thread yet — send a prompt to start one.")
-                          : t("Select a project session to start a side chat.")}
-                </span>
-                {activeSide && (
-                    <Btn
-                        variant="ghost"
-                        title={t("Open in main view")}
-                        onClick={() => onSelectThread(activeSide.id)}
+            {active ? (
+                <>
+                    <div
+                        className={s.subagentsChipBar}
+                        role="tablist"
+                        aria-label={t("Side threads")}
                     >
-                        {t("Open")}
-                    </Btn>
-                )}
-            </div>
-            <div className="sidechat-messages" aria-label={t("Side chat transcript")}>
-                {!msgs.length ? (
-                    <div className="sidechat-empty">
-                        <Ic.MessageSquareIcon size={16} />
+                        {sideThreads.map((th, i) => {
+                            const cls = `${s.sidechatChip}${th.id === active.id ? ` ${s.sidechatChipActive}` : ""}`;
+                            const pick = () =>
+                                client.setSheetState(sessionId, { selectedSideChatId: th.id });
+                            return (
+                                <button
+                                    key={th.id}
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={th.id === active.id}
+                                    className={cls}
+                                    onClick={pick}
+                                >
+                                    <Dot status={th.status} />
+                                    <span className={s.ellipsis}>
+                                        {th.displayName || `${t("Side Chat")} #${i + 1}`}
+                                    </span>
+                                </button>
+                            );
+                        })}
+                        <div className={s.inlineActions} style={{ marginLeft: "auto" }}>
+                            <Btn
+                                size="xs"
+                                variant="primary"
+                                disabled={!lastAnsText || !mainThreadId}
+                                onClick={writeToMain}
+                            >
+                                {t("Write to Main")}
+                            </Btn>
+                            <IconBtn label={t("Open in main view")} onClick={openMain}>
+                                <I.ArrowUpRightIcon size={12} />
+                            </IconBtn>
+                            <ConfirmButton
+                                iconOnly
+                                icon={<I.TrashIcon size={12} />}
+                                ariaLabel={t("Delete")}
+                                resetKey={active.id}
+                                onConfirm={deleteSide}
+                            />
+                        </div>
+                    </div>
+                    <div className={s.flexColFill}>
+                        <ThreadPane
+                            key={active.id}
+                            sessionId={sessionId}
+                            threadId={active.id}
+                            surface="sidechat"
+                            paneId={`sheet-side:${active.id}`}
+                            visible={visible}
+                        />
+                    </div>
+                </>
+            ) : (
+                <>
+                    <div className={s.sidechatStatusBar}>
+                        {t("No side thread yet — send a prompt to start one.")}
+                    </div>
+                    <div className={s.sidechatEmpty}>
+                        <I.MessageSquareIcon size={18} />
                         <span>
                             {t(
                                 "Ask a quick side question, test an idea, or inspect code without interrupting your main thread.",
                             )}
                         </span>
                     </div>
-                ) : (
-                    msgs.map((m) => (
-                        <div key={m.id} className={`sidechat-msg sidechat-msg--${m.role}`}>
-                            {m.role !== "system" && (
-                                <div className="sidechat-msg-meta">
-                                    <span>{m.role === "user" ? t("You") : t("Assistant")}</span>
-                                    {m.createdAt && <span>{formatTimeShort(m.createdAt)}</span>}
-                                </div>
-                            )}
-                            <div dir="auto">{m.text}</div>
-                        </div>
-                    ))
-                )}
-            </div>
-            {sendAct.error && (
-                <div className="sidechat-error" role="alert">
-                    {sendAct.error}
-                </div>
+                    <Composer
+                        mode="thread"
+                        sessionId={sessionId}
+                        surface="sidechat"
+                        compact
+                        onCreateThread={createSide}
+                        customPlaceholder={t("Ask a side question… (Enter to start side chat)")}
+                    />
+                </>
             )}
-            <div className="sidechat-composer">
-                <Textarea
-                    rows={3}
-                    aria-label={t("Side chat message")}
-                    placeholder={
-                        activeSide
-                            ? t("Message {title}... (Enter to send)", { title: activeSide.title })
-                            : t("Ask a side question... (Enter to start side chat)")
-                    }
-                    disabled={sendAct.busy}
-                    value={draft}
-                    onChange={(e) => setDraft(e.target.value)}
-                    onKeyDown={onKey}
-                />
-                <div className="sidechat-composer-actions">
-                    <span className="sidechat-hint">{t("Shift+Enter for newline")}</span>
-                    <Btn
-                        variant="primary"
-                        icon={<Ic.SendIcon size={11} />}
-                        disabled={sendAct.busy || !draft.trim()}
-                        onClick={submit}
-                    >
-                        {sendAct.busy ? t("Sending...") : t("Send")}
-                    </Btn>
-                </div>
-            </div>
-        </div>
+        </section>
     );
 }
 
-export function WorkspaceSheet(props: WorkspaceSheetProps) {
-    const { t } = useI18n();
-    const {
-        open,
-        tabs,
-        activeTabId,
-        wide,
-        client,
-        activeThread,
-        activeProject,
-        allThreads,
-        activeItems = EMPTY_ITEMS,
-        activeTurns = EMPTY_TURNS,
-        drivers,
-        instances,
-        controlConnected,
-        diffFiles,
-        diffComments,
-        globalSettings,
-        diffIgnoreWhitespace,
-        terminalWsUrl,
-        terminalToken,
-        vcsBranches,
-        compareBaseRef,
-        sideThreads,
-        requestedFilePath,
-        requestedFileLine,
-        onConsumeRequestedFile,
-        onSelectTab,
-        onAddLauncherTab,
-        onOpenPanelInActiveTab,
-        onCloseTab,
-        onToggleWide,
-        onCloseSheet,
-        onSelectThread,
-        onOpenNewThread,
-        onToggleDiffIgnoreWhitespace,
-        onChangeCompareBaseRef,
-        onRefreshDiffAndVcs,
-        onRefreshDiff,
-        onSendSideChat,
-        onCopyPath,
-        onInsertMention,
-        onSafe,
-    } = props;
-
-    const [nowMs, setNowMs] = useState(() => Date.now());
-    const filesEscapeRef = useRef<(() => boolean) | null>(null);
-    const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
-    const sessionNodes = useMemo(
-        () =>
-            activeThread
-                ? flattenThreadTree(
-                      buildThreadTree(allThreads.filter((t) => t.sid === activeThread.sid)),
-                  )
-                : [],
-        [activeThread, allThreads],
-    );
-    const loadSubActivity =
-        typeof client.getThreadActivity === "function" ? client.getThreadActivity : undefined;
-    const { mergedSubagents: nativeSubagents } = useThreadSubagentActivity({
-        enabled: open && activeTab?.kind === "subagents",
-        thread: activeThread,
-        items: activeItems,
-        turns: activeTurns,
-        loadActivity: loadSubActivity,
-    });
-    const hasSubagents =
-        sessionNodes.some((n) => Boolean(n.thread.parentThreadId)) || nativeSubagents.length > 0;
-    const hasRunning = sessionNodes.some((n) => isThreadActiveRunState(n.thread.runState));
-    const effSideThreads = useMemo(
-        () =>
-            sideThreads ??
-            (activeThread
-                ? allThreads.filter(
-                      (t) =>
-                          t.projectId === activeThread.projectId &&
-                          t.id !== activeThread.id &&
-                          !t.parentThreadId &&
-                          t.lifecycle === "alive",
-                  )
-                : []),
-        [sideThreads, activeThread, allThreads],
-    );
-
-    useEffect(() => {
-        if (!open || activeTab?.kind !== "subagents" || !hasRunning) return undefined;
-        setNowMs(Date.now());
-        const id = setInterval(() => setNowMs(Date.now()), 1000);
-        return () => clearInterval(id);
-    }, [open, activeTab?.kind, hasRunning]);
-
-    useEscapeGuard(
-        open,
-        () => {
-            if (activeTab?.kind === "files" && filesEscapeRef.current?.()) return;
-            onCloseSheet();
+/** Multi-tab CSS keep-alive WorkspaceSheet (R25) with launcher hotkeys B/T/F/D/M/A/S and 0 local `useState`. */
+export const WorkspaceSheet = memo(function WorkspaceSheet({
+    sessionId,
+    threadId,
+}: {
+    readonly sessionId?: string;
+    readonly threadId?: string;
+}) {
+    const { client } = useHarness();
+    const { sid, tid, sheet, diffCount } = useHarnessSelector(
+        (st) => {
+            const resolvedSid = sessionId ?? st.ui.route.sessionId;
+            return {
+                sid: resolvedSid,
+                tid:
+                    threadId ??
+                    (resolvedSid ? st.server.sessions[resolvedSid]?.activeThreadId : undefined),
+                sheet: resolvedSid ? selectSessionSheet(st, resolvedSid) : undefined,
+                diffCount: resolvedSid
+                    ? selectSessionWorkspace(st, resolvedSid).diff.files.length
+                    : 0,
+            };
         },
-        { allowEditableSelector: ".fv-find-bar" },
+        (a, b) =>
+            a.sid === b.sid &&
+            a.tid === b.tid &&
+            a.diffCount === b.diffCount &&
+            a.sheet?.open === b.sheet?.open &&
+            a.sheet?.wide === b.sheet?.wide &&
+            a.sheet?.activeTabId === b.sheet?.activeTabId &&
+            a.sheet?.tabs === b.sheet?.tabs,
+    );
+    const { t } = useI18n();
+    const dragCleanRef = useRef<(() => void) | undefined>(undefined);
+    useEffect(() => () => dragCleanRef.current?.(), []);
+
+    const tabs = sheet?.tabs ?? [];
+    const activeTabId = sheet?.activeTabId ?? tabs.at(-1)?.id;
+    const activeTab = tabs.find((x) => x.id === activeTabId);
+    const activeMode = resolveSheetMode(activeTab?.kind);
+    const [mountedModes, setMountedModes] = useState<readonly SheetMode[]>(() => [activeMode]);
+    const [hasPorts, setHasPorts] = useState(false);
+    const [isNarrow, setIsNarrow] = useState(() =>
+        typeof window !== "undefined" ? window.innerWidth <= 960 : false,
     );
 
     useEffect(() => {
-        if (!open || activeTab?.kind !== "launcher") return undefined;
-        const onKey = (e: globalThis.KeyboardEvent) => {
-            if (
-                e.defaultPrevented ||
-                e.isComposing ||
-                e.keyCode === 229 ||
-                e.metaKey ||
-                e.ctrlKey ||
-                e.altKey
-            )
-                return;
-            const target =
-                e.target instanceof HTMLElement
-                    ? e.target
-                    : document.activeElement instanceof HTMLElement
-                      ? document.activeElement
-                      : null;
-            if (
-                target &&
-                (target.tagName === "INPUT" ||
-                    target.tagName === "TEXTAREA" ||
-                    target.tagName === "SELECT" ||
-                    target.isContentEditable ||
-                    Boolean(target.closest(".terminal-drawer, .terminal-embedded, .xterm")))
-            )
-                return;
-            const hit = KEYS.find(([, k]) => k === e.key.toUpperCase());
-            if (hit) {
-                e.preventDefault();
-                onOpenPanelInActiveTab(hit[0]);
-            }
+        const mq = window.matchMedia("(max-width: 960px)");
+        const sync = () => setIsNarrow(mq.matches);
+        sync();
+        mq.addEventListener("change", sync);
+        return () => mq.removeEventListener("change", sync);
+    }, []);
+
+    useEffect(() => {
+        setMountedModes([activeMode]);
+    }, [sid]);
+
+    useEffect(() => {
+        setMountedModes((prev) => (prev.includes(activeMode) ? prev : [...prev, activeMode]));
+    }, [activeMode]);
+
+    useEffect(() => {
+        if (!sid || !sheet?.open) return undefined;
+        let alive = true;
+        void client.workspace
+            .listPorts({ sessionId: sid })
+            .then((ports) => {
+                if (alive) setHasPorts(Array.isArray(ports) && ports.length > 0);
+            })
+            .catch(() => {});
+        return () => {
+            alive = false;
         };
-        window.addEventListener("keydown", onKey);
-        return () => window.removeEventListener("keydown", onKey);
-    }, [open, activeTab?.kind, onOpenPanelInActiveTab]);
+    }, [client.workspace, sheet?.open, sid]);
 
-    if (!open || !activeTab) return null;
-    const driverById = new Map(drivers.map((d) => [d.config.id, d]));
-    const runTermCmd = (tid: string, cmd: string): Promise<TerminalExecResponse> =>
-        client.runTerminalCommand(tid, cmd);
+    if (!sid || !sheet) return null;
 
-    const renderTabPill = (tab: WorkspaceTab) => {
-        const [rawLabel, iconFn] = PANELS[tab.kind];
-        const label = t(rawLabel);
-        const active = tab.id === activeTab.id;
-        return (
-            <div
-                key={tab.id}
-                className={`sheet-tab-pill${active ? " sheet-tab-pill--active" : ""}`}
-            >
-                <button
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    className="sheet-tab-select"
-                    onClick={() => onSelectTab(tab.id)}
-                >
-                    {iconFn(12)}
-                    <span>{label}</span>
-                </button>
-                <button
-                    type="button"
-                    className="sheet-tab-close"
-                    aria-label={`Close ${label} tab`}
-                    onClick={() => onCloseTab(tab.id)}
-                >
-                    <Ic.XIcon size={11} />
-                </button>
-            </div>
-        );
+    const startDrag = (e: PointerEvent<HTMLDivElement>) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        dragCleanRef.current?.();
+        const onMove = (ev: globalThis.PointerEvent) =>
+            client.setSheetState(sid, {
+                widthPx: Math.round(
+                    clamp(
+                        window.innerWidth - ev.clientX,
+                        300,
+                        Math.min(820, window.innerWidth * 0.65),
+                    ),
+                ),
+            });
+        const clean = () => {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", clean);
+            window.removeEventListener("pointercancel", clean);
+            dragCleanRef.current = undefined;
+        };
+        dragCleanRef.current = clean;
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", clean, { once: true });
+        window.addEventListener("pointercancel", clean, { once: true });
     };
 
-    const renderLauncher = () => (
-        <div className="sheet-launcher" data-testid="sheet-open-panel">
-            <h3 className="sheet-launcher-title">{t("Open Panel")}</h3>
-            <div className="sheet-launcher-list">
-                {KEYS.map(([kind, key]) => {
-                    const [label, iconFn] = PANELS[kind];
-                    return (
-                        <button
-                            key={kind}
-                            type="button"
-                            className={`sheet-launcher-item${kind === "subagents" && !hasSubagents ? " sheet-launcher-item--muted" : ""}`}
-                            onClick={() => onOpenPanelInActiveTab(kind)}
-                        >
-                            <span className="sheet-launcher-item-left">
-                                {iconFn(15)}
+    const renderPanel = (kind: SheetMode, visible: boolean) => {
+        if (kind === "files") return <WorkspaceFilesTab sessionId={sid} threadId={tid} />;
+        if (kind === "diff") return <DiffPanel sessionId={sid} threadId={tid} visible={visible} />;
+        if (kind === "tasks")
+            return <TasksPanel sessionId={sid} threadId={tid} visible={visible} />;
+        if (kind === "subagents") return <SubagentsPanel sessionId={sid} visible={visible} />;
+        if (kind === "browser")
+            return <BrowserPanel sessionId={sid} threadId={tid} visible={visible} />;
+        return <SheetSideChatPanel sessionId={sid} visible={visible} />;
+    };
+
+    const modes = hasPorts || activeMode === "browser" ? [...BASE_MODES, BROWSER_MODE] : BASE_MODES;
+    const resetWidth = () => client.setSheetState(sid, { widthPx: 440, wide: false });
+    const closeSheet = () => client.setSheetState(sid, { open: false });
+
+    return (
+        <aside className={s.sheet} aria-label={t("Workspace sheet")} data-testid="workspace-sheet">
+            <header className={s.sheetHeader}>
+                <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    title={t("Drag to resize · Double-click to reset")}
+                    style={{ width: 6, alignSelf: "stretch", cursor: "col-resize", flexShrink: 0 }}
+                    onPointerDown={startDrag}
+                    onDoubleClick={resetWidth}
+                />
+                <div className={s.tabStrip} role="tablist" aria-label={t("Workspace tabs")}>
+                    {modes.map(([kind, label, Icon]) => {
+                        const active = kind === activeMode;
+                        const cls = `${s.tabBtn}${active ? ` ${s.tabBtnActive}` : ""}`;
+                        return (
+                            <button
+                                key={kind}
+                                type="button"
+                                role="tab"
+                                aria-selected={active}
+                                className={cls}
+                                data-testid={`sheet-mode-${kind}`}
+                                onClick={() => client.openSheetPanel(sid, kind)}
+                            >
+                                <Icon size={12} />
                                 <span>{t(label)}</span>
-                            </span>
-                            <kbd className="kbd">{key}</kbd>
-                        </button>
+                                {kind === "diff" && diffCount > 0 && (
+                                    <Tag variant="blue" mono>
+                                        {diffCount}
+                                    </Tag>
+                                )}
+                            </button>
+                        );
+                    })}
+                </div>
+                <div className={s.sheetHeaderActions}>
+                    {!isNarrow && (
+                        <IconBtn
+                            label={t(sheet.wide ? "Restore sheet width" : "Expand sheet width")}
+                            onClick={() => client.toggleSheetWide(sid)}
+                        >
+                            <I.MaximizeIcon size={13} />
+                        </IconBtn>
+                    )}
+                    <IconBtn label={t("Close workspace sheet")} onClick={closeSheet}>
+                        <I.XIcon size={14} />
+                    </IconBtn>
+                </div>
+            </header>
+            <div className={s.sheetBody}>
+                {mountedModes.map((kind) => {
+                    const vis = kind === activeMode;
+                    return (
+                        <div
+                            key={kind}
+                            className={`${s.panelHost}${vis ? "" : ` ${s.panelHidden}`}`}
+                        >
+                            {renderPanel(kind, vis)}
+                        </div>
                     );
                 })}
             </div>
-        </div>
+        </aside>
     );
-
-    const renderSubagentRow = ({
-        thread: th,
-        depth,
-    }: {
-        thread: C.ThreadRecord;
-        depth: number;
-    }) => {
-        const running = isThreadActiveRunState(th.runState);
-        const drv = driverById.get(th.driverInstanceId);
-        const modelLabel = th.model ?? drv?.config.model;
-        const actIso = th.lastActivity ?? th.updatedAt;
-        const rel = formatRelativeTime(actIso, nowMs);
-        const elapsed = running
-            ? formatElapsedDuration(Math.max(0, nowMs - Date.parse(th.updatedAt || th.createdAt)), {
-                  live: true,
-              })
-            : undefined;
-        return (
-            <div
-                key={th.id}
-                className={`context-subagent-row context-subagent-row--rich${th.id === activeThread?.id ? " context-subagent-row--active" : ""}`}
-                style={{ paddingLeft: 8 + depth * 14 }}
-            >
-                <button
-                    type="button"
-                    className="context-subagent-btn context-subagent-btn--rich"
-                    dir="ltr"
-                    onClick={() => onSelectThread(th.id)}
-                >
-                    <div className="context-subagent-top">
-                        <span className={getRunStateDotClass(th.runState)} />
-                        <Ic.ProviderGlyph
-                            driver={th.driverKind}
-                            hint={drv ? `${drv.config.name} ${drv.config.command ?? ""}` : ""}
-                            size={13}
-                        />
-                        <span className="context-subagent-path mono">{th.path}</span>
-                        {rel && (
-                            <span
-                                className="context-subagent-time tabular-nums"
-                                title={formatTimeShort(actIso)}
-                            >
-                                {rel}
-                            </span>
-                        )}
-                    </div>
-                    <div className="context-subagent-meta">
-                        <Tag mono>
-                            {formatDriverLabel(th.driverKind)}
-                            {modelLabel ? ` · ${modelLabel}` : ""}
-                        </Tag>
-                        {elapsed && (
-                            <Tag variant="blue" mono>
-                                <span className="context-subagent-elapsed tabular-nums">
-                                    <Ic.ClockIcon size={10} />
-                                    {elapsed}
-                                </span>
-                            </Tag>
-                        )}
-                        {th.pendingApprovalCount > 0 && (
-                            <Tag variant="amber" mono>
-                                <span className="context-subagent-approval tabular-nums">
-                                    <Ic.ShieldAlertIcon size={10} />
-                                    {t(
-                                        th.pendingApprovalCount === 1
-                                            ? "{count} approval"
-                                            : "{count} approvals",
-                                        {
-                                            count: th.pendingApprovalCount,
-                                        },
-                                    )}
-                                </span>
-                            </Tag>
-                        )}
-                    </div>
-                </button>
-                <div className="context-subagent-actions">
-                    {running && (
-                        <IconBtn
-                            label={`Interrupt ${th.path}`}
-                            onClick={() => void onSafe(client.abortThread(th.id))}
-                        >
-                            <Ic.StopIcon size={11} />
-                        </IconBtn>
-                    )}
-                    {th.lifecycle === "alive" && th.parentThreadId && (
-                        <ConfirmButton
-                            iconOnly
-                            ariaLabel={`Terminate ${th.path}`}
-                            confirmLabel={t("Confirm Terminate")}
-                            icon={<Ic.TrashIcon size={12} />}
-                            onConfirm={() =>
-                                onSafe(client.terminateThread(th.id, "Terminated from WebUI"))
-                            }
-                        />
-                    )}
-                </div>
-            </div>
-        );
-    };
-
-    const renderSubagents = () => (
-        <div className="sheet-pane-scroll" data-testid="sheet-subagents-panel">
-            <div className="sheet-pane-head">
-                <span className="settings-subhead">
-                    {t("Session Tree ({count})", { count: sessionNodes.length })}
-                </span>
-            </div>
-            {!sessionNodes.length && !nativeSubagents.length ? (
-                <div className="empty-panel-state">
-                    <Ic.BotIcon size={16} />
-                    <span>{t("Select a session to view its subagent tree.")}</span>
-                </div>
-            ) : (
-                <>
-                    {sessionNodes.length > 0 && (
-                        <div className="context-subagent-list">
-                            {sessionNodes.map(renderSubagentRow)}
-                        </div>
-                    )}
-                    {nativeSubagents.length > 0 && (
-                        <div className="context-subagent-list" data-testid="sheet-native-subagents">
-                            <div className="sheet-pane-head" style={{ marginTop: 8 }}>
-                                <span className="settings-subhead">
-                                    {t("Native Subagents")} ({nativeSubagents.length})
-                                </span>
-                            </div>
-                            {nativeSubagents.map((sub) => {
-                                const shortId = sub.conversationId
-                                    ? sub.conversationId.length > 12
-                                        ? sub.conversationId.slice(0, 8)
-                                        : sub.conversationId
-                                    : undefined;
-                                return (
-                                    <div
-                                        key={sub.id}
-                                        className="context-subagent-row context-subagent-row--rich"
-                                        data-testid="sheet-native-subagent-row"
-                                    >
-                                        <div className="context-subagent-btn context-subagent-btn--rich">
-                                            <div className="context-subagent-top">
-                                                <span
-                                                    className={getBackgroundStatusDotClass(
-                                                        sub.status,
-                                                    )}
-                                                />
-                                                <Ic.BotIcon size={13} />
-                                                <span
-                                                    className="context-subagent-path"
-                                                    title={sub.label}
-                                                >
-                                                    {sub.label}
-                                                </span>
-                                                <Tag
-                                                    variant={getBackgroundStatusTagVariant(
-                                                        sub.status,
-                                                    )}
-                                                    mono
-                                                >
-                                                    {formatBackgroundStatusLabel(sub.status)}
-                                                </Tag>
-                                            </div>
-                                            <div className="context-subagent-meta">
-                                                <Tag mono>{sub.detail ?? "subagent"}</Tag>
-                                                {shortId && (
-                                                    <Tag mono>
-                                                        <span title={sub.conversationId}>
-                                                            {shortId}
-                                                        </span>
-                                                    </Tag>
-                                                )}
-                                            </div>
-                                        </div>
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    )}
-                </>
-            )}
-        </div>
-    );
-
-    const renderDevices = () => (
-        <div className="sheet-pane-scroll" data-testid="sheet-devices-panel">
-            <div className="sheet-pane-head">
-                <span className="settings-subhead">{t("DevShell Control IPC")}</span>
-                <Tag variant={controlConnected ? "emerald" : "amber"}>
-                    {controlConnected ? t("Connected") : t("Standalone")}
-                </Tag>
-            </div>
-            <div className="settings-list">
-                {!instances.length ? (
-                    <div className="sheet-muted-note">
-                        {t("No DevShell worker instances reported.")}
-                    </div>
-                ) : (
-                    instances.map((i) => (
-                        <div key={i.name} className="settings-card">
-                            <div className="settings-card-row">
-                                <div className="settings-card-left">
-                                    <Dot status={i.ready ? "completed" : "failed"} />
-                                    <span className="settings-card-name mono">{i.name}</span>
-                                    {i.kind && <Tag mono>{i.kind}</Tag>}
-                                </div>
-                                <Tag variant={i.ready ? "emerald" : "rose"}>
-                                    {i.ready ? t("Ready") : t("Offline")}
-                                </Tag>
-                            </div>
-                        </div>
-                    ))
-                )}
-            </div>
-        </div>
-    );
-
-    const renderBrowser = () => (
-        <div className="sheet-pane-scroll" data-testid="sheet-browser-panel">
-            <div className="settings-card">
-                <div className="settings-card-row">
-                    <div className="settings-card-left">
-                        <Ic.GlobeIcon size={15} />
-                        <span className="settings-card-name">{t("DevShell Browser Bridge")}</span>
-                    </div>
-                    <Tag variant={controlConnected ? "emerald" : "neutral"}>
-                        {controlConnected ? t("Available") : t("Local")}
-                    </Tag>
-                </div>
-                <p className="sheet-muted-note" style={{ marginTop: 8 }}>
-                    Attach browser previews or inspect live dev servers exposed by your active
-                    DevShell workspace instance (
-                    <code className="mono">{activeThread?.target.instance ?? "local"}</code>).
-                </p>
-                {activeThread && (
-                    <div style={{ marginTop: 8 }}>
-                        <Btn
-                            icon={<Ic.RefreshIcon size={12} />}
-                            onClick={() => onRefreshDiff(activeThread.id)}
-                        >
-                            {t("Sync Workspace State")}
-                        </Btn>
-                    </div>
-                )}
-            </div>
-        </div>
-    );
-
-    const renderBody = () => {
-        switch (activeTab.kind) {
-            case "launcher":
-                return renderLauncher();
-            case "subagents":
-                return renderSubagents();
-            case "devices":
-                return renderDevices();
-            case "browser":
-                return renderBrowser();
-            case "files":
-                return (
-                    <WorkspaceFilesTab
-                        threadId={activeThread?.id}
-                        client={client}
-                        diffFiles={diffFiles}
-                        requestedFilePath={requestedFilePath}
-                        requestedFileLine={requestedFileLine}
-                        onConsume={onConsumeRequestedFile}
-                        onCopyPath={onCopyPath}
-                        onInsertMention={onInsertMention}
-                        escapeHandlerRef={filesEscapeRef}
-                    />
-                );
-            case "side-chat":
-                return (
-                    <SideChatTab
-                        activeThread={activeThread}
-                        activeProject={activeProject}
-                        sideThreads={effSideThreads}
-                        onSendSideChat={onSendSideChat}
-                        onSelectThread={onSelectThread}
-                        onOpenNewThread={onOpenNewThread}
-                    />
-                );
-            case "terminal":
-                return (
-                    <Suspense fallback={null}>
-                        <LazyTerminalDrawer
-                            open
-                            embedded
-                            activeThread={activeThread}
-                            scripts={activeProject?.scripts}
-                            onRunCommand={runTermCmd}
-                            onClose={onCloseSheet}
-                            terminalWsUrl={terminalWsUrl}
-                            terminalToken={terminalToken}
-                        />
-                    </Suspense>
-                );
-            case "diff":
-                return (
-                    <div className="sheet-pane-scroll">
-                        <Suspense fallback={null}>
-                            <LazyDiffPanel
-                                threadId={activeThread?.id}
-                                executionMode={
-                                    activeThread?.executionMode ??
-                                    globalSettings?.defaultExecutionMode
-                                }
-                                client={client}
-                                files={diffFiles}
-                                comments={diffComments}
-                                vcsBranches={vcsBranches}
-                                compareBaseRef={compareBaseRef}
-                                globalSettings={globalSettings}
-                                diffIgnoreWhitespace={diffIgnoreWhitespace}
-                                onChangeCompareBaseRef={onChangeCompareBaseRef}
-                                onToggleDiffIgnoreWhitespace={onToggleDiffIgnoreWhitespace}
-                                onRefreshDiff={onRefreshDiff}
-                                onRefreshDiffAndVcs={onRefreshDiffAndVcs}
-                                onSafe={onSafe}
-                            />
-                        </Suspense>
-                    </div>
-                );
-        }
-    };
-
-    return (
-        <>
-            <div
-                className="drawer-backdrop drawer-backdrop--context"
-                role="presentation"
-                data-testid="sheet-backdrop"
-                onClick={onCloseSheet}
-            />
-            <aside
-                className={`workspace-sheet${wide ? " workspace-sheet--wide" : ""}`}
-                aria-label={t("Workspace sheet")}
-                data-testid="workspace-sheet"
-            >
-                <div className="sheet-topbar">
-                    <div
-                        className="sheet-tabs-strip"
-                        role="tablist"
-                        aria-label={t("Workspace tabs")}
-                    >
-                        <button
-                            type="button"
-                            className="sheet-add-tab-btn"
-                            aria-label={t("Open new panel tab")}
-                            title={t("New tab")}
-                            onClick={onAddLauncherTab}
-                        >
-                            <Ic.PlusIcon size={14} />
-                        </button>
-                        {tabs.map(renderTabPill)}
-                    </div>
-                    <div className="sheet-topbar-actions">
-                        <IconBtn
-                            label={wide ? t("Restore sheet width") : t("Expand sheet width")}
-                            onClick={onToggleWide}
-                        >
-                            <Ic.MaximizeIcon size={13} />
-                        </IconBtn>
-                        <IconBtn label={t("Close workspace sheet")} onClick={onCloseSheet}>
-                            <Ic.XIcon size={14} />
-                        </IconBtn>
-                    </div>
-                </div>
-                <div className="sheet-body">{renderBody()}</div>
-            </aside>
-        </>
-    );
-}
+});

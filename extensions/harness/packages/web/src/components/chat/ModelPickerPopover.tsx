@@ -1,466 +1,369 @@
-import type * as C from "@portable-devshell/harness-contracts";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import * as Fmt from "../../lib/format.js";
-import { t, useI18n } from "../../lib/i18n.js";
+import type {
+    DriverInstanceConfig,
+    DriverModelInfo,
+    ReasoningEffort,
+} from "@portable-devshell/harness-contracts";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+
 import {
-    isModelHidden,
-    loadHiddenModelsMap,
-    subscribeHiddenModels,
-    type HiddenModelsMap,
-} from "../../lib/hiddenModels.js";
-import "../../styles/composer.css";
+    useHarness,
+    useHarnessState,
+    useI18n,
+    useRunAction,
+} from "../../context/HarnessContext.js";
+import {
+    collectDriverModels,
+    formatCompactNumber,
+    formatReasoningEffortLabel,
+} from "../../lib/format.js";
+import styles from "../../styles/Overlays.module.css";
 import * as Ic from "../ui/Icons.js";
-import { collectDriverModels, useDismissible } from "../ui/Primitives.js";
+import { Popover } from "../ui/Popover.js";
+import { Btn } from "../ui/Primitives.js";
 
-export interface ModelPickerPopoverProps {
-    open: boolean;
-    drivers: readonly C.DriverStatusEntry[];
-    favoriteModels: readonly C.FavoriteModelRef[];
-    selectedDriverId: string;
-    selectedModel?: string;
-    reasoningEffort?: C.ReasoningEffort;
-    initialDriverId?: string;
-    refreshingDriverId?: string;
-    onClose: () => void;
-    onSelectModel: (driverInstanceId: string, model?: string) => void;
-    onToggleFavorite: (driverInstanceId: string, model: string) => void;
-    onChangeReasoningEffort: (effort: C.ReasoningEffort) => void;
-    onOpenProvidersSettings: () => void;
-    onRefreshModels?: (driverInstanceId: string) => void | Promise<void>;
-}
-
-interface ModelRowItem {
-    driver: C.DriverStatusEntry;
-    descriptor: C.ModelDescriptor;
-}
+const FAVORITES_COL = "__favorites__";
+const REASONING_ORDER: readonly ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
 type FocusColumn = "rail" | "models" | "effort";
 
-const ALL_EFFORTS: readonly C.ReasoningEffort[] = ["none", "low", "medium", "high", "xhigh", "max"];
-const rowKey = (r: ModelRowItem) => `${r.driver.config.id}::${r.descriptor.id}`;
-const isSelectable = (e: C.DriverStatusEntry) =>
-    e.config.enabled && e.available && e.status !== "disabled";
-const statusTone = (e: C.DriverStatusEntry) =>
-    !e.config.enabled || e.status === "disabled"
-        ? "disabled"
-        : !e.available || e.status === "error"
-          ? "error"
-          : e.status === "warning"
-            ? "warning"
-            : "ready";
-const unavailReason = (e: C.DriverStatusEntry) =>
-    e.detail?.trim() ||
-    (!e.config.enabled || e.status === "disabled"
-        ? t("This provider is disabled in Harness settings.")
-        : e.installed === false
-          ? t("{name} CLI is not installed or not found on PATH.", { name: e.config.name })
-          : e.auth?.status === "unauthenticated"
-            ? t("{name} is not authenticated. Sign in or add credentials in Provider Settings.", {
-                  name: e.config.name,
-              })
-            : t("{name} is currently unavailable. Check configuration in Provider Settings.", {
-                  name: e.config.name,
-              }));
-
-function extractModels(e: C.DriverStatusEntry): readonly C.ModelDescriptor[] {
-    const models = collectDriverModels(e);
-    return models.length > 0
-        ? models
-        : [{ id: "default", label: t("{name} Default", { name: e.config.name }) }];
+export interface ModelPickerPopoverProps {
+    readonly open: boolean;
+    readonly anchorRef: RefObject<HTMLElement | null>;
+    readonly onClose: () => void;
+    readonly driverInstanceId?: string;
+    readonly modelId?: string;
+    readonly reasoningEffort?: ReasoningEffort;
+    readonly allowCrossDriver?: boolean;
+    readonly crossDriverHint?: string;
+    readonly placement?: "top" | "bottom";
+    readonly align?: "left" | "right";
+    readonly onSelectModel: (driverInstanceId: string, modelId: string) => void;
+    readonly onSelectReasoningEffort?: (effort: ReasoningEffort) => void;
 }
 
-function clampEffort(
-    req: C.ReasoningEffort | undefined,
-    sup: readonly C.ReasoningEffort[],
-    fb?: C.ReasoningEffort,
-) {
-    if (!sup.length) return { effective: undefined, clamped: false };
-    if (req !== undefined && sup.includes(req)) return { effective: req, clamped: false };
-    if (fb !== undefined && sup.includes(fb)) return { effective: fb, clamped: req !== undefined };
-    if (req !== undefined) {
-        const rr = ALL_EFFORTS.indexOf(req);
-        let best = sup[0],
-            dist = Infinity;
-        for (const c of sup) {
-            const d = Math.abs(ALL_EFFORTS.indexOf(c) - rr);
-            if (d < dist) {
-                dist = d;
-                best = c;
-            }
-        }
-        return { effective: best, clamped: true };
-    }
-    return { effective: sup.includes("medium") ? "medium" : sup[0], clamped: false };
+interface PickerState {
+    readonly activeCol: string;
+    readonly query: string;
+    readonly focusCol: FocusColumn;
+    readonly hlKey?: string;
+    readonly hlIdx: number;
+    readonly hlEffIdx: number;
+    readonly refreshingId?: string;
 }
 
-function scoreMatch(r: ModelRowItem, needle: string): number {
-    const id = r.descriptor.id.toLowerCase(),
-        lbl = (r.descriptor.label ?? "").toLowerCase();
-    if (id === needle || lbl === needle) return 0;
-    if (id.startsWith(needle) || lbl.startsWith(needle)) return 1;
-    if (id.includes(needle) || lbl.includes(needle)) return 2;
-    return r.driver.config.name.toLowerCase().includes(needle) ||
-        r.driver.config.driver.toLowerCase().includes(needle)
-        ? 3
-        : -1;
+interface FlatModelRow {
+    readonly driver: DriverInstanceConfig;
+    readonly model: DriverModelInfo;
+    readonly isFavorite: boolean;
 }
+
+const isDriverReady = (d: DriverInstanceConfig) => d.enabled && d.available !== false;
+const rowKeyOf = (r: FlatModelRow) => `${r.driver.id}\0${r.model.id}`;
 
 export function ModelPickerPopover({
     open,
-    drivers,
-    favoriteModels,
-    selectedDriverId,
-    selectedModel,
-    reasoningEffort,
-    initialDriverId,
-    refreshingDriverId,
+    anchorRef,
     onClose,
+    driverInstanceId,
+    modelId,
+    reasoningEffort,
+    allowCrossDriver = true,
+    crossDriverHint,
+    placement = "top",
+    align = "left",
     onSelectModel,
-    onToggleFavorite,
-    onChangeReasoningEffort,
-    onOpenProvidersSettings,
-    onRefreshModels,
+    onSelectReasoningEffort,
 }: ModelPickerPopoverProps) {
-    const { t } = useI18n();
-    const [railId, setRailId] = useState(selectedDriverId || "__favorites__");
-    const [search, setSearch] = useState("");
-    const [focusCol, setFocusCol] = useState<FocusColumn>("models");
-    const [hlKey, setHlKey] = useState<string | undefined>();
-    const [fbIdx, setFbIdx] = useState(0);
-    const [hlEffIdx, setHlEffIdx] = useState(0);
-    const [localRefId, setLocalRefId] = useState<string | undefined>();
-    const [hiddenMap, setHiddenMap] = useState<HiddenModelsMap>(loadHiddenModelsMap);
+    const { client, openSettings } = useHarness();
+    const state = useHarnessState();
+    const { locale, t } = useI18n();
+    const runAction = useRunAction();
 
-    const popRef = useRef<HTMLDivElement | null>(null);
     const searchRef = useRef<HTMLInputElement | null>(null);
     const listRef = useRef<HTMLDivElement | null>(null);
-    const wasOpen = useRef(false);
-    const autoRef = useRef(new Set<string>());
-    const mounted = useRef(true);
-    const hoverRow = useRef<number | null>(null);
-    const committed = useRef({ driverId: selectedDriverId, model: selectedModel });
+    const wasOpenRef = useRef(false);
+    const hoverIdxRef = useRef<number | null>(null);
+    const prevNavCtxRef = useRef("");
 
-    useEffect(() => subscribeHiddenModels(() => setHiddenMap(loadHiddenModelsMap())), []);
-    useEffect(() => {
-        mounted.current = true;
-        return () => {
-            mounted.current = false;
-        };
-    }, []);
-    useEffect(() => {
-        committed.current = { driverId: selectedDriverId, model: selectedModel };
-    }, [selectedDriverId, selectedModel]);
+    const drivers = useMemo(
+        () =>
+            Object.values(state.server.drivers).sort(
+                (a, b) =>
+                    Number(isDriverReady(b)) - Number(isDriverReady(a)) ||
+                    Number(b.enabled) - Number(a.enabled) ||
+                    a.name.localeCompare(b.name),
+            ),
+        [state.server.drivers],
+    );
+    const readyDrivers = useMemo(() => drivers.filter(isDriverReady), [drivers]);
+    const unavailDrivers = useMemo(() => drivers.filter((d) => !isDriverReady(d)), [drivers]);
+    const railOrder = useMemo(() => [FAVORITES_COL, ...drivers.map((d) => d.id)], [drivers]);
 
-    const { selDrvs, unavailDrvs, ordDrvs } = useMemo(() => {
-        const s = drivers.filter(isSelectable),
-            u = drivers.filter((d) => !isSelectable(d));
-        return { selDrvs: s, unavailDrvs: u, ordDrvs: [...s, ...u] };
-    }, [drivers]);
-    const railOrder = useMemo(
-        () => ["__favorites__", ...ordDrvs.map((d) => d.config.id)],
-        [ordDrvs],
-    );
-    const favKeys = useMemo(
-        () => new Set(favoriteModels.map((f) => `${f.driverInstanceId}::${f.model}`)),
-        [favoriteModels],
-    );
-    const hasSelFavs = useMemo(
-        () => favoriteModels.some((f) => selDrvs.some((d) => d.config.id === f.driverInstanceId)),
-        [favoriteModels, selDrvs],
-    );
+    const [st, setSt] = useState<PickerState>(() => ({
+        activeCol: driverInstanceId || drivers[0]?.id || FAVORITES_COL,
+        query: "",
+        focusCol: "models",
+        hlIdx: 0,
+        hlEffIdx: 0,
+    }));
+    const patch = (p: Partial<PickerState>) => setSt((prev) => ({ ...prev, ...p }));
+    const hiddenSet = useMemo(() => new Set(state.ui.hiddenModels), [state.ui.hiddenModels]);
+    const isHidden = (drvId: string, mId: string) =>
+        hiddenSet.has(`${drvId}:${mId}`) || hiddenSet.has(mId);
+    const restoreHiddenForDriver = (drvId: string) => {
+        for (const key of state.ui.hiddenModels) {
+            if (key.startsWith(`${drvId}:`)) client.toggleHiddenModel(key);
+        }
+    };
 
+    // Initialize ONLY on false -> true transition so live driver/favorite updates never reset navigation.
     useEffect(() => {
-        if (open && !wasOpen.current) {
-            setRailId(
-                initialDriverId && ordDrvs.some((d) => d.config.id === initialDriverId)
-                    ? initialDriverId
-                    : hasSelFavs
-                      ? "__favorites__"
-                      : ordDrvs.some((d) => d.config.id === selectedDriverId)
-                        ? selectedDriverId
-                        : (selDrvs[0]?.config.id ?? ordDrvs[0]?.config.id ?? "__favorites__"),
-            );
-            setSearch("");
-            setFocusCol("models");
-            setHlKey(undefined);
-            setFbIdx(0);
-            committed.current = { driverId: selectedDriverId, model: selectedModel };
-            autoRef.current.clear();
-            searchRef.current?.focus();
-            if (onRefreshModels) {
-                for (const d of selDrvs) {
-                    const stale =
-                        d.modelsIncomplete === true ||
-                        (d.models !== undefined && !d.models.length) ||
-                        (!d.models && !d.config.models?.length && !d.config.model);
-                    if (stale && !autoRef.current.has(d.config.id)) {
-                        autoRef.current.add(d.config.id);
-                        void Promise.resolve(onRefreshModels(d.config.id)).catch(() => undefined);
+        if (open && !wasOpenRef.current) {
+            const hasFavs =
+                allowCrossDriver &&
+                state.server.favoriteModels.some(
+                    (f) =>
+                        !isHidden(f.driverInstanceId, f.modelId) &&
+                        readyDrivers.some((d) => d.id === f.driverInstanceId),
+                );
+            const col =
+                driverInstanceId && state.server.drivers[driverInstanceId]
+                    ? driverInstanceId
+                    : hasFavs
+                      ? FAVORITES_COL
+                      : (readyDrivers[0]?.id ?? drivers[0]?.id ?? FAVORITES_COL);
+            setSt((prev) => ({
+                ...prev,
+                activeCol: col,
+                query: "",
+                focusCol: "models",
+                hlKey: undefined,
+                hlIdx: 0,
+            }));
+            window.requestAnimationFrame(() => searchRef.current?.focus());
+        }
+        wasOpenRef.current = open;
+    }, [open]);
+
+    const favSet = useMemo(
+        () =>
+            new Set(state.server.favoriteModels.map((f) => `${f.driverInstanceId}\0${f.modelId}`)),
+        [state.server.favoriteModels],
+    );
+    const activeDriver =
+        st.activeCol !== FAVORITES_COL ? state.server.drivers[st.activeCol] : undefined;
+    const q = st.query.trim().toLowerCase();
+    const viewingUnavail = Boolean(!q && activeDriver && !isDriverReady(activeDriver));
+
+    const { rows, hiddenCount } = useMemo(() => {
+        const out: FlatModelRow[] = [];
+        let hidden = 0;
+        const allowed = (d: DriverInstanceConfig) =>
+            allowCrossDriver || !driverInstanceId || d.id === driverInstanceId;
+
+        if (q) {
+            for (const drv of readyDrivers) {
+                if (!allowed(drv)) continue;
+                for (const m of collectDriverModels(drv)) {
+                    if (
+                        !isHidden(drv.id, m.id) &&
+                        `${m.name ?? ""} ${m.id} ${drv.name} ${drv.kind}`.toLowerCase().includes(q)
+                    ) {
+                        out.push({
+                            driver: drv,
+                            model: m,
+                            isFavorite: favSet.has(`${drv.id}\0${m.id}`),
+                        });
                     }
                 }
             }
+            return { rows: out, hiddenCount: 0 };
         }
-        wasOpen.current = open;
+        if (st.activeCol === FAVORITES_COL) {
+            for (const fav of state.server.favoriteModels) {
+                if (isHidden(fav.driverInstanceId, fav.modelId)) continue;
+                const drv = state.server.drivers[fav.driverInstanceId];
+                const found =
+                    drv && isDriverReady(drv) && allowed(drv)
+                        ? collectDriverModels(drv).find((m) => m.id === fav.modelId)
+                        : undefined;
+                if (drv && found) out.push({ driver: drv, model: found, isFavorite: true });
+            }
+            return { rows: out, hiddenCount: 0 };
+        }
+        if (activeDriver && isDriverReady(activeDriver)) {
+            for (const m of collectDriverModels(activeDriver)) {
+                if (isHidden(activeDriver.id, m.id)) hidden += 1;
+                else
+                    out.push({
+                        driver: activeDriver,
+                        model: m,
+                        isFavorite: favSet.has(`${activeDriver.id}\0${m.id}`),
+                    });
+            }
+            out.sort((a, b) => Number(b.isFavorite) - Number(a.isFavorite));
+        }
+        return { rows: out, hiddenCount: hidden };
     }, [
-        open,
-        initialDriverId,
-        hasSelFavs,
-        selectedDriverId,
-        selectedModel,
-        ordDrvs,
-        selDrvs,
-        onRefreshModels,
+        activeDriver,
+        allowCrossDriver,
+        driverInstanceId,
+        favSet,
+        q,
+        readyDrivers,
+        st.activeCol,
+        hiddenSet,
+        state.server.drivers,
+        state.server.favoriteModels,
     ]);
 
-    const isGlobal = search.trim().length > 0;
-    const railDrv = useMemo(
-        () =>
-            railId === "__favorites__" ? undefined : ordDrvs.find((d) => d.config.id === railId),
-        [railId, ordDrvs],
-    );
-    const viewingUnavail = !isGlobal && railDrv !== undefined && !isSelectable(railDrv);
-
-    const rows = useMemo<ModelRowItem[]>(() => {
-        const needle = search.trim().toLowerCase();
-        if (needle) {
-            const m: { row: ModelRowItem; score: number }[] = [];
-            for (const driver of selDrvs)
-                for (const descriptor of extractModels(driver)) {
-                    const row = { driver, descriptor },
-                        score = scoreMatch(row, needle);
-                    if (score >= 0) m.push({ row, score });
-                }
-            m.sort(
-                (a, b) =>
-                    a.score - b.score ||
-                    (a.row.descriptor.label ?? a.row.descriptor.id).localeCompare(
-                        b.row.descriptor.label ?? b.row.descriptor.id,
-                    ),
-            );
-            return m.map((x) => x.row);
-        }
-        if (railId === "__favorites__")
-            return favoriteModels.flatMap((fav) => {
-                const driver = selDrvs.find((d) => d.config.id === fav.driverInstanceId);
-                return driver
-                    ? [
-                          {
-                              driver,
-                              descriptor: extractModels(driver).find((m) => m.id === fav.model) ?? {
-                                  id: fav.model,
-                              },
-                          },
-                      ]
-                    : [];
-            });
-        if (!railDrv || !isSelectable(railDrv)) return [];
-        const all = extractModels(railDrv);
-        const vis = all.filter(
-            (d) =>
-                !isModelHidden(hiddenMap, railDrv.config.id, d.id) ||
-                (railDrv.config.id === selectedDriverId && selectedModel === d.id),
-        );
-        return (vis.length ? vis : all).map((descriptor) => ({ driver: railDrv, descriptor }));
-    }, [
-        railId,
-        selDrvs,
-        railDrv,
-        favoriteModels,
-        search,
-        hiddenMap,
-        selectedDriverId,
-        selectedModel,
-    ]);
-
-    const prevNav = useRef("");
     useEffect(() => {
-        if (!open) {
-            prevNav.current = "";
-            return;
-        }
-        const ctx = `${railId}::${search}`;
-        if (prevNav.current === ctx) return;
-        prevNav.current = ctx;
-        const active = rows.find(
-            (r) =>
-                r.driver.config.id === selectedDriverId &&
-                (selectedModel === r.descriptor.id ||
-                    (selectedModel === undefined &&
-                        (r.driver.config.model === r.descriptor.id ||
-                            r.descriptor.id === "default"))),
+        if (!open) return void (prevNavCtxRef.current = "");
+        const ctx = `${st.activeCol}::${st.query}`;
+        if (prevNavCtxRef.current === ctx) return;
+        prevNavCtxRef.current = ctx;
+        const activeIdx = rows.findIndex(
+            (r) => r.driver.id === driverInstanceId && r.model.id === modelId,
         );
-        const tgt = active ?? rows[0];
-        setHlKey(tgt ? rowKey(tgt) : undefined);
-        setFbIdx(active ? rows.indexOf(active) : 0);
-    }, [open, railId, search, selectedDriverId, selectedModel, rows]);
+        const idx = activeIdx >= 0 ? activeIdx : 0;
+        const target = rows[idx];
+        setSt((prev) => ({ ...prev, hlIdx: idx, hlKey: target ? rowKeyOf(target) : undefined }));
+    }, [open, st.activeCol, st.query, driverInstanceId, modelId, rows]);
 
-    const clamped = useMemo(() => {
+    const clampedIdx = useMemo(() => {
         if (!rows.length) return 0;
-        if (hlKey !== undefined) {
-            const i = rows.findIndex((r) => rowKey(r) === hlKey);
+        if (st.hlKey !== undefined) {
+            const i = rows.findIndex((r) => rowKeyOf(r) === st.hlKey);
             if (i >= 0) return i;
         }
-        return Math.min(fbIdx, rows.length - 1);
-    }, [rows, hlKey, fbIdx]);
-
-    const hlAt = (i: number) => {
-        setFbIdx(i);
-        setHlKey(rows[i] ? rowKey(rows[i]) : undefined);
-    };
+        return Math.min(st.hlIdx, rows.length - 1);
+    }, [rows, st.hlKey, st.hlIdx]);
 
     useLayoutEffect(() => {
         if (!open) return;
-        const h = hoverRow.current;
-        hoverRow.current = null;
-        if (h !== clamped)
+        const hovered = hoverIdxRef.current;
+        hoverIdxRef.current = null;
+        if (hovered !== clampedIdx) {
             listRef.current
-                ?.querySelector<HTMLElement>(`[data-model-row-index="${clamped}"]`)
+                ?.querySelector<HTMLElement>(`[data-mp-row="${clampedIdx}"]`)
                 ?.scrollIntoView?.({ block: "nearest" });
-    }, [open, clamped]);
-
-    const bRow = rows[clamped];
-    const bDrv =
-        bRow?.driver ??
-        railDrv ??
-        ordDrvs.find((d) => d.config.id === selectedDriverId) ??
-        selDrvs[0] ??
-        ordDrvs[0];
-    const bDesc = useMemo(() => {
-        if (bRow) return bRow.descriptor;
-        if (!bDrv) return undefined;
-        const ms = extractModels(bDrv);
-        const pref =
-            bDrv.config.id === selectedDriverId
-                ? (selectedModel ?? bDrv.config.model)
-                : bDrv.config.model;
-        return ms.find((m) => m.id === pref) ?? ms[0];
-    }, [bRow, bDrv, selectedDriverId, selectedModel]);
-
-    const supEffs = useMemo<readonly C.ReasoningEffort[]>(() => {
-        if (bDrv && !isSelectable(bDrv)) return [];
-        if (bDesc?.reasoningLevels?.length) return bDesc.reasoningLevels;
-        if (bDrv?.reasoningLevels?.length) return bDrv.reasoningLevels;
-        return bDrv?.capabilities.reasoningEffort ? ALL_EFFORTS : [];
-    }, [bDesc, bDrv]);
-
-    const { effective: effEff, clamped: effClamped } = useMemo(
-        () =>
-            clampEffort(
-                reasoningEffort,
-                supEffs,
-                bDesc?.defaultEffort ?? bDrv?.config.defaultReasoningEffort,
-            ),
-        [reasoningEffort, supEffs, bDesc, bDrv],
-    );
-    useEffect(() => {
-        const i = effEff !== undefined ? supEffs.indexOf(effEff) : 0;
-        setHlEffIdx(i >= 0 ? i : 0);
-    }, [supEffs, effEff]);
-
-    const commitModel = (driver: C.DriverStatusEntry, desc?: C.ModelDescriptor) => {
-        if (!isSelectable(driver)) return;
-        const m = desc && desc.id !== "default" ? desc.id : undefined;
-        committed.current = { driverId: driver.config.id, model: m };
-        onSelectModel(driver.config.id, m);
-    };
-    const pickEffort = (level: C.ReasoningEffort) => {
-        if (bDrv && isSelectable(bDrv)) {
-            const tm = bDesc && bDesc.id !== "default" ? bDesc.id : undefined;
-            if (
-                committed.current.driverId !== bDrv.config.id ||
-                (tm !== undefined && committed.current.model !== tm)
-            )
-                commitModel(bDrv, bDesc);
         }
-        onChangeReasoningEffort(level);
-    };
+    }, [open, clampedIdx]);
 
-    useDismissible(open, onClose, {
-        ref: popRef,
-        ignoreSelector: "[data-model-picker-trigger]",
-    });
+    const browsedRow = rows[clampedIdx];
+    const selectedDriver = driverInstanceId ? state.server.drivers[driverInstanceId] : undefined;
+    const focusedDriver = browsedRow?.driver ?? activeDriver ?? selectedDriver ?? readyDrivers[0];
+    const focusedModel = useMemo(() => {
+        if (browsedRow) return browsedRow.model;
+        const list = collectDriverModels(focusedDriver);
+        const pref =
+            focusedDriver?.id === driverInstanceId
+                ? modelId || focusedDriver?.defaultModel
+                : focusedDriver?.defaultModel;
+        return list.find((m) => m.id === pref) ?? list[0];
+    }, [browsedRow, focusedDriver, driverInstanceId, modelId]);
+
+    const reasoningLevels = useMemo(
+        () =>
+            focusedDriver && isDriverReady(focusedDriver)
+                ? REASONING_ORDER.filter((l) => focusedModel?.reasoningLevels?.includes(l))
+                : [],
+        [focusedDriver, focusedModel],
+    );
+    const refreshId = (!q && activeDriver?.id) || focusedDriver?.id || driverInstanceId;
+    const hlAt = (idx: number) =>
+        patch({ hlIdx: idx, hlKey: rows[idx] ? rowKeyOf(rows[idx]!) : undefined });
 
     useEffect(() => {
         if (!open) return undefined;
         const onKey = (e: KeyboardEvent) => {
-            const t = e.target as HTMLElement | null;
+            if (e.isComposing || e.keyCode === 229) return;
+            const tgt = e.target as HTMLElement | null;
             const typing =
-                t instanceof HTMLInputElement ||
-                t instanceof HTMLTextAreaElement ||
-                t?.isContentEditable === true;
+                tgt instanceof HTMLInputElement ||
+                tgt instanceof HTMLTextAreaElement ||
+                tgt?.isContentEditable === true;
             if (
                 !typing &&
-                !search &&
+                !st.query &&
                 !e.metaKey &&
                 !e.ctrlKey &&
                 !e.altKey &&
                 /^[1-9]$/u.test(e.key)
             ) {
-                const i = Number.parseInt(e.key, 10) - 1,
-                    r = rows[i];
-                if (r && isSelectable(r.driver)) {
+                const idx = Number.parseInt(e.key, 10) - 1;
+                const row = rows[idx];
+                if (row && isDriverReady(row.driver)) {
                     e.preventDefault();
-                    hlAt(i);
-                    commitModel(r.driver, r.descriptor);
+                    hlAt(idx);
+                    onSelectModel(row.driver.id, row.model.id);
                 }
                 return;
             }
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                 const d = e.key === "ArrowDown" ? 1 : -1;
-                if (focusCol === "rail") {
+                if (st.focusCol === "rail") {
                     e.preventDefault();
                     const next =
                         railOrder[
-                            (Math.max(0, railOrder.indexOf(railId)) + d + railOrder.length) %
+                            (Math.max(0, railOrder.indexOf(st.activeCol)) + d + railOrder.length) %
                                 railOrder.length
                         ];
-                    if (next) setRailId(next);
-                } else if (focusCol === "effort" && supEffs.length) {
+                    if (next) patch({ activeCol: next, query: "" });
+                } else if (st.focusCol === "effort" && reasoningLevels.length > 0) {
                     e.preventDefault();
-                    setHlEffIdx((p) => (p + d + supEffs.length) % supEffs.length);
-                } else if (rows.length) {
+                    setSt((prev) => ({
+                        ...prev,
+                        hlEffIdx:
+                            (prev.hlEffIdx + d + reasoningLevels.length) % reasoningLevels.length,
+                    }));
+                } else if (rows.length > 0) {
                     e.preventDefault();
-                    setFocusCol("models");
-                    hlAt((clamped + d + rows.length) % rows.length);
+                    const nextIdx = (clampedIdx + d + rows.length) % rows.length;
+                    patch({ focusCol: "models", hlIdx: nextIdx, hlKey: rowKeyOf(rows[nextIdx]!) });
                 }
                 return;
             }
             if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-                if (t === searchRef.current && search.length && searchRef.current) {
+                if (tgt === searchRef.current && st.query.length > 0 && searchRef.current) {
                     const { selectionStart: s, selectionEnd: en } = searchRef.current;
                     if (
                         (e.key === "ArrowLeft" && !(s === 0 && en === 0)) ||
-                        (e.key === "ArrowRight" && !(s === search.length && en === search.length))
+                        (e.key === "ArrowRight" &&
+                            !(s === st.query.length && en === st.query.length))
                     )
                         return;
                 }
                 e.preventDefault();
-                setFocusCol((p) =>
-                    e.key === "ArrowLeft"
-                        ? p === "effort"
-                            ? "models"
-                            : "rail"
-                        : p === "rail"
-                          ? "models"
-                          : p === "models" && supEffs.length
-                            ? "effort"
-                            : p,
-                );
+                setSt((prev) => ({
+                    ...prev,
+                    focusCol:
+                        e.key === "ArrowLeft"
+                            ? prev.focusCol === "effort"
+                                ? "models"
+                                : "rail"
+                            : prev.focusCol === "rail"
+                              ? "models"
+                              : prev.focusCol === "models" && reasoningLevels.length > 0
+                                ? "effort"
+                                : prev.focusCol,
+                }));
                 return;
             }
             if (e.key === "Enter") {
-                if (focusCol === "effort" && supEffs.length) {
-                    const ef = supEffs[Math.min(hlEffIdx, supEffs.length - 1)];
-                    if (ef) {
+                if (tgt?.closest("button")) return;
+                if (st.focusCol === "effort" && reasoningLevels.length > 0) {
+                    const lvl = reasoningLevels[Math.min(st.hlEffIdx, reasoningLevels.length - 1)];
+                    if (lvl) {
                         e.preventDefault();
-                        pickEffort(ef);
+                        onSelectReasoningEffort?.(lvl);
                     }
                 } else if (
-                    focusCol === "models" &&
-                    rows.length &&
-                    isSelectable(rows[clamped].driver)
+                    st.focusCol === "models" &&
+                    rows[clampedIdx] &&
+                    isDriverReady(rows[clampedIdx]!.driver)
                 ) {
                     e.preventDefault();
-                    commitModel(rows[clamped].driver, rows[clamped].descriptor);
+                    onSelectModel(rows[clampedIdx]!.driver.id, rows[clampedIdx]!.model.id);
                 }
             }
         };
@@ -468,152 +371,158 @@ export function ModelPickerPopover({
         return () => window.removeEventListener("keydown", onKey);
     }, [
         open,
-        focusCol,
-        railId,
+        st.focusCol,
+        st.activeCol,
+        st.query,
+        st.hlEffIdx,
         railOrder,
-        search,
         rows,
-        clamped,
-        supEffs,
-        hlEffIdx,
+        clampedIdx,
+        reasoningLevels,
         onSelectModel,
-        onChangeReasoningEffort,
+        onSelectReasoningEffort,
     ]);
 
-    if (!open) return null;
-    const refTgt = !isGlobal && railDrv ? railDrv : bDrv;
-    const refreshing =
-        refTgt !== undefined &&
-        (refreshingDriverId === refTgt.config.id || localRefId === refTgt.config.id);
+    const unavailReason = (d: DriverInstanceConfig) =>
+        !d.enabled
+            ? t("This provider is disabled in Harness settings.")
+            : d.authStatus === "unauthenticated"
+              ? t("{name} is not authenticated. Sign in or add credentials in Provider Settings.", {
+                    name: d.name,
+                })
+              : t("{name} is currently unavailable. Check configuration in Provider Settings.", {
+                    name: d.name,
+                });
 
-    const railBtn = (e: C.DriverStatusEntry, unavail: boolean) => {
-        const active = !isGlobal && railId === e.config.id;
+    const openProviders = () => (onClose(), openSettings("providers"));
+
+    const renderRailBtn = (drv: DriverInstanceConfig, unavail: boolean) => {
+        const locked =
+            !allowCrossDriver && Boolean(driverInstanceId) && drv.id !== driverInstanceId;
+        const active = !q && st.activeCol === drv.id;
+        const dotCls = !drv.enabled
+            ? styles.mpStatusDisabled
+            : drv.available === false
+              ? styles.mpStatusError
+              : styles.mpStatusReady;
         return (
             <button
-                key={e.config.id}
+                key={drv.id}
                 type="button"
                 role="tab"
+                disabled={locked}
                 aria-selected={active}
-                aria-label={unavail ? `${e.config.name} (unavailable)` : e.config.name}
+                aria-label={unavail ? `${drv.name} (unavailable)` : drv.name}
                 title={
-                    unavail
-                        ? `${e.config.name} — ${unavailReason(e)}`
-                        : `${e.config.name} (${Fmt.formatDriverLabel(e.config.driver)})`
+                    locked
+                        ? (crossDriverHint ??
+                          t("Cross-driver switching is only available on the main thread"))
+                        : unavail
+                          ? `${drv.name} — ${unavailReason(drv)}`
+                          : drv.name
                 }
-                className={`model-rail-btn${unavail ? " model-rail-btn--disabled" : ""}${active ? " model-rail-btn--active" : ""}`}
-                onClick={() => {
-                    setRailId(e.config.id);
-                    setSearch("");
-                    setFocusCol("models");
-                }}
+                className={`${styles.mpRailBtn}${unavail || locked ? ` ${styles.mpRailBtnDisabled}` : ""}${active ? ` ${styles.mpRailBtnActive}` : ""}`}
+                onClick={() => patch({ activeCol: drv.id, query: "", focusCol: "models" })}
             >
-                <Ic.ProviderGlyph
-                    driver={e.config.driver}
-                    hint={`${e.config.name} ${e.config.command ?? ""}`}
-                    accountTag={e.config.accountTag}
-                    size={16}
-                />
-                <span
-                    className={`model-rail-status-dot model-rail-status-dot--${statusTone(e)}`}
-                    aria-hidden="true"
-                />
+                <Ic.ProviderGlyph driver={drv.kind} driverConfig={drv} size={16} />
+                <span className={`${styles.mpStatusDot} ${dotCls}`} aria-hidden="true" />
             </button>
         );
     };
 
     return (
-        <div
-            ref={popRef}
-            className="model-picker-popover"
+        <Popover
+            open={open}
+            anchorRef={anchorRef}
+            onClose={onClose}
+            placement={placement}
+            align={align}
+            gap={8}
+            width={600}
+            maxWidth={620}
+            estHeight={316}
+            minFlipHeight={240}
             role="dialog"
-            aria-label={t("Model and thinking picker")}
-            data-testid="model-picker-popover"
+            ariaLabel={t("Model and thinking picker")}
+            testId="model-picker-popover"
+            className={styles.mpPopover}
         >
-            <div className="model-picker-body">
-                <div
-                    className={`model-picker-rail${focusCol === "rail" ? " model-picker-pane--focused" : ""}`}
-                    role="tablist"
-                    aria-label={t("Agent providers")}
-                >
+            <div className={styles.mpBody}>
+                <div className={styles.mpRail} role="tablist" aria-label={t("Agent providers")}>
                     <button
                         type="button"
                         role="tab"
-                        aria-selected={!isGlobal && railId === "__favorites__"}
-                        aria-label={t("Favorite models")}
+                        aria-selected={!q && st.activeCol === FAVORITES_COL}
+                        aria-label={t("Favorites")}
                         title={t("Favorites")}
-                        className={`model-rail-btn${!isGlobal && railId === "__favorites__" ? " model-rail-btn--active" : ""}`}
-                        onClick={() => {
-                            setRailId("__favorites__");
-                            setSearch("");
-                            setFocusCol("models");
-                        }}
+                        className={`${styles.mpRailBtn}${!q && st.activeCol === FAVORITES_COL ? ` ${styles.mpRailBtnActive}` : ""}`}
+                        onClick={() =>
+                            patch({ activeCol: FAVORITES_COL, query: "", focusCol: "models" })
+                        }
                     >
-                        <Ic.StarIcon size={15} filled={!isGlobal && railId === "__favorites__"} />
+                        <Ic.StarIcon size={15} filled={!q && st.activeCol === FAVORITES_COL} />
                     </button>
-                    <div className="model-rail-divider" />
-                    <div className="model-rail-providers">
-                        {selDrvs.map((e) => railBtn(e, false))}
-                        {unavailDrvs.length > 0 && selDrvs.length > 0 && (
-                            <div className="model-rail-divider" />
+                    <div className={styles.mpRailDivider} />
+                    <div className={styles.mpRailProviders}>
+                        {readyDrivers.map((d) => renderRailBtn(d, false))}
+                        {unavailDrivers.length > 0 && readyDrivers.length > 0 && (
+                            <div className={styles.mpRailDivider} />
                         )}
-                        {unavailDrvs.map((e) => railBtn(e, true))}
+                        {unavailDrivers.map((d) => renderRailBtn(d, true))}
                     </div>
                     <button
                         type="button"
-                        className="model-rail-btn model-rail-add"
+                        className={`${styles.mpRailBtn} ${styles.mpRailAdd}`}
                         aria-label={t("Configure providers")}
                         title={t("Add or configure agent providers")}
-                        onClick={() => {
-                            onClose();
-                            onOpenProvidersSettings();
-                        }}
+                        onClick={openProviders}
                     >
                         <Ic.PlusIcon size={15} />
                     </button>
                 </div>
 
-                <div
-                    className={`model-picker-models${focusCol === "models" ? " model-picker-pane--focused" : ""}`}
-                >
-                    <div className="model-picker-search-wrap">
-                        <div className="model-picker-search-field">
-                            <Ic.SearchIcon size={13} className="model-picker-search-icon" />
+                <div className={styles.mpModelsCol}>
+                    <div className={styles.mpSearchWrap}>
+                        <div className={styles.mpSearchField}>
+                            <Ic.SearchIcon size={13} className={styles.mpSearchIcon} />
                             <input
                                 ref={searchRef}
                                 type="search"
-                                className="model-picker-search"
+                                className={styles.mpSearchInput}
                                 aria-label={t("Search models")}
                                 placeholder={t("Search all models...")}
-                                value={search}
-                                onFocus={() => setFocusCol("models")}
-                                onChange={(e) => {
-                                    setSearch(e.target.value);
-                                    setHlKey(undefined);
-                                    setFbIdx(0);
-                                }}
+                                value={st.query}
+                                onFocus={() => patch({ focusCol: "models" })}
+                                onChange={(e) =>
+                                    patch({ query: e.target.value, hlKey: undefined, hlIdx: 0 })
+                                }
                             />
                         </div>
-                        {onRefreshModels && refTgt && (
+                        {refreshId && (
                             <button
                                 type="button"
-                                className="model-picker-refresh-btn"
+                                className={styles.mpRefreshBtn}
                                 aria-label={t("Refresh models for {name}", {
-                                    name: refTgt.config.name,
+                                    name: state.server.drivers[refreshId]?.name ?? refreshId,
                                 })}
-                                title={t("Refresh models for {name}", { name: refTgt.config.name })}
-                                disabled={refreshing}
+                                title={t("Refresh models for {name}", {
+                                    name: state.server.drivers[refreshId]?.name ?? refreshId,
+                                })}
+                                disabled={Boolean(st.refreshingId)}
                                 onClick={() => {
-                                    const tid = refTgt.config.id;
-                                    setLocalRefId(tid);
-                                    void Promise.resolve(onRefreshModels(tid)).finally(() => {
-                                        if (mounted.current)
-                                            setLocalRefId((p) => (p === tid ? undefined : p));
-                                    });
+                                    patch({ refreshingId: refreshId });
+                                    void runAction(
+                                        () =>
+                                            client.providers.refreshModels({
+                                                driverInstanceId: refreshId,
+                                            }),
+                                        t("Models refreshed"),
+                                    ).finally(() => patch({ refreshingId: undefined }));
                                 }}
                             >
                                 <Ic.RefreshIcon
                                     size={13}
-                                    className={refreshing ? "model-picker-spin" : undefined}
+                                    className={st.refreshingId ? styles.mpSpin : undefined}
                                 />
                             </button>
                         )}
@@ -621,64 +530,67 @@ export function ModelPickerPopover({
 
                     <div
                         ref={listRef}
-                        className="model-picker-list"
+                        className={styles.mpList}
                         role="listbox"
                         aria-label={t("Models")}
                         tabIndex={-1}
                     >
-                        {viewingUnavail && railDrv ? (
+                        {viewingUnavail && activeDriver ? (
                             <div
-                                className="model-picker-unavailable"
+                                className={styles.mpUnavailable}
                                 data-testid="model-picker-unavailable"
                             >
-                                <div className="model-picker-unavailable-head">
+                                <div className={styles.mpUnavailableHead}>
                                     <Ic.ProviderGlyph
-                                        driver={railDrv.config.driver}
-                                        hint={`${railDrv.config.name} ${railDrv.config.command ?? ""}`}
-                                        accountTag={railDrv.config.accountTag}
+                                        driver={activeDriver.kind}
+                                        driverConfig={activeDriver}
                                         size={15}
                                     />
-                                    <span>{railDrv.config.name}</span>
+                                    <span>{activeDriver.name}</span>
                                 </div>
-                                <div className="model-picker-unavailable-detail">
-                                    {unavailReason(railDrv)}
-                                </div>
-                                <button
-                                    type="button"
-                                    className="model-picker-configure-btn"
-                                    onClick={() => {
-                                        onClose();
-                                        onOpenProvidersSettings();
-                                    }}
+                                <span className={styles.muted}>{unavailReason(activeDriver)}</span>
+                                <Btn
+                                    size="xs"
+                                    icon={<Ic.SettingsIcon size={12} />}
+                                    onClick={openProviders}
                                 >
-                                    <Ic.SettingsIcon size={12} />
-                                    <span>{t("Configure provider")}</span>
-                                </button>
+                                    {t("Configure providers")}
+                                </Btn>
                             </div>
                         ) : rows.length === 0 ? (
-                            <div className="model-picker-empty">
-                                {isGlobal
-                                    ? t("No matching models across enabled providers.")
-                                    : railId === "__favorites__"
-                                      ? t("Star models to pin favorites here.")
-                                      : t("No matching models.")}
+                            <div className={styles.mpEmpty}>
+                                {hiddenCount > 0 && activeDriver ? (
+                                    <>
+                                        <span>{t("All models for this provider are hidden.")}</span>
+                                        <Btn
+                                            size="xs"
+                                            icon={<Ic.RotateCcwIcon size={12} />}
+                                            onClick={() => restoreHiddenForDriver(activeDriver.id)}
+                                        >
+                                            {t("Restore hidden models")}
+                                        </Btn>
+                                    </>
+                                ) : q ? (
+                                    t("No matching models across enabled providers.")
+                                ) : st.activeCol === FAVORITES_COL ? (
+                                    t("Star models to pin favorites here.")
+                                ) : (
+                                    t("No matching models.")
+                                )}
                             </div>
                         ) : (
-                            rows.map(({ driver, descriptor }, idx) => {
+                            rows.map((row, idx) => {
                                 const isCur =
-                                    driver.config.id === selectedDriverId &&
-                                    (selectedModel === descriptor.id ||
-                                        (selectedModel === undefined &&
-                                            (driver.config.model === descriptor.id ||
-                                                descriptor.id === "default")));
-                                const isFav = favKeys.has(`${driver.config.id}::${descriptor.id}`);
+                                    row.driver.id === driverInstanceId && row.model.id === modelId;
+                                const label = row.model.name?.trim() || row.model.id;
+                                const allowHide = st.activeCol !== FAVORITES_COL && !q;
                                 return (
                                     <div
-                                        key={`${driver.config.id}-${descriptor.id}`}
-                                        data-model-row-index={idx}
-                                        className={`model-row${isCur ? " model-row--active" : ""}${idx === clamped ? " model-row--highlighted" : ""}`}
+                                        key={`${row.driver.id}:${row.model.id}`}
+                                        data-mp-row={idx}
+                                        className={`${styles.mpRow}${isCur ? ` ${styles.mpRowActive}` : ""}${idx === clampedIdx ? ` ${styles.mpRowHighlighted}` : ""}`}
                                         onMouseEnter={() => {
-                                            hoverRow.current = idx;
+                                            hoverIdxRef.current = idx;
                                             hlAt(idx);
                                         }}
                                     >
@@ -686,35 +598,38 @@ export function ModelPickerPopover({
                                             type="button"
                                             role="option"
                                             aria-selected={isCur}
-                                            className="model-row-select"
-                                            onClick={() => commitModel(driver, descriptor)}
+                                            className={styles.mpRowSelect}
+                                            onClick={() =>
+                                                onSelectModel(row.driver.id, row.model.id)
+                                            }
                                         >
                                             <Ic.ProviderGlyph
-                                                driver={driver.config.driver}
-                                                hint={`${driver.config.name} ${driver.config.command ?? ""}`}
+                                                driver={row.driver.kind}
+                                                driverConfig={row.driver}
                                                 size={14}
                                             />
-                                            <span className="model-row-name">
-                                                {descriptor.label ?? descriptor.id}
+                                            <span className={styles.mpRowName} title={row.model.id}>
+                                                {label}
                                             </span>
-                                            {(isGlobal || railId === "__favorites__") && (
+                                            {(q || st.activeCol === FAVORITES_COL) && (
                                                 <span
-                                                    className="model-row-provider-badge"
-                                                    title={driver.config.name}
+                                                    className={styles.mpRowBadge}
+                                                    title={row.driver.name}
                                                 >
-                                                    {driver.config.name}
+                                                    {row.driver.name}
                                                 </span>
                                             )}
-                                            {descriptor.contextWindow !== undefined && (
-                                                <span className="model-row-ctx mono tabular-nums">
-                                                    {Fmt.formatCompactNumber(
-                                                        descriptor.contextWindow,
-                                                    )}
-                                                </span>
-                                            )}
-                                            {!isGlobal && idx < 9 && (
+                                            {typeof row.model.contextWindow === "number" &&
+                                                row.model.contextWindow > 0 && (
+                                                    <span className={styles.mpRowCtx}>
+                                                        {formatCompactNumber(
+                                                            row.model.contextWindow,
+                                                        )}
+                                                    </span>
+                                                )}
+                                            {!q && idx < 9 && (
                                                 <span
-                                                    className="model-row-shortcut mono tabular-nums"
+                                                    className={styles.mpRowIdx}
                                                     aria-hidden="true"
                                                 >
                                                     {idx + 1}
@@ -723,33 +638,49 @@ export function ModelPickerPopover({
                                             {isCur && (
                                                 <Ic.CheckIcon
                                                     size={13}
-                                                    className="model-row-check"
+                                                    className={styles.mpRowCheck}
                                                 />
                                             )}
                                         </button>
-                                        {descriptor.id !== "default" && (
+                                        <button
+                                            type="button"
+                                            className={`${styles.mpRowAction}${row.isFavorite ? ` ${styles.mpStarActive}` : ""}`}
+                                            aria-label={t(
+                                                row.isFavorite
+                                                    ? "Remove favorite"
+                                                    : "Add to favorites",
+                                            )}
+                                            title={t(
+                                                row.isFavorite
+                                                    ? "Remove favorite"
+                                                    : "Add to favorites",
+                                            )}
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                void runAction(() =>
+                                                    client.providers.toggleFavorite({
+                                                        driverInstanceId: row.driver.id,
+                                                        modelId: row.model.id,
+                                                    }),
+                                                );
+                                            }}
+                                        >
+                                            <Ic.StarIcon size={12} filled={row.isFavorite} />
+                                        </button>
+                                        {allowHide && (
                                             <button
                                                 type="button"
-                                                className={`model-star-btn${isFav ? " model-star-btn--active" : ""}`}
-                                                aria-label={
-                                                    isFav
-                                                        ? `Unfavorite ${descriptor.id}`
-                                                        : `Favorite ${descriptor.id}`
-                                                }
-                                                title={
-                                                    isFav
-                                                        ? t("Remove favorite")
-                                                        : t("Add to favorites")
-                                                }
+                                                className={styles.mpRowAction}
+                                                aria-label={t("Hide model {name}", { name: label })}
+                                                title={t("Hide model")}
                                                 onClick={(e) => {
                                                     e.stopPropagation();
-                                                    onToggleFavorite(
-                                                        driver.config.id,
-                                                        descriptor.id,
+                                                    client.toggleHiddenModel(
+                                                        `${row.driver.id}:${row.model.id}`,
                                                     );
                                                 }}
                                             >
-                                                <Ic.StarIcon size={12} filled={isFav} />
+                                                <Ic.XIcon size={11} />
                                             </button>
                                         )}
                                     </div>
@@ -757,67 +688,71 @@ export function ModelPickerPopover({
                             })
                         )}
                     </div>
+
+                    {activeDriver && hiddenCount > 0 && rows.length > 0 && (
+                        <div className={styles.mpRestoreBar}>
+                            <Btn
+                                variant="ghost"
+                                size="xs"
+                                icon={<Ic.RotateCcwIcon size={11} />}
+                                onClick={() => restoreHiddenForDriver(activeDriver.id)}
+                            >
+                                {t("Restore {count} hidden", { count: hiddenCount })}
+                            </Btn>
+                        </div>
+                    )}
                 </div>
 
-                <div
-                    className={`model-picker-thinking${focusCol === "effort" ? " model-picker-pane--focused" : ""}`}
-                >
-                    <div className="model-thinking-head">
-                        <span className="model-thinking-title">{t("Thinking Level")}</span>
-                        {bDrv && (
-                            <span className="model-thinking-provider">{bDrv.config.name}</span>
+                <div className={styles.mpThinkingCol} aria-label={t("Thinking level")}>
+                    <div className={styles.mpThinkingHead}>
+                        <span className={styles.mpThinkingTitle}>{t("Thinking Level")}</span>
+                        {focusedDriver && (
+                            <span className={styles.mpThinkingProvider}>{focusedDriver.name}</span>
                         )}
                         <span
-                            className="model-thinking-model mono"
-                            title={bDesc?.label ?? bDesc?.id ?? bDrv?.config.name}
+                            className={styles.mpThinkingModel}
+                            title={focusedModel?.name || focusedModel?.id || focusedDriver?.name}
                         >
-                            {bDesc?.id ?? bDrv?.config.name ?? "—"}
+                            {focusedModel?.id ?? focusedDriver?.name ?? "—"}
                         </span>
                     </div>
-                    {supEffs.length === 0 ? (
-                        <div className="model-thinking-unsupported">
-                            {bDrv && !isSelectable(bDrv)
-                                ? t("Enable and configure this provider to adjust thinking levels.")
-                                : t("Reasoning effort controls are not exposed by this model.")}
+                    {!focusedDriver?.enabled ? (
+                        <div className={styles.mpThinkingNote}>
+                            {t("Enable and configure this provider to adjust thinking levels.")}
+                        </div>
+                    ) : reasoningLevels.length === 0 ? (
+                        <div className={styles.mpThinkingNote}>
+                            {t("Reasoning effort controls are not exposed by this model.")}
                         </div>
                     ) : (
-                        <>
-                            <div
-                                className="model-thinking-options"
-                                role="radiogroup"
-                                aria-label={t("Thinking level")}
-                            >
-                                {supEffs.map((lvl, idx) => {
-                                    const sel = effEff === lvl,
-                                        hl = focusCol === "effort" && idx === hlEffIdx;
-                                    return (
-                                        <button
-                                            key={lvl}
-                                            type="button"
-                                            role="radio"
-                                            aria-checked={sel}
-                                            className={`thinking-opt-btn${sel ? " thinking-opt-btn--active" : ""}${hl ? " thinking-opt-btn--highlighted" : ""}`}
-                                            onMouseEnter={() => setHlEffIdx(idx)}
-                                            onClick={() => pickEffort(lvl)}
-                                        >
-                                            <span>{Fmt.formatReasoningEffortLabel(lvl)}</span>
-                                            {sel && <Ic.CheckIcon size={12} />}
-                                        </button>
-                                    );
-                                })}
-                            </div>
-                            {effClamped && reasoningEffort && effEff && (
-                                <div className="model-thinking-clamped-note">
-                                    {t("Clamped from {from} to {to} for this model.", {
-                                        from: Fmt.formatReasoningEffortLabel(reasoningEffort),
-                                        to: Fmt.formatReasoningEffortLabel(effEff),
-                                    })}
-                                </div>
-                            )}
-                        </>
+                        <div
+                            className={styles.mpThinkingOpts}
+                            role="radiogroup"
+                            aria-label={t("Thinking level")}
+                        >
+                            {reasoningLevels.map((lvl, idx) => {
+                                const active = reasoningEffort === lvl;
+                                const hl = st.focusCol === "effort" && idx === st.hlEffIdx;
+                                return (
+                                    <button
+                                        key={lvl}
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={active}
+                                        disabled={!onSelectReasoningEffort}
+                                        className={`${styles.mpThinkingBtn}${active ? ` ${styles.mpThinkingBtnActive}` : ""}${hl ? ` ${styles.mpThinkingBtnHighlighted}` : ""}`}
+                                        onMouseEnter={() => patch({ hlEffIdx: idx })}
+                                        onClick={() => onSelectReasoningEffort?.(lvl)}
+                                    >
+                                        <span>{formatReasoningEffortLabel(lvl, locale)}</span>
+                                        {active && <Ic.CheckIcon size={12} />}
+                                    </button>
+                                );
+                            })}
+                        </div>
                     )}
                 </div>
             </div>
-        </div>
+        </Popover>
     );
 }

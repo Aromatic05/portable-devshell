@@ -1,165 +1,124 @@
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
-import { useI18n } from "../../lib/i18n.js";
-import { Button } from "../ui/Button.js";
+import { selectFindQuery } from "@portable-devshell/harness-client-runtime";
+import { useCallback, useEffect, useRef } from "react";
+
+import { useHarness, useHarnessState, useI18n } from "../../context/HarnessContext.js";
 import { ChevronDownIcon, ChevronUpIcon, SearchIcon, XIcon } from "../ui/Icons.js";
+import styles from "../../styles/Chat.module.css";
 
 export interface FindBarProps {
-    open: boolean;
-    query: string;
-    matchCount: number;
-    activeMatchIndex: number;
-    onChangeQuery: (query: string) => void;
-    onNext: () => void;
-    onPrev: () => void;
-    onClose: () => void;
-    className?: string;
-    testId?: string;
-    ariaLabel?: string;
-    inputAriaLabel?: string;
-    placeholder?: string;
-    compact?: boolean;
-    disableWindowEscape?: boolean;
+    readonly paneId?: string;
+    readonly feedContainerRef: React.MutableRefObject<HTMLDivElement | null>;
+    readonly onClose: () => void;
 }
 
-export function FindBar({
-    open,
-    query,
-    matchCount,
-    activeMatchIndex,
-    onChangeQuery,
-    onNext,
-    onPrev,
-    onClose,
-    className,
-    testId = "find-bar",
-    ariaLabel,
-    inputAriaLabel,
-    placeholder,
-    compact = false,
-    disableWindowEscape = false,
-}: FindBarProps) {
+/**
+ * Per-pane In-transcript FindBar (R27):
+ * - Updates `ui.findQueryByPane[paneId]` so Main Chat and SideChat never leak search highlights.
+ * - Auto-expands collapsed tools/process groups and highlights hits across prose & code blocks.
+ * - Tracks match index & count via DOM refs (0 `useState`).
+ */
+export function FindBar({ paneId = "main", feedContainerRef, onClose }: FindBarProps) {
+    const { client } = useHarness();
+    const state = useHarnessState();
     const { t } = useI18n();
+    const query = selectFindQuery(state, paneId) ?? "";
+
     const inputRef = useRef<HTMLInputElement | null>(null);
+    const countRef = useRef<HTMLSpanElement | null>(null);
+    const activeIdxRef = useRef(0);
 
-    useEffect(() => {
-        if (open) {
-            inputRef.current?.focus();
-            inputRef.current?.select();
-        }
-    }, [open]);
-
-    useEffect(() => {
-        if (!open || disableWindowEscape) return undefined;
-        const onWindowKey = (e: globalThis.KeyboardEvent) => {
-            if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.key !== "Escape")
+    const focusHit = useCallback(
+        (targetIndex: number) => {
+            const root = feedContainerRef.current;
+            const countEl = countRef.current;
+            if (!root) {
+                if (countEl) countEl.textContent = "0/0";
                 return;
-            if (document.querySelector(".ui-dialog")) return;
-            e.preventDefault();
-            onClose();
-        };
-        window.addEventListener("keydown", onWindowKey);
-        return () => window.removeEventListener("keydown", onWindowKey);
-    }, [open, disableWindowEscape, onClose]);
+            }
+            const marks = Array.from(root.querySelectorAll<HTMLElement>("mark.harness-find-hit"));
+            for (const m of marks) m.classList.remove("harness-find-hit-active");
+            if (marks.length === 0) {
+                activeIdxRef.current = 0;
+                if (countEl) countEl.textContent = "0/0";
+                return;
+            }
+            const clamped = ((targetIndex % marks.length) + marks.length) % marks.length;
+            activeIdxRef.current = clamped;
+            if (countEl) countEl.textContent = `${clamped + 1}/${marks.length}`;
+            const active = marks[clamped];
+            if (active) {
+                active.classList.add("harness-find-hit-active");
+                active.scrollIntoView({ block: "center", behavior: "smooth" });
+            }
+        },
+        [feedContainerRef],
+    );
 
-    if (!open) return null;
+    useEffect(() => {
+        inputRef.current?.focus();
+    }, []);
 
-    const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-        if (event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            onClose();
-            return;
-        }
-        if (event.key === "Enter" && (!compact || matchCount > 0)) {
-            event.preventDefault();
-            if (event.shiftKey) onPrev();
-            else onNext();
-        }
+    // Wait briefly after query changes so auto-expanded tools & MarkdownView highlights mount.
+    useEffect(() => {
+        const timer = window.setTimeout(() => focusHit(0), 60);
+        return () => window.clearTimeout(timer);
+    }, [query, focusHit]);
+
+    const close = () => {
+        client.setFindQuery(undefined, paneId);
+        onClose();
     };
 
-    const sep = compact ? "/" : " / ";
-    const counterText =
-        query.trim().length === 0
-            ? ""
-            : matchCount === 0
-              ? `0${sep}0`
-              : `${activeMatchIndex + 1}${sep}${matchCount}`;
-    const iconSz = compact ? 12 : 14;
-    const navBtn = (
-        label: string,
-        title: string | undefined,
-        disabled: boolean,
-        onClick: () => void,
-        icon: ReactNode,
-    ) =>
-        compact ? (
-            <button
-                type="button"
-                className="fv-icon-btn"
-                aria-label={label}
-                disabled={disabled}
-                onClick={onClick}
-            >
-                {icon}
-            </button>
-        ) : (
-            <Button
-                variant="ghost"
-                size="icon"
-                aria-label={label}
-                title={title}
-                disabled={disabled}
-                onClick={onClick}
-            >
-                {icon}
-            </Button>
-        );
-
     return (
-        <div
-            className={className ?? "find-bar"}
-            role="search"
-            aria-label={ariaLabel ?? (compact ? undefined : t("Find in thread"))}
-            data-testid={testId}
-        >
-            <SearchIcon
-                size={iconSz}
-                className={compact ? "fv-find-icon" : undefined}
-                style={compact ? undefined : { color: "var(--text-muted)", flexShrink: 0 }}
-            />
+        <div className={styles.findBar} role="search" aria-label={t("Find in thread")}>
+            <SearchIcon size={13} className={styles.findIcon} />
             <input
                 ref={inputRef}
-                type={compact ? "search" : "text"}
-                className={compact ? "fv-find-input" : "find-bar-input"}
-                aria-label={inputAriaLabel ?? t("Find in conversation")}
-                placeholder={placeholder ?? t("Find in thread...")}
+                className={styles.findInput}
                 value={query}
-                onChange={(event) => onChangeQuery(event.target.value)}
-                onKeyDown={handleKeyDown}
+                onChange={(e) => client.setFindQuery(e.target.value, paneId)}
+                onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                        e.preventDefault();
+                        close();
+                    } else if (e.key === "Enter") {
+                        e.preventDefault();
+                        focusHit(e.shiftKey ? activeIdxRef.current - 1 : activeIdxRef.current + 1);
+                    }
+                }}
+                placeholder={t("Find in thread...")}
+                aria-label={t("Find in conversation")}
             />
-            {counterText.length > 0 && (
-                <span
-                    className={compact ? "fv-find-count mono tabular-nums" : "find-bar-count mono"}
-                >
-                    {counterText}
-                </span>
-            )}
-            {navBtn(
-                t("Previous match"),
-                t("Previous match (Shift+Enter)"),
-                matchCount === 0,
-                onPrev,
-                <ChevronUpIcon size={iconSz} />,
-            )}
-            {navBtn(
-                t("Next match"),
-                t("Next match (Enter)"),
-                matchCount === 0,
-                onNext,
-                <ChevronDownIcon size={iconSz} />,
-            )}
-            {navBtn(t("Close find"), t("Close (Esc)"), false, onClose, <XIcon size={iconSz} />)}
+            <span ref={countRef} className={styles.findCount}>
+                0/0
+            </span>
+            <button
+                type="button"
+                className={styles.findNavBtn}
+                aria-label={t("Previous match")}
+                title={t("Previous match (Shift+Enter)")}
+                onClick={() => focusHit(activeIdxRef.current - 1)}
+            >
+                <ChevronUpIcon size={13} />
+            </button>
+            <button
+                type="button"
+                className={styles.findNavBtn}
+                aria-label={t("Next match")}
+                title={t("Next match (Enter)")}
+                onClick={() => focusHit(activeIdxRef.current + 1)}
+            >
+                <ChevronDownIcon size={13} />
+            </button>
+            <button
+                type="button"
+                className={styles.findNavBtn}
+                aria-label={t("Close find")}
+                title={t("Close (Esc)")}
+                onClick={close}
+            >
+                <XIcon size={13} />
+            </button>
         </div>
     );
 }

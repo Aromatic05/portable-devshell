@@ -1,0 +1,947 @@
+import { randomBytes, randomUUID } from "node:crypto";
+
+import {
+    compactObject,
+    type ChangeEventEnvelope,
+    type InteractMode,
+    type JsonValue,
+    type TriggerKind,
+    type TriggerRecord,
+} from "@portable-devshell/harness-contracts";
+import { Cron } from "croner";
+
+import {
+    asObj,
+    clampLimit,
+    colStr,
+    commitDomainTx,
+    optBool,
+    optNum,
+    optStr,
+    pickNullable,
+    rawStr,
+    reqStr,
+    safeTokenEquals,
+    toolError,
+    toolJson,
+    type ChangeBus,
+    type Store,
+} from "../../base/index.js";
+import type {
+    ToolCallContext,
+    ToolDomainRegistration,
+    ToolExecutionResult,
+} from "../../gateways/mcp/ToolRegistry.js";
+
+const MAX_TIMEOUT_MS = 2_147_483_647;
+const DEFAULT_MIN_INTERVAL_MS = 1_000;
+const HARD_MIN_INTERVAL_MS = 10;
+const DEFAULT_WAIT_TIMEOUT_MS = 60_000;
+const MAX_WAIT_TIMEOUT_MS = 3_600_000;
+const ANCHOR_KEYS =
+    "session,thread,turn,item,interaction,post,comment,pr,trigger,inbox,binding,persona".split(",");
+
+const EVENT_WAIT_SCHEMA = {
+    type: "object",
+    additionalProperties: false,
+    required: ["eventKinds"],
+    properties: {
+        eventKinds: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 32 },
+        threadId: { type: "string" },
+        timeoutMs: { type: "integer", minimum: 100, maximum: MAX_WAIT_TIMEOUT_MS },
+    },
+};
+
+const triggerManageSchema = (minIntervalMs: number): Record<string, unknown> => ({
+    type: "object",
+    additionalProperties: false,
+    required: ["action"],
+    properties: {
+        action: { type: "string", enum: ["list", "get", "create", "update", "delete"] },
+        id: { type: "string" },
+        name: { type: "string" },
+        kind: { type: "string", enum: ["cron", "interval", "event", "callback"] },
+        enabled: { type: "boolean" },
+        cronExpression: { type: "string" },
+        intervalMs: { type: "integer", minimum: minIntervalMs },
+        eventType: { type: "string" },
+        prompt: { type: "string" },
+        isolated: { type: "boolean" },
+        threadId: { type: "string" },
+    },
+});
+
+const UPSERT_TRIGGER_SQL = `INSERT INTO triggers (
+    id, session_id, thread_id, name, kind, enabled, cron_expression, interval_ms, event_type,
+    callback_token, callback_secret, task_id, prompt, isolated, once, delivery_mode,
+    last_fired_at, next_fire_at, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+    thread_id = excluded.thread_id, name = excluded.name, enabled = excluded.enabled,
+    cron_expression = excluded.cron_expression, interval_ms = excluded.interval_ms,
+    event_type = excluded.event_type, callback_token = excluded.callback_token,
+    callback_secret = excluded.callback_secret, task_id = excluded.task_id,
+    prompt = excluded.prompt, isolated = excluded.isolated,
+    once = excluded.once, delivery_mode = excluded.delivery_mode,
+    next_fire_at = excluded.next_fire_at, updated_at = excluded.updated_at`;
+
+export interface AutomationDispatchInput {
+    readonly triggerId: string;
+    readonly triggerName: string;
+    readonly sessionId: string;
+    readonly threadId?: string;
+    readonly prompt: string;
+    readonly isolated: boolean;
+    /** R13 invariant: isolated automation runs NEVER wake/poke the parent thread. */
+    readonly wakeParent: false;
+    readonly event?: ChangeEventEnvelope;
+    readonly callbackPayload?: JsonValue;
+}
+
+export type AutomationDispatchPromptFn = (
+    input: AutomationDispatchInput,
+) => void | Promise<unknown>;
+
+export interface AutomationDomainOptions {
+    readonly store: Store;
+    readonly bus: ChangeBus;
+    readonly dispatchPrompt?: AutomationDispatchPromptFn;
+    readonly onError?: (error: unknown, context: string) => void;
+    readonly now?: () => number;
+    readonly minIntervalMs?: number;
+}
+
+export interface ListTriggersFilter {
+    readonly sessionId?: string;
+    readonly threadId?: string;
+    readonly kind?: TriggerKind;
+    readonly enabled?: boolean;
+    readonly limit?: number;
+}
+
+export interface CreateTriggerInput {
+    readonly id?: string;
+    readonly sessionId: string;
+    readonly threadId?: string;
+    readonly name: string;
+    readonly kind: TriggerKind;
+    readonly enabled?: boolean;
+    readonly cronExpression?: string;
+    readonly intervalMs?: number;
+    readonly eventType?: string;
+    readonly callbackToken?: string;
+    readonly callbackSecret?: string;
+    readonly taskId?: string;
+    readonly prompt: string;
+    readonly isolated?: boolean;
+    readonly once?: boolean;
+    readonly deliveryMode?: InteractMode;
+}
+
+export interface UpdateTriggerInput {
+    readonly name?: string;
+    readonly enabled?: boolean;
+    readonly threadId?: string | null;
+    readonly cronExpression?: string | null;
+    readonly intervalMs?: number | null;
+    readonly eventType?: string | null;
+    readonly callbackToken?: string | null;
+    readonly callbackSecret?: string | null;
+    readonly taskId?: string | null;
+    readonly prompt?: string;
+    readonly isolated?: boolean;
+    readonly once?: boolean;
+    readonly deliveryMode?: InteractMode;
+}
+
+export interface EventWaitOptions {
+    readonly sessionId?: string;
+    readonly threadId?: string;
+    readonly eventKinds?: readonly string[];
+    readonly timeoutMs?: number;
+    readonly signal?: AbortSignal;
+}
+
+export interface EventWaitResult {
+    readonly matched: boolean;
+    readonly timedOut: boolean;
+    readonly aborted: boolean;
+    readonly event?: ChangeEventEnvelope;
+}
+
+export interface CallbackResult {
+    readonly ok: boolean;
+    readonly status: number;
+    readonly triggerId?: string;
+    readonly sessionId?: string;
+    readonly firedAt?: string;
+    readonly error?: string;
+}
+
+type TriggerCfg = Pick<
+    CreateTriggerInput,
+    "cronExpression" | "intervalMs" | "eventType" | "callbackToken" | "callbackSecret" | "taskId"
+>;
+
+interface TriggerWrite extends TriggerCfg {
+    readonly id: string;
+    readonly sessionId: string;
+    readonly threadId: string | null;
+    readonly name: string;
+    readonly kind: TriggerKind;
+    readonly enabled: boolean;
+    readonly prompt: string;
+    readonly isolated: boolean;
+    readonly once: boolean;
+    readonly deliveryMode: InteractMode;
+    readonly createdAt?: string;
+}
+
+const rowToTrigger = (r: Record<string, unknown>): TriggerRecord =>
+    compactObject({
+        id: String(r.id),
+        sessionId: String(r.session_id),
+        threadId: colStr(r.thread_id),
+        name: String(r.name),
+        kind: r.kind as TriggerKind,
+        enabled: Boolean(r.enabled),
+        cronExpression: colStr(r.cron_expression),
+        intervalMs: r.interval_ms != null ? Number(r.interval_ms) : undefined,
+        eventType: colStr(r.event_type),
+        callbackToken: colStr(r.callback_token),
+        callbackSecret: colStr(r.callback_secret),
+        taskId: colStr(r.task_id),
+        prompt: String(r.prompt),
+        isolated: Boolean(r.isolated),
+        once: Boolean(r.once),
+        deliveryMode: (colStr(r.delivery_mode) as InteractMode | undefined) ?? "followUp",
+        lastFiredAt: colStr(r.last_fired_at),
+        nextFireAt: colStr(r.next_fire_at),
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+    }) as TriggerRecord;
+
+export function sanitizeTrigger(trigger: TriggerRecord): TriggerRecord {
+    if (!trigger.callbackSecret) return trigger;
+    const { callbackSecret: _, ...rest } = trigger;
+    return rest;
+}
+
+function matchesEventPattern(pattern: string, ev: ChangeEventEnvelope): boolean {
+    const p = pattern.trim();
+    if (!p || p === "*" || p === ev.kind || p === `${ev.topic}.${ev.kind}`) return true;
+    return p.endsWith(".*") && (ev.kind.startsWith(p.slice(0, -1)) || ev.topic === p.slice(0, -2));
+}
+
+function extractEventAnchors(
+    event: ChangeEventEnvelope,
+    store: Store,
+): { readonly sessionId?: string; readonly threadId?: string } {
+    const payload = asObj(event.payload);
+    if (!payload) return {};
+    let sessionId = optStr(payload.sessionId);
+    let threadId = optStr(payload.threadId);
+    for (const key of ANCHOR_KEYS) {
+        const n = asObj(payload[key]);
+        if (!n) continue;
+        sessionId ??= optStr(key === "session" ? n.id : n.sessionId);
+        threadId ??= optStr(key === "thread" ? n.id : (n.threadId ?? n.authorThreadId));
+    }
+    if (!sessionId && threadId) {
+        const row = store.stmt("SELECT session_id FROM threads WHERE id = ?").get(threadId) as
+            { session_id: string } | undefined;
+        sessionId = row?.session_id;
+    }
+    return compactObject({ sessionId, threadId });
+}
+
+function computeNextCronIso(expr: string): string | undefined {
+    const probe = new Cron(expr, { paused: true });
+    try {
+        return probe.nextRun()?.toISOString();
+    } finally {
+        probe.stop();
+    }
+}
+
+export class AutomationDomain {
+    private readonly store: Store;
+    private readonly bus: ChangeBus;
+    private readonly dispatchPrompt?: AutomationDispatchPromptFn;
+    private readonly onError?: (error: unknown, context: string) => void;
+    private readonly nowFn: () => number;
+    private readonly minIntervalMs: number;
+    private readonly cronJobs = new Map<
+        string,
+        { readonly sessionId: string; readonly job: Cron }
+    >();
+    private readonly intervalTimers = new Map<
+        string,
+        { readonly sessionId: string; readonly timer: ReturnType<typeof setTimeout> }
+    >();
+    private readonly activeWaits = new Set<{
+        readonly sessionId?: string;
+        readonly threadId?: string;
+        readonly eventKinds: readonly string[];
+        readonly resolve: (result: EventWaitResult) => void;
+    }>();
+    private readonly unsubscribeBus: () => void;
+    private closed = false;
+
+    constructor(options: AutomationDomainOptions) {
+        this.store = options.store;
+        this.bus = options.bus;
+        this.dispatchPrompt = options.dispatchPrompt;
+        this.onError = options.onError;
+        this.nowFn = options.now ?? (() => Date.now());
+        const rawMin = options.minIntervalMs;
+        this.minIntervalMs = Math.max(
+            HARD_MIN_INTERVAL_MS,
+            rawMin !== undefined && Number.isFinite(rawMin)
+                ? Math.trunc(rawMin)
+                : DEFAULT_MIN_INTERVAL_MS,
+        );
+        // Pure async ChangeBus subscription (ChangeBus dispatches via microtask, R29).
+        this.unsubscribeBus = this.bus.subscribeChanges((event) => this.onBusEvent(event));
+    }
+
+    start(): void {
+        if (this.closed) return;
+        this.stopSchedules();
+        const rows = this.store
+            .stmt(
+                "SELECT * FROM triggers WHERE enabled = 1 AND kind IN ('cron', 'interval') ORDER BY created_at ASC, id ASC",
+            )
+            .all() as Record<string, unknown>[];
+        for (const row of rows) this.armTrigger(rowToTrigger(row));
+    }
+
+    close(): void {
+        if (this.closed) return;
+        this.closed = true;
+        this.unsubscribeBus();
+        this.stopSchedules();
+        this.abortWaits();
+    }
+
+    activeTimerCount(): number {
+        return this.cronJobs.size + this.intervalTimers.size;
+    }
+
+    activeWaitCount(): number {
+        return this.activeWaits.size;
+    }
+
+    listTriggers(filter: ListTriggersFilter = {}): TriggerRecord[] {
+        const clauses: string[] = [];
+        const params: (string | number)[] = [];
+        const add = (col: string, val: string | number | undefined): void => {
+            if (val !== undefined) {
+                clauses.push(`${col} = ?`);
+                params.push(val);
+            }
+        };
+        add("session_id", filter.sessionId);
+        add("thread_id", filter.threadId);
+        add("kind", filter.kind);
+        add("enabled", filter.enabled === undefined ? undefined : filter.enabled ? 1 : 0);
+        const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+        const rows = this.store
+            .stmt(`SELECT * FROM triggers ${where} ORDER BY created_at ASC, id ASC LIMIT ?`)
+            .all(...params, clampLimit(filter.limit, 100, 500)) as Record<string, unknown>[];
+        return rows.map(rowToTrigger);
+    }
+
+    getTrigger(id: string): TriggerRecord | undefined {
+        const row = this.store.stmt("SELECT * FROM triggers WHERE id = ?").get(id) as
+            Record<string, unknown> | undefined;
+        return row ? rowToTrigger(row) : undefined;
+    }
+
+    getTriggerByCallbackToken(token: string): TriggerRecord | undefined {
+        const clean = token.trim();
+        if (!clean) return undefined;
+        const row = this.store
+            .stmt("SELECT * FROM triggers WHERE kind = 'callback' AND callback_token = ? LIMIT 1")
+            .get(clean) as Record<string, unknown> | undefined;
+        const rec = row ? rowToTrigger(row) : undefined;
+        return rec?.callbackToken && safeTokenEquals(rec.callbackToken, clean) ? rec : undefined;
+    }
+
+    createTrigger(input: CreateTriggerInput): TriggerRecord {
+        const id = input.id?.trim() || `trg_${randomUUID().slice(0, 12)}`;
+        const rawCfg: TriggerCfg = {
+            cronExpression: input.cronExpression,
+            intervalMs: input.intervalMs,
+            eventType: input.eventType,
+            callbackToken:
+                input.kind === "callback"
+                    ? input.callbackToken?.trim() || `cb_${randomBytes(18).toString("hex")}`
+                    : input.callbackToken,
+            callbackSecret: input.callbackSecret?.trim() || undefined,
+            taskId: input.taskId?.trim() || undefined,
+        };
+        const created = this.tx("trigger.created", () =>
+            this.saveRow({
+                id,
+                sessionId: reqStr(input.sessionId, "Trigger sessionId"),
+                threadId: optStr(input.threadId) ?? null,
+                name: reqStr(input.name, "Trigger name"),
+                kind: input.kind,
+                enabled: input.enabled ?? true,
+                prompt: reqStr(input.prompt, "Trigger prompt"),
+                isolated: input.isolated ?? true,
+                once: input.once ?? false,
+                deliveryMode: input.deliveryMode ?? "followUp",
+                ...this.validateConfig(input.kind, rawCfg),
+            }),
+        );
+        if (!this.closed && created.enabled) this.armTrigger(created);
+        return created;
+    }
+
+    updateTrigger(id: string, patch: UpdateTriggerInput): TriggerRecord {
+        const updated = this.tx("trigger.updated", () => {
+            const ex = this.getTrigger(id);
+            if (!ex) throw new Error(`Trigger "${id}" not found`);
+            const normThread =
+                patch.threadId === undefined
+                    ? undefined
+                    : patch.threadId === null || !patch.threadId.trim()
+                      ? null
+                      : patch.threadId.trim();
+            const cfg = this.validateConfig(
+                ex.kind,
+                {
+                    cronExpression:
+                        pickNullable(patch.cronExpression, ex.cronExpression) ?? undefined,
+                    intervalMs: pickNullable(patch.intervalMs, ex.intervalMs) ?? undefined,
+                    eventType: pickNullable(patch.eventType, ex.eventType) ?? undefined,
+                    callbackToken: pickNullable(patch.callbackToken, ex.callbackToken) ?? undefined,
+                    callbackSecret:
+                        pickNullable(patch.callbackSecret, ex.callbackSecret) ?? undefined,
+                    taskId: pickNullable(patch.taskId, ex.taskId) ?? undefined,
+                },
+                id,
+            );
+            return this.saveRow({
+                id,
+                sessionId: ex.sessionId,
+                threadId: pickNullable(normThread, ex.threadId),
+                name: patch.name !== undefined ? reqStr(patch.name, "Trigger name") : ex.name,
+                kind: ex.kind,
+                enabled: patch.enabled ?? ex.enabled,
+                prompt:
+                    patch.prompt !== undefined ? reqStr(patch.prompt, "Trigger prompt") : ex.prompt,
+                isolated: patch.isolated ?? ex.isolated,
+                once: patch.once ?? ex.once ?? false,
+                deliveryMode: patch.deliveryMode ?? ex.deliveryMode ?? "followUp",
+                createdAt: ex.createdAt,
+                ...cfg,
+            });
+        });
+        this.stopSchedules({ id });
+        if (!this.closed && updated.enabled) this.armTrigger(updated);
+        return updated;
+    }
+
+    deleteTrigger(id: string, expectedSessionId?: string): boolean {
+        this.stopSchedules({ id });
+        return this.tx("trigger.deleted", () => {
+            const del = this.store
+                .stmt(
+                    "DELETE FROM triggers WHERE id = ? AND (? IS NULL OR session_id = ?) RETURNING session_id",
+                )
+                .get(id, expectedSessionId ?? null, expectedSessionId ?? null) as
+                { session_id: string } | undefined;
+            return del
+                ? { result: true, payload: { id, sessionId: del.session_id } }
+                : { result: false, payload: null, skipPublish: true };
+        });
+    }
+
+    handleCallback(
+        callbackToken: string,
+        payload?: JsonValue,
+        options?: { readonly secret?: string; readonly skipSecretCheck?: boolean },
+    ): CallbackResult {
+        if (this.closed) return { ok: false, status: 503, error: "Automation domain is closed" };
+        const trg = this.getTriggerByCallbackToken(callbackToken);
+        if (!trg) return { ok: false, status: 404, error: "Callback trigger not found" };
+        if (trg.callbackSecret && !options?.skipSecretCheck) {
+            const provided = options?.secret?.trim();
+            if (!provided || !safeTokenEquals(trg.callbackSecret, provided)) {
+                return { ok: false, status: 401, error: "Invalid callback secret" };
+            }
+        }
+        if (!trg.enabled) {
+            return {
+                ok: false,
+                status: 409,
+                triggerId: trg.id,
+                sessionId: trg.sessionId,
+                error: "Callback trigger is disabled",
+            };
+        }
+        const firedAt = this.fireTrigger(trg.id, { source: "callback", callbackPayload: payload });
+        return firedAt
+            ? { ok: true, status: 202, triggerId: trg.id, sessionId: trg.sessionId, firedAt }
+            : { ok: false, status: 404, error: "Callback trigger is no longer active" };
+    }
+
+    waitForEvent(options: EventWaitOptions): Promise<EventWaitResult> {
+        if (this.closed || options.signal?.aborted) {
+            return Promise.resolve({ matched: false, timedOut: false, aborted: true });
+        }
+        const timeoutMs = clampLimit(
+            options.timeoutMs,
+            DEFAULT_WAIT_TIMEOUT_MS,
+            MAX_WAIT_TIMEOUT_MS,
+        );
+        const eventKinds = (options.eventKinds ?? []).map((k) => k.trim()).filter(Boolean);
+        return new Promise<EventWaitResult>((resolve) => {
+            let settled = false;
+            const onAbort = (): void => finish({ matched: false, timedOut: false, aborted: true });
+            const finish = (res: EventWaitResult): void => {
+                if (settled) return;
+                settled = true;
+                this.activeWaits.delete(entry);
+                clearTimeout(timer);
+                options.signal?.removeEventListener("abort", onAbort);
+                resolve(res);
+            };
+            const entry = {
+                ...compactObject({ sessionId: options.sessionId, threadId: options.threadId }),
+                eventKinds,
+                resolve: finish,
+            };
+            this.activeWaits.add(entry);
+            options.signal?.addEventListener("abort", onAbort, { once: true });
+            const timer = setTimeout(
+                () => finish({ matched: false, timedOut: true, aborted: false }),
+                timeoutMs,
+            );
+            timer.unref?.();
+        });
+    }
+
+    getToolRegistration(): ToolDomainRegistration {
+        return {
+            domain: "automation",
+            capabilityHint:
+                "Use `trigger_manage` to configure cron, interval, event, or callback automations, and `event_wait` to pause until a matching session event occurs.",
+            tools: [
+                {
+                    name: "event_wait",
+                    description:
+                        "Wait until a matching ChangeBus event occurs in the current session, or return on timeout/abort.",
+                    tier: "deferred",
+                    readOnly: true,
+                    inputSchema: EVENT_WAIT_SCHEMA,
+                    execute: (input, ctx) => this.handleEventWaitTool(input, ctx),
+                },
+                {
+                    name: "trigger_manage",
+                    description:
+                        "List, inspect, create, update, or delete automation triggers (cron, interval, event, callback) for the current session.",
+                    tier: "deferred",
+                    inputSchema: triggerManageSchema(this.minIntervalMs),
+                    execute: (input, ctx) => this.handleTriggerManageTool(input, ctx),
+                },
+            ],
+        };
+    }
+
+    private async handleEventWaitTool(
+        input: JsonValue,
+        ctx: ToolCallContext,
+    ): Promise<ToolExecutionResult> {
+        const args = asObj(input);
+        if (!args || !ctx.scope.sessionId) {
+            return toolError(!args ? "event_wait input must be an object" : "sessionId required");
+        }
+        const eventKinds = Array.isArray(args.eventKinds)
+            ? args.eventKinds.map(optStr).filter((v): v is string => Boolean(v))
+            : [];
+        if (!eventKinds.length) return toolError("eventKinds must contain at least one event kind");
+        return toolJson(
+            await this.waitForEvent({
+                sessionId: ctx.scope.sessionId,
+                eventKinds,
+                signal: ctx.signal,
+                ...compactObject({
+                    threadId: optStr(args.threadId),
+                    timeoutMs: optNum(args.timeoutMs),
+                }),
+            }),
+        );
+    }
+
+    private handleTriggerManageTool(input: JsonValue, ctx: ToolCallContext): ToolExecutionResult {
+        const args = asObj(input);
+        const sessionId = ctx.scope.sessionId;
+        if (!args || !sessionId) {
+            return toolError(
+                !args ? "trigger_manage input must be an object" : "sessionId context is required",
+            );
+        }
+        const action = String(args.action ?? "");
+        const id = optStr(args.id);
+        const shared = compactObject({
+            enabled: optBool(args.enabled),
+            cronExpression: rawStr(args.cronExpression),
+            intervalMs: optNum(args.intervalMs),
+            eventType: rawStr(args.eventType),
+            isolated: optBool(args.isolated),
+        });
+        try {
+            if (action === "list") {
+                return toolJson({
+                    triggers: this.listTriggers({
+                        sessionId,
+                        ...compactObject({
+                            kind: optStr(args.kind) as TriggerKind | undefined,
+                            enabled: optBool(args.enabled),
+                        }),
+                    }),
+                });
+            }
+            if (action === "create") {
+                return toolJson({
+                    trigger: this.createTrigger({
+                        sessionId,
+                        name: rawStr(args.name) ?? "",
+                        kind: args.kind as TriggerKind,
+                        prompt: rawStr(args.prompt) ?? "",
+                        ...shared,
+                        ...compactObject({ threadId: optStr(args.threadId) }),
+                    }),
+                });
+            }
+            if (!id) throw new Error(`id is required for trigger_manage ${action}`);
+            if (action === "get") {
+                const found = this.getTrigger(id);
+                return toolJson({ trigger: found?.sessionId === sessionId ? found : null });
+            }
+            if (action === "update") {
+                if (this.getTrigger(id)?.sessionId !== sessionId) {
+                    throw new Error(`Trigger "${id}" not found in current session`);
+                }
+                return toolJson({
+                    trigger: this.updateTrigger(id, {
+                        ...shared,
+                        ...compactObject({
+                            name: rawStr(args.name),
+                            prompt: rawStr(args.prompt),
+                            threadId: rawStr(args.threadId),
+                        }),
+                    }),
+                });
+            }
+            if (action === "delete") {
+                return toolJson({ deleted: this.deleteTrigger(id, sessionId), id });
+            }
+            return toolError(`Unsupported trigger_manage action "${action}"`);
+        } catch (error) {
+            return toolError(error);
+        }
+    }
+
+    private onBusEvent(event: ChangeEventEnvelope): void {
+        if (this.closed) return;
+        try {
+            const anchors = extractEventAnchors(event, this.store);
+            for (const wait of Array.from(this.activeWaits)) {
+                if (wait.sessionId && anchors.sessionId !== wait.sessionId) continue;
+                if (wait.threadId && anchors.threadId !== wait.threadId) continue;
+                if (
+                    !wait.eventKinds.length ||
+                    wait.eventKinds.some((p) => matchesEventPattern(p, event))
+                ) {
+                    wait.resolve({ matched: true, timedOut: false, aborted: false, event });
+                }
+            }
+            if (event.kind === "session.deleted" && anchors.sessionId) {
+                this.stopSchedules({ sessionId: anchors.sessionId });
+                this.abortWaits(anchors.sessionId);
+                return;
+            }
+            if (event.topic === "automation" || !anchors.sessionId) return;
+            const rows = this.store
+                .stmt(
+                    "SELECT * FROM triggers WHERE kind = 'event' AND enabled = 1 AND session_id = ?",
+                )
+                .all(anchors.sessionId) as Record<string, unknown>[];
+            for (const row of rows) {
+                const trigger = rowToTrigger(row);
+                if (trigger.eventType && matchesEventPattern(trigger.eventType, event)) {
+                    this.fireTrigger(trigger.id, { source: "event", event });
+                }
+            }
+        } catch (error) {
+            this.reportError(error, `bus:${event.kind}`);
+        }
+    }
+
+    private armTrigger(trigger: TriggerRecord): void {
+        if (this.closed || !trigger.enabled) return;
+        this.stopSchedules({ id: trigger.id });
+        if (trigger.kind === "cron" && trigger.cronExpression) {
+            const job = new Cron(
+                trigger.cronExpression,
+                {
+                    unref: true,
+                    protect: true,
+                    catch: (err) => this.reportError(err, `cron:${trigger.id}`),
+                },
+                () => {
+                    if (!this.closed) this.fireTrigger(trigger.id, { source: "cron" });
+                },
+            );
+            this.cronJobs.set(trigger.id, { sessionId: trigger.sessionId, job });
+        } else if (trigger.kind === "interval" && trigger.intervalMs !== undefined) {
+            const step = Math.max(this.minIntervalMs, Math.trunc(trigger.intervalMs));
+            this.scheduleIntervalTick(trigger.id, trigger.sessionId, step, this.nowFn() + step);
+        }
+    }
+
+    private scheduleIntervalTick(
+        triggerId: string,
+        sessionId: string,
+        intervalMs: number,
+        targetMs: number,
+    ): void {
+        if (this.closed) return;
+        const prev = this.intervalTimers.get(triggerId);
+        if (prev) clearTimeout(prev.timer);
+        const delay = Math.min(Math.max(0, targetMs - this.nowFn()), MAX_TIMEOUT_MS);
+        const timer = setTimeout(() => {
+            if (this.closed || this.intervalTimers.get(triggerId)?.timer !== timer) return;
+            if (this.nowFn() < targetMs) {
+                this.scheduleIntervalTick(triggerId, sessionId, intervalMs, targetMs);
+                return;
+            }
+            this.intervalTimers.delete(triggerId);
+            if (!this.fireTrigger(triggerId, { source: "interval" }) || this.closed) return;
+            const latest = this.getTrigger(triggerId);
+            if (latest?.enabled && latest.kind === "interval" && latest.intervalMs) {
+                const step = Math.max(this.minIntervalMs, Math.trunc(latest.intervalMs));
+                this.scheduleIntervalTick(triggerId, latest.sessionId, step, this.nowFn() + step);
+            }
+        }, delay);
+        timer.unref?.();
+        this.intervalTimers.set(triggerId, { sessionId, timer });
+    }
+
+    private fireTrigger(
+        triggerId: string,
+        ctx: {
+            readonly source: TriggerKind;
+            readonly event?: ChangeEventEnvelope;
+            readonly callbackPayload?: JsonValue;
+        },
+    ): string | undefined {
+        if (this.closed) return undefined;
+        const nowMs = this.nowFn();
+        const firedAt = new Date(nowMs).toISOString();
+        const fired = this.tx(
+            "trigger.fired",
+            () => {
+                const trg = this.getTrigger(triggerId);
+                if (!trg?.enabled) return { result: undefined, payload: null, skipPublish: true };
+                const next = trg.once
+                    ? null
+                    : this.nextFireAt(trg.kind, trg, nowMs, this.cronJobs.get(trg.id)?.job);
+                this.store
+                    .stmt(
+                        "UPDATE triggers SET enabled = ?, last_fired_at = ?, next_fire_at = ?, updated_at = ? WHERE id = ?",
+                    )
+                    .run(trg.once ? 0 : 1, firedAt, next, firedAt, trg.id);
+                const updated = this.getTrigger(trg.id)!;
+                return {
+                    result: updated,
+                    payload: {
+                        trigger: updated,
+                        source: ctx.source,
+                        firedAt,
+                    },
+                };
+            },
+            () => firedAt,
+        );
+        if (!fired) return undefined;
+        if (fired.once) this.stopSchedules({ id: fired.id });
+        if (this.dispatchPrompt) {
+            const input = compactObject({
+                triggerId: fired.id,
+                triggerName: fired.name,
+                sessionId: fired.sessionId,
+                threadId: fired.threadId,
+                prompt: fired.prompt,
+                isolated: fired.isolated,
+                wakeParent: false as const,
+                event: ctx.event,
+                callbackPayload: ctx.callbackPayload,
+            }) as AutomationDispatchInput;
+            this.fireAsync(() => this.dispatchPrompt!(input), `dispatch:${fired.id}`);
+        }
+        return firedAt;
+    }
+
+    private saveRow(w: TriggerWrite): {
+        readonly result: TriggerRecord;
+        readonly payload: { readonly trigger: TriggerRecord };
+    } {
+        const nowMs = this.nowFn();
+        const now = new Date(nowMs).toISOString();
+        const next = w.enabled ? this.nextFireAt(w.kind, w, nowMs) : null;
+        this.store
+            .stmt(UPSERT_TRIGGER_SQL)
+            .run(
+                w.id,
+                w.sessionId,
+                w.threadId,
+                w.name,
+                w.kind,
+                w.enabled ? 1 : 0,
+                w.cronExpression ?? null,
+                w.intervalMs ?? null,
+                w.eventType ?? null,
+                w.callbackToken ?? null,
+                w.callbackSecret ?? null,
+                w.taskId ?? null,
+                w.prompt,
+                w.isolated ? 1 : 0,
+                w.once ? 1 : 0,
+                w.deliveryMode,
+                next,
+                w.createdAt ?? now,
+                now,
+            );
+        const record = this.getTrigger(w.id)!;
+        return { result: record, payload: { trigger: record } };
+    }
+
+    private nextFireAt(
+        kind: TriggerKind,
+        cfg: TriggerCfg,
+        nowMs: number,
+        activeCron?: Cron,
+    ): string | null {
+        if (kind === "cron" && cfg.cronExpression) {
+            return (
+                activeCron?.nextRun()?.toISOString() ??
+                computeNextCronIso(cfg.cronExpression) ??
+                null
+            );
+        }
+        if (kind === "interval" && cfg.intervalMs !== undefined) {
+            return new Date(
+                nowMs + Math.max(this.minIntervalMs, Math.trunc(cfg.intervalMs)),
+            ).toISOString();
+        }
+        return null;
+    }
+
+    private stopSchedules(filter?: { readonly id?: string; readonly sessionId?: string }): void {
+        const stop = <T extends { readonly sessionId: string }>(
+            map: Map<string, T>,
+            fn: (entry: T) => void,
+        ): void => {
+            for (const [id, entry] of map.entries()) {
+                if (
+                    (filter?.id && id !== filter.id) ||
+                    (filter?.sessionId && entry.sessionId !== filter.sessionId)
+                ) {
+                    continue;
+                }
+                fn(entry);
+                map.delete(id);
+            }
+        };
+        stop(this.cronJobs, (e) => e.job.stop());
+        stop(this.intervalTimers, (e) => clearTimeout(e.timer));
+    }
+
+    private abortWaits(sessionId?: string): void {
+        for (const wait of Array.from(this.activeWaits)) {
+            if (sessionId && wait.sessionId !== sessionId) continue;
+            wait.resolve({ matched: false, timedOut: false, aborted: true });
+        }
+    }
+
+    private validateConfig(kind: TriggerKind, raw: TriggerCfg, excludeId?: string): TriggerCfg {
+        if (kind === "cron") {
+            const expr = reqStr(raw.cronExpression ?? "", "Cron trigger cronExpression");
+            const v = Cron.validate(expr);
+            if (!v.valid) {
+                throw new Error(`Invalid cronExpression "${expr}": ${v.message ?? "invalid"}`);
+            }
+            return { cronExpression: expr };
+        }
+        if (kind === "interval") {
+            if (
+                raw.intervalMs === undefined ||
+                !Number.isFinite(raw.intervalMs) ||
+                raw.intervalMs < this.minIntervalMs
+            ) {
+                throw new Error(`Interval trigger requires intervalMs >= ${this.minIntervalMs}`);
+            }
+            return { intervalMs: Math.trunc(raw.intervalMs) };
+        }
+        if (kind === "event") {
+            const taskId = raw.taskId?.trim() || undefined;
+            const eventType = raw.eventType?.trim() || (taskId ? `task:${taskId}` : "");
+            return {
+                eventType: reqStr(eventType, "Event trigger eventType"),
+                ...(taskId ? { taskId } : {}),
+            };
+        }
+        if (kind === "callback") {
+            const token = reqStr(raw.callbackToken ?? "", "Callback trigger callbackToken");
+            const dup = this.store
+                .stmt(
+                    "SELECT id FROM triggers WHERE kind = 'callback' AND callback_token = ? AND (? IS NULL OR id != ?) LIMIT 1",
+                )
+                .get(token, excludeId ?? null, excludeId ?? null) as { id: string } | undefined;
+            if (dup) throw new Error("Callback token is already assigned to another trigger");
+            return {
+                callbackToken: token,
+                ...(raw.callbackSecret?.trim()
+                    ? { callbackSecret: raw.callbackSecret.trim() }
+                    : {}),
+            };
+        }
+        throw new Error(`Unsupported trigger kind: "${String(kind)}"`);
+    }
+
+    private nowIso = (): string => new Date(this.nowFn()).toISOString();
+
+    private tx<T>(
+        eventKind: string,
+        fn: () => {
+            readonly result: T;
+            readonly payload: JsonValue | object;
+            readonly skipPublish?: boolean;
+        },
+        tsFn = this.nowIso,
+    ): T {
+        return commitDomainTx(this.store, this.bus, "automation", eventKind, fn, tsFn);
+    }
+
+    private fireAsync(fn: () => unknown, context: string): void {
+        try {
+            void Promise.resolve(fn()).catch((err) => this.reportError(err, context));
+        } catch (err) {
+            this.reportError(err, context);
+        }
+    }
+
+    private reportError(error: unknown, context: string): void {
+        try {
+            this.onError?.(error, context);
+        } catch {
+            // Isolate error-reporter failures
+        }
+    }
+}

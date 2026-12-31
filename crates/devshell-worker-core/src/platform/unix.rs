@@ -297,7 +297,7 @@ pub fn isolate_daemon_in_systemd_scope(pid: u32, role: &str, instance: &str) -> 
                 "ssa(sv)a(sa(sv))",
                 &unit_name,
                 "fail",
-                "4",
+                "5",
                 "Description",
                 "s",
                 &description,
@@ -311,6 +311,9 @@ pub fn isolate_daemon_in_systemd_scope(pid: u32, role: &str, instance: &str) -> 
                 "Slice",
                 "s",
                 "background.slice",
+                "Delegate",
+                "b",
+                "true",
                 "0",
             ])
             .stdin(Stdio::null())
@@ -353,6 +356,91 @@ pub fn isolate_daemon_in_systemd_scope(pid: u32, role: &str, instance: &str) -> 
             }
         }
         false
+    }
+}
+
+/// Lightweight per-task Linux cgroup v2 handle inside the worker's delegated subtree.
+/// Falls back cleanly (`None`) when running without a writable delegated cgroup v2 subtree.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug)]
+pub struct TaskCgroup {
+    dir: std::path::PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+impl TaskCgroup {
+    fn self_cgroup_dir() -> Option<std::path::PathBuf> {
+        let raw = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+        let rel = raw
+            .lines()
+            .find_map(|line| line.strip_prefix("0::"))?
+            .trim();
+        let rel = rel.trim_start_matches('/');
+        let base = std::path::Path::new("/sys/fs/cgroup");
+        let dir = if rel.is_empty() {
+            base.to_path_buf()
+        } else {
+            base.join(rel)
+        };
+        dir.is_dir().then_some(dir)
+    }
+
+    pub fn create(name: &str) -> Option<Self> {
+        let parent = Self::self_cgroup_dir()?;
+        let safe: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .take(64)
+            .collect();
+        let dir = parent.join(format!("devshell-task-{safe}"));
+        std::fs::create_dir(&dir).ok()?;
+        Some(Self { dir })
+    }
+
+    pub fn attach_pid(&self, pid: u32) -> std::io::Result<()> {
+        std::fs::write(self.dir.join("cgroup.procs"), format!("{pid}\n"))
+    }
+
+    pub fn pids(&self) -> Vec<u32> {
+        std::fs::read_to_string(self.dir.join("cgroup.procs"))
+            .ok()
+            .map(|s| {
+                s.lines()
+                    .filter_map(|l| l.trim().parse::<u32>().ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn memory_bytes(&self) -> Option<u64> {
+        std::fs::read_to_string(self.dir.join("memory.current"))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    }
+
+    pub fn kill_and_remove(&self) {
+        if std::fs::write(self.dir.join("cgroup.kill"), "1").is_err() {
+            for pid in self.pids() {
+                let _ = kill(Pid::from_raw(pid as i32), Signal::SIGKILL);
+            }
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(150);
+        while !self.pids().is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let _ = std::fs::remove_dir(&self.dir);
+    }
+
+    pub fn remove_if_empty(&self) {
+        let _ = std::fs::remove_dir(&self.dir);
     }
 }
 

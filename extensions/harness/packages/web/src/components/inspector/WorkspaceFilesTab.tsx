@@ -1,890 +1,716 @@
-import type { HarnessClient } from "@portable-devshell/harness-client-runtime";
-import type * as C from "@portable-devshell/harness-contracts";
 import {
-    Fragment,
-    useCallback,
-    useEffect,
-    useMemo,
-    useRef,
-    useState,
-    type MouseEvent,
-    type MutableRefObject,
-    type ReactNode,
-} from "react";
-import { useI18n } from "../../lib/i18n.js";
-import { highlightLines, inferLanguageFromPath } from "../../lib/syntax.js";
-import { FindBar } from "../chat/FindBar.js";
-import { MarkdownView } from "../chat/MarkdownView.js";
-import * as Ic from "../ui/Icons.js";
-import { Btn, Tag, useCopyFeedback, useDebouncedQuery, useEscapeGuard } from "../ui/Primitives.js";
+    selectSessionWorkspace,
+    selectThreadDraft,
+} from "@portable-devshell/harness-client-runtime";
+import type { WorkspaceFileEntry } from "@portable-devshell/harness-contracts";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 
-const WRAP_STORAGE_KEY = "harness.fileViewer.wrap";
-const MAX_OPEN_TABS = 6;
-const EMPTY_STRINGS: readonly string[] = [];
-const MARKDOWN_EXT_RE = /\.(?:md|markdown|mdx)$/iu;
+import {
+    useHarness,
+    useHarnessSelector,
+    useI18n,
+    useRunAction,
+} from "../../context/HarnessContext.js";
+import { formatBytes } from "../../lib/format.js";
+import { highlightCodeHtml, sanitizeHtml } from "../../lib/markdown.js";
+import s from "../../styles/Inspector.module.css";
+import { Dialog } from "../ui/Dialog.js";
+import * as I from "../ui/Icons.js";
+import { Btn, CopyButton, IconBtn, SearchBox, Tag } from "../ui/Primitives.js";
 
-type FileNode =
-    | {
-          kind: "dir";
-          name: string;
-          fullPath: string;
-          depth: number;
-          fileCount: number;
-          children: FileNode[];
-      }
-    | { kind: "file"; name: string; fullPath: string; depth: number };
+const PREVIEW_CAP = 180_000;
 
-interface LineRange {
-    start: number;
-    end: number;
+const FILES_EXT: Readonly<Record<string, string>> = Object.fromEntries(
+    "ts,tsx,mts,cts:typescript|js,jsx,mjs,cjs:javascript|json:json|css:css|scss:scss|html,htm,xml,svg:xml|md,markdown:markdown|py:python|rs:rust|go:go|sh,bash,zsh:bash|yml,yaml:yaml|toml:ini|sql:sql|c,h:c|cpp,hpp:cpp|java:java|rb:ruby|php:php"
+        .split("|")
+        .flatMap((g) => {
+            const [exts, lang] = g.split(":");
+            return exts!.split(",").map((e) => [e, lang!]);
+        }),
+);
+
+function guessFileLanguage(path: string): string | undefined {
+    const leaf = path.split("/").pop()?.toLowerCase() ?? "";
+    if (leaf === "dockerfile") return "dockerfile";
+    const dot = leaf.lastIndexOf(".");
+    return dot > 0 ? FILES_EXT[leaf.slice(dot + 1)] : undefined;
 }
 
-function buildFileTree(paths: readonly string[]) {
-    interface Dir {
-        name: string;
-        fullPath: string;
-        dirs: Map<string, Dir>;
-        files: { name: string; fullPath: string }[];
-    }
-    const root: Dir = { name: "", fullPath: "", dirs: new Map(), files: [] };
-    for (const raw of paths) {
-        const parts = raw.replace(/^\/+/u, "").split("/").filter(Boolean);
-        if (!parts.length) continue;
-        let cur = root;
-        for (let i = 0; i < parts.length - 1; i += 1) {
-            const seg = parts[i]!;
-            let sub = cur.dirs.get(seg);
-            if (!sub) {
-                sub = {
-                    name: seg,
-                    fullPath: parts.slice(0, i + 1).join("/"),
-                    dirs: new Map(),
-                    files: [],
-                };
-                cur.dirs.set(seg, sub);
-            }
-            cur = sub;
-        }
-        cur.files.push({ name: parts[parts.length - 1]!, fullPath: raw });
-    }
-    const allDirs: string[] = [];
-    const deepDirs: string[] = [];
-    const walk = (d: Dir, depth: number): { nodes: FileNode[]; count: number } => {
-        const out: FileNode[] = [];
-        let count = d.files.length;
-        for (const subRaw of [...d.dirs.values()].sort((a, b) => a.name.localeCompare(b.name))) {
-            // Compact single-child folder chains (VS Code style: a/b/c)
-            let cur = subRaw;
-            let label = cur.name;
-            while (cur.files.length === 0 && cur.dirs.size === 1) {
-                const only = [...cur.dirs.values()][0]!;
-                label = `${label}/${only.name}`;
-                cur = only;
-            }
-            const r = walk(cur, depth + 1);
-            allDirs.push(cur.fullPath);
-            if (depth >= 2) deepDirs.push(cur.fullPath);
-            count += r.count;
-            out.push({
-                kind: "dir",
-                name: label,
-                fullPath: cur.fullPath,
-                depth,
-                fileCount: r.count,
-                children: r.nodes,
-            });
-        }
-        for (const f of [...d.files].sort((a, b) => a.name.localeCompare(b.name)))
-            out.push({ kind: "file", name: f.name, fullPath: f.fullPath, depth });
-        return { nodes: out, count };
-    };
-    return { nodes: walk(root, 0).nodes, allDirs, deepDirs };
+const sortFiles = (list: readonly WorkspaceFileEntry[]) =>
+    [...list].sort(
+        (a, b) => Number(b.isDirectory) - Number(a.isDirectory) || a.name.localeCompare(b.name),
+    );
+
+interface FilesLocalUi {
+    readonly loadingList: boolean;
+    readonly loadingFile: boolean;
+    readonly saving: boolean;
+    readonly searchMode: "filename" | "content";
+    readonly error?: string;
 }
 
-function splitFilePath(path: string): { dir: string; name: string } {
-    const clean = path.replace(/\\/gu, "/").replace(/\/+$/u, "");
-    const idx = clean.lastIndexOf("/");
-    return idx === -1
-        ? { dir: "", name: clean }
-        : { dir: clean.slice(0, idx + 1), name: clean.slice(idx + 1) };
+interface OpenFileTab {
+    readonly path: string;
+    readonly content: string;
+    readonly line?: number;
+    readonly editing: boolean;
+    readonly editDraft: string;
 }
 
-function formatWorkspaceFileError(
-    rawErr: string,
-    filePath: string,
-    t: (key: string, params?: Record<string, string | number>) => string,
-): { title: string; detail?: string } {
-    const base = splitFilePath(filePath).name || filePath;
-    const isNotFound =
-        /\b404\b/u.test(rawErr) || /not found|enoent|no such file|outside workspace/iu.test(rawErr);
-    if (isNotFound) {
-        return {
-            title: t("Could not open {file}", { file: base }),
-            detail: t("File was not found in this workspace ({path}).", { path: filePath }),
-        };
-    }
-    const cleaned = rawErr.replace(/\s+for\s+https?:\/\/\S+/iu, "").trim();
-    return {
-        title: t("Could not open {file}", { file: base }),
-        detail: cleaned || rawErr,
-    };
+function parsePathWithLine(raw: string): { readonly path: string; readonly line?: number } {
+    const m = raw.match(/(?::(\d+)(?::\d+)?|#L(\d+)(?:-L?\d+)?)$/iu);
+    if (!m) return { path: raw };
+    const n = Number(m[1] ?? m[2]);
+    return { path: raw.slice(0, m.index), ...(n > 0 ? { line: n } : {}) };
 }
 
-function readStoredWrap(): boolean {
-    try {
-        return (
-            typeof window !== "undefined" && window.localStorage.getItem(WRAP_STORAGE_KEY) === "1"
-        );
-    } catch {
-        return false;
-    }
-}
+const INIT_FILES_UI: FilesLocalUi = {
+    loadingList: false,
+    loadingFile: false,
+    saving: false,
+    searchMode: "filename",
+};
 
-function scrollBoxToLine(box: HTMLElement | null, lineNum: number): void {
-    if (!box) return;
-    const row = box.querySelector<HTMLElement>(`[data-line="${lineNum}"]`);
-    if (!row) return;
-    const boxRect = box.getBoundingClientRect();
-    const rowRect = row.getBoundingClientRect();
-    const relTop = rowRect.top - boxRect.top + box.scrollTop;
-    const targetTop = Math.max(0, relTop - Math.max(0, (box.clientHeight - rowRect.height) / 2));
-    box.scrollTop = targetTop;
-}
-
-export interface WorkspaceFilesTabProps {
-    threadId?: string;
-    client: HarnessClient;
-    diffFiles?: readonly C.DiffFileRecord[];
-    requestedFilePath?: string;
-    requestedFileLine?: number;
-    onConsume?: () => void;
-    onCopyPath?: (path: string) => void;
-    onInsertMention?: (ref: string) => void;
-    escapeHandlerRef?: MutableRefObject<(() => boolean) | null>;
-}
-
-export function WorkspaceFilesTab({
+/** Workspace directory browser, syntax-highlighted previewer, inline editor, and `@file` citer. */
+export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
+    sessionId,
     threadId,
-    client,
-    diffFiles = [],
-    requestedFilePath,
-    requestedFileLine,
-    onConsume,
-    onCopyPath,
-    onInsertMention,
-    escapeHandlerRef,
-}: WorkspaceFilesTabProps) {
-    const { t } = useI18n();
-    const [query, setQuery] = useState("");
-    const [openTabs, setOpenTabs] = useState<string[]>([]);
-    const [sel, setSel] = useState<string | undefined>();
-    const [viewMode, setViewMode] = useState<"tree" | "reader">("tree");
-    const [lineRange, setLineRange] = useState<LineRange | undefined>();
-    const [scrollNonce, setScrollNonce] = useState(0);
-    const [content, setContent] = useState<
-        { path: string; requestedPath: string; content: string; truncated?: boolean } | undefined
-    >();
-    const [loadingFile, setLoadingFile] = useState(false);
-    const [err, setErr] = useState<string | undefined>();
-    const [colDirs, setColDirs] = useState<ReadonlySet<string>>(() => new Set());
-    const [wrapLines, setWrapLines] = useState<boolean>(readStoredWrap);
-    const [mdPreview, setMdPreview] = useState(false);
-    const [findOpen, setFindOpen] = useState(false);
-    const [findQuery, setFindQuery] = useState("");
-    const [findIdx, setFindIdx] = useState(0);
-
-    const { copied: copiedPath, copy: copyPathFb } = useCopyFeedback(1400);
-    const { copied: copiedContent, copy: copyContentFb } = useCopyFeedback(1400);
-    const req = useRef(0);
-    const codeBoxRef = useRef<HTMLDivElement | null>(null);
-
-    const resetFind = useCallback(() => {
-        setFindOpen(false);
-        setFindQuery("");
-        setFindIdx(0);
-    }, []);
-
-    const resetReader = useCallback(() => {
-        req.current += 1;
-        setLoadingFile(false);
-        setSel(undefined);
-        setContent(undefined);
-        setErr(undefined);
-        setLineRange(undefined);
-        setMdPreview(false);
-        setViewMode("tree");
-        resetFind();
-    }, [resetFind]);
-
-    useEffect(
-        () => () => {
-            req.current += 1;
+}: {
+    readonly sessionId: string;
+    readonly threadId?: string;
+}) {
+    const { client, notify, requestedFileBySession, clearRequestedFile } = useHarness();
+    const { projName, projPath, filesUi, tid } = useHarnessSelector(
+        (st) => {
+            const sess = st.server.sessions[sessionId];
+            const proj = sess ? st.server.projects[sess.projectId] : undefined;
+            return {
+                projName: proj?.name,
+                projPath: proj?.path,
+                filesUi: selectSessionWorkspace(st, sessionId).files,
+                tid: threadId ?? sess?.activeThreadId,
+            };
         },
+        (a, b) =>
+            a.projName === b.projName &&
+            a.projPath === b.projPath &&
+            a.filesUi === b.filesUi &&
+            a.tid === b.tid,
+    );
+    const { t } = useI18n();
+    const runAction = useRunAction();
+
+    const [ui, setUi] = useState<FilesLocalUi>(INIT_FILES_UI);
+    const [tabs, setTabs] = useState<readonly OpenFileTab[]>(() =>
+        filesUi.openFile
+            ? [
+                  {
+                      path: filesUi.openFile.path,
+                      content: filesUi.openFile.content,
+                      editing: false,
+                      editDraft: filesUi.openFile.content,
+                  },
+              ]
+            : [],
+    );
+    const [activePath, setActivePath] = useState<string | null>(filesUi.openFile?.path ?? null);
+    const [lineBand, setLineBand] = useState<{
+        readonly top: number;
+        readonly height: number;
+        readonly width: number;
+    } | null>(null);
+    const [pendingDiscard, setPendingDiscard] = useState<{
+        readonly path: string;
+        readonly onConfirm: () => void;
+    } | null>(null);
+    const loadSeq = useRef(0);
+    const fileSeq = useRef(0);
+    const codeWrapRef = useRef<HTMLDivElement | null>(null);
+    const preRef = useRef<HTMLPreElement | null>(null);
+    const patchUi = useCallback((p: Partial<FilesLocalUi>) => setUi((x) => ({ ...x, ...p })), []);
+    const updateTab = useCallback(
+        (path: string, patch: Partial<OpenFileTab>) =>
+            setTabs((prev) => prev.map((tab) => (tab.path === path ? { ...tab, ...patch } : tab))),
         [],
     );
 
     useEffect(() => {
-        setQuery("");
-        setOpenTabs([]);
-        setColDirs(new Set());
-        resetReader();
-    }, [threadId, resetReader]);
+        setTabs(
+            filesUi.openFile
+                ? [
+                      {
+                          path: filesUi.openFile.path,
+                          content: filesUi.openFile.content,
+                          editing: false,
+                          editDraft: filesUi.openFile.content,
+                      },
+                  ]
+                : [],
+        );
+        setActivePath(filesUi.openFile?.path ?? null);
+        // Reset local tabs only when switching sessions.
+    }, [sessionId]);
 
-    const { data: queriedFiles, loading: loadingList } = useDebouncedQuery(
-        Boolean(threadId),
-        [threadId, query, client],
-        async () =>
-            (await client.listWorkspaceFiles(threadId!, query.trim() || undefined, 300)).files,
-        120,
+    const target = useMemo(
+        () => ({ sessionId, ...(tid ? { threadId: tid } : {}) }),
+        [sessionId, tid],
     );
-    const files = threadId ? (queriedFiles ?? EMPTY_STRINGS) : EMPTY_STRINGS;
-
-    const diffStatusByPath = useMemo(() => {
-        const m = new Map<string, "A" | "M" | "D">();
-        for (const f of diffFiles) {
-            const badge = f.status === "added" ? "A" : f.status === "deleted" ? "D" : "M";
-            m.set(f.path, badge);
-        }
-        return m;
-    }, [diffFiles]);
-
-    const tree = useMemo(() => buildFileTree(files), [files]);
-    useEffect(() => {
-        setColDirs(files.length > 30 ? new Set(tree.deepDirs) : new Set());
-    }, [files.length, tree.deepDirs]);
-
-    const openFile = useCallback(
-        (path: string, line?: number) => {
-            if (!threadId) return;
-            const id = ++req.current;
-            const validLine = line && line > 0 ? line : undefined;
-            setSel(path);
-            setViewMode("reader");
-            setOpenTabs((prev) =>
-                prev.includes(path) ? prev : [...prev.slice(-(MAX_OPEN_TABS - 1)), path],
-            );
-            setLineRange(validLine ? { start: validLine, end: validLine } : undefined);
-            if (validLine) setScrollNonce((n) => n + 1);
-            resetFind();
-            setMdPreview(false);
-            setContent(undefined);
-            setLoadingFile(true);
-            setErr(undefined);
-            void client
-                .readWorkspaceFile(threadId, path)
-                .then((r) => {
-                    if (req.current === id) {
-                        setContent({ ...r, requestedPath: path });
-                        // Replace raw requested path (e.g. file:// or short basename) with resolved canonical relative path
-                        if (r.path && r.path !== path) {
-                            setSel(r.path);
-                            setOpenTabs((prev) => {
-                                const next = prev.map((p) => (p === path ? r.path : p));
-                                return [...new Set(next)];
-                            });
-                        }
-                        if (validLine) setScrollNonce((n) => n + 1);
-                    }
-                })
-                .catch((e: unknown) => {
-                    if (req.current === id) {
-                        setContent(undefined);
-                        setErr(e instanceof Error ? e.message : String(e));
-                    }
-                })
-                .finally(() => {
-                    if (req.current === id) setLoadingFile(false);
-                });
-        },
-        [threadId, client, resetFind],
+    const patchFiles = useCallback(
+        (files: Partial<typeof filesUi>) => client.patchWorkspaceState(sessionId, { files }),
+        [client, sessionId],
     );
 
-    const closeTab = useCallback(
-        (path: string) => {
-            const next = openTabs.filter((p) => p !== path);
-            setOpenTabs(next);
-            if (sel === path) {
-                const fallback = next[next.length - 1];
-                if (fallback) openFile(fallback);
-                else resetReader();
-            }
-        },
-        [openTabs, sel, openFile, resetReader],
-    );
-
-    const closeReader = useCallback(() => {
-        if (sel) closeTab(sel);
-        else setViewMode("tree");
-    }, [sel, closeTab]);
-
-    const handleEscapeDismiss = useCallback((): boolean => {
-        if (findOpen) {
-            resetFind();
-            return true;
-        }
-        if (viewMode === "reader") {
-            setViewMode("tree");
-            return true;
-        }
-        return false;
-    }, [findOpen, viewMode, resetFind]);
-
-    // Bubble-phase Esc coordination: close in-file find first -> file reader back to tree -> let sheet close
-    useEffect(() => {
-        if (!escapeHandlerRef) return undefined;
-        escapeHandlerRef.current = handleEscapeDismiss;
-        return () => {
-            if (escapeHandlerRef.current === handleEscapeDismiss) escapeHandlerRef.current = null;
-        };
-    }, [escapeHandlerRef, handleEscapeDismiss]);
-
-    useEscapeGuard(!escapeHandlerRef && (viewMode === "reader" || findOpen), handleEscapeDismiss, {
-        allowEditableSelector: ".fv-find-bar",
-    });
-
-    useEffect(() => {
-        if (requestedFilePath && threadId) {
-            openFile(requestedFilePath, requestedFileLine);
-            onConsume?.();
-        }
-    }, [requestedFilePath, requestedFileLine, threadId, openFile, onConsume]);
-
-    const activeContent =
-        !loadingFile && content && (content.path === sel || content.requestedPath === sel)
-            ? content
-            : undefined;
-
-    const rawLines = useMemo(
-        () => (activeContent ? activeContent.content.split("\n") : []),
-        [activeContent],
-    );
-    const fileLines = useMemo(() => {
-        if (!activeContent) return [];
-        const lang = inferLanguageFromPath(activeContent.path);
-        return highlightLines(activeContent.content, lang);
-    }, [activeContent]);
-
-    const matchLines = useMemo(() => {
-        const q = findQuery.trim().toLowerCase();
-        if (!findOpen || !q || !rawLines.length) return [];
-        const hits: number[] = [];
-        for (let i = 0; i < rawLines.length; i += 1) {
-            if (rawLines[i]!.toLowerCase().includes(q)) hits.push(i + 1);
-        }
-        return hits;
-    }, [findOpen, findQuery, rawLines]);
-
-    const matchLineSet = useMemo(() => new Set(matchLines), [matchLines]);
-    const safeFindIdx = matchLines.length > 0 ? findIdx % matchLines.length : 0;
-    const activeMatchLine = matchLines[safeFindIdx];
-
-    // Scroll container-locally (never scrollIntoView on ancestors, avoiding clipped top lines!)
-    useEffect(() => {
-        if (loadingFile || !activeContent || mdPreview) return;
-        const target = activeMatchLine ?? lineRange?.start;
-        if (!target) return;
-        scrollBoxToLine(codeBoxRef.current, target);
-    }, [loadingFile, activeContent, mdPreview, activeMatchLine, lineRange?.start, scrollNonce]);
-
-    const toggleWrap = () => {
-        setWrapLines((prev) => {
-            const next = !prev;
+    const loadDir = useCallback(
+        async (dirPath: string) => {
+            const seq = ++loadSeq.current;
+            patchUi({ loadingList: true, error: undefined });
             try {
-                window.localStorage.setItem(WRAP_STORAGE_KEY, next ? "1" : "0");
-            } catch {
-                /* ignore storage errors */
+                const entries = await client.workspace.listFiles({
+                    ...target,
+                    ...(dirPath ? { path: dirPath } : {}),
+                });
+                if (loadSeq.current !== seq) return;
+                patchFiles({ cwd: dirPath, entries: sortFiles(entries) });
+                patchUi({ loadingList: false });
+            } catch (err) {
+                if (loadSeq.current === seq)
+                    patchUi({
+                        loadingList: false,
+                        error: err instanceof Error ? err.message : String(err),
+                    });
             }
-            return next;
-        });
+        },
+        [client.workspace, patchFiles, patchUi, target],
+    );
+
+    const openPath = useCallback(
+        async (rawPath: string, explicitLine?: number) => {
+            const parsed = parsePathWithLine(rawPath);
+            const path = parsed.path;
+            const line = explicitLine ?? parsed.line;
+            const existing = tabs.find((tab) => tab.path === path);
+            if (existing?.editing) {
+                setActivePath(path);
+                if (line !== undefined) updateTab(path, { line });
+                patchFiles({ openFile: { path: existing.path, content: existing.content } });
+                return;
+            }
+            if (existing) setActivePath(path);
+            const seq = ++fileSeq.current;
+            patchUi({ loadingFile: true, error: undefined });
+            try {
+                const { content } = await client.workspace.readFile({ ...target, path });
+                if (fileSeq.current !== seq) return;
+                const nextTab: OpenFileTab = {
+                    path,
+                    content,
+                    ...(line !== undefined ? { line } : {}),
+                    editing: false,
+                    editDraft: content,
+                };
+                setTabs((prev) =>
+                    prev.some((tItem) => tItem.path === path)
+                        ? prev.map((tItem) => (tItem.path === path ? nextTab : tItem))
+                        : [...prev, nextTab],
+                );
+                setActivePath(path);
+                patchFiles({ openFile: { path, content } });
+                patchUi({ loadingFile: false });
+            } catch (err) {
+                if (fileSeq.current === seq)
+                    patchUi({
+                        loadingFile: false,
+                        error: err instanceof Error ? err.message : String(err),
+                    });
+            }
+        },
+        [client.workspace, patchFiles, patchUi, tabs, target, updateTab],
+    );
+
+    useEffect(() => {
+        const q = filesUi.filter.trim();
+        if (!q) return void loadDir(filesUi.cwd);
+        const seq = ++loadSeq.current;
+        const timer = window.setTimeout(() => {
+            patchUi({ loadingList: true, error: undefined });
+            void client.workspace
+                .searchFiles({ ...target, query: q, mode: ui.searchMode, limit: 120 })
+                .then((entries) => {
+                    if (loadSeq.current === seq) {
+                        patchFiles({
+                            entries: ui.searchMode === "content" ? entries : sortFiles(entries),
+                        });
+                        patchUi({ loadingList: false });
+                    }
+                })
+                .catch((err) => {
+                    if (loadSeq.current === seq)
+                        patchUi({
+                            loadingList: false,
+                            error: err instanceof Error ? err.message : String(err),
+                        });
+                });
+        }, 160);
+        return () => window.clearTimeout(timer);
+    }, [
+        client.workspace,
+        filesUi.cwd,
+        filesUi.filter,
+        loadDir,
+        patchFiles,
+        patchUi,
+        target,
+        ui.searchMode,
+    ]);
+
+    const reqFile = requestedFileBySession[sessionId];
+    useEffect(() => {
+        if (!reqFile) return;
+        clearRequestedFile(sessionId);
+        let norm = reqFile.replace(/^file:\/\//u, "");
+        const root = projPath?.replace(/\/+$/u, "");
+        if (root && norm.startsWith(`${root}/`)) norm = norm.slice(root.length + 1);
+        norm = norm.replace(/^(?:\.\/)+/u, "");
+        if (norm) void openPath(norm);
+    }, [clearRequestedFile, openPath, projPath, reqFile, sessionId]);
+
+    const saveFile = async () => {
+        const tab = tabs.find((item) => item.path === activePath);
+        if (!tab || ui.saving) return;
+        patchUi({ saving: true });
+        const res = await runAction(
+            () => client.workspace.writeFile({ ...target, path: tab.path, content: tab.editDraft }),
+            t("Saved {path}", { path: tab.path }),
+        );
+        if (res?.written) {
+            updateTab(tab.path, { content: tab.editDraft, editing: false });
+            patchFiles({ openFile: { path: tab.path, content: tab.editDraft } });
+            patchUi({ saving: false });
+        } else patchUi({ saving: false });
     };
 
-    const handleLineClick = (lineNum: number, e: MouseEvent<HTMLButtonElement>) => {
-        if (e.shiftKey && lineRange) {
-            const start = Math.min(lineRange.start, lineNum);
-            const end = Math.max(lineRange.start, lineNum);
-            setLineRange({ start, end });
-        } else if (lineRange && lineRange.start === lineNum && lineRange.end === lineNum) {
-            setLineRange(undefined);
-        } else {
-            setLineRange({ start: lineNum, end: lineNum });
+    const runWithDiscardGuard = (tab: OpenFileTab, action: () => void) => {
+        if (!tab.editing || tab.editDraft === tab.content) return action();
+        setPendingDiscard({ path: tab.path, onConfirm: action });
+    };
+
+    const performCloseTab = (path: string) => {
+        const next = tabs.filter((item) => item.path !== path);
+        setTabs(next);
+        if (activePath === path) {
+            const fallback = next[next.length - 1] ?? null;
+            setActivePath(fallback?.path ?? null);
+            patchFiles({
+                openFile: fallback ? { path: fallback.path, content: fallback.content } : undefined,
+            });
         }
     };
 
-    if (!threadId) {
-        return (
-            <div className="empty-panel-state">
-                <Ic.FileIcon size={16} />
-                <span>{t("Select a session to browse workspace files.")}</span>
-            </div>
-        );
-    }
-
-    const displayPath = activeContent?.path ?? sel ?? "";
-    const isMarkdown = MARKDOWN_EXT_RE.test(displayPath);
-    const lineRefSuffix = lineRange
-        ? lineRange.start === lineRange.end
-            ? `:L${lineRange.start}`
-            : `:L${lineRange.start}-L${lineRange.end}`
-        : "";
-
-    const renderOpenTabsStrip = () =>
-        openTabs.length > 0 ? (
-            <div className="fv-tabs" role="tablist" aria-label={t("Open files")}>
-                {openTabs.map((fp) => {
-                    const active = viewMode === "reader" && sel === fp;
-                    const badge = diffStatusByPath.get(fp);
-                    return (
-                        <div
-                            key={fp}
-                            className={`fv-tab${active ? " fv-tab--active" : ""}`}
-                            title={fp}
-                        >
-                            <button
-                                type="button"
-                                role="tab"
-                                aria-selected={active}
-                                className="fv-tab-btn mono"
-                                dir="ltr"
-                                onClick={() => {
-                                    if (sel === fp) setViewMode("reader");
-                                    else openFile(fp);
-                                }}
-                            >
-                                <span className="fv-tab-name">{splitFilePath(fp).name}</span>
-                                {badge && (
-                                    <span className={`fv-git-badge fv-git-badge--${badge}`}>
-                                        {badge}
-                                    </span>
-                                )}
-                            </button>
-                            <button
-                                type="button"
-                                className="fv-tab-close"
-                                aria-label={t("Close {file}", { file: splitFilePath(fp).name })}
-                                onClick={(e) => {
-                                    e.stopPropagation();
-                                    closeTab(fp);
-                                }}
-                            >
-                                <Ic.XIcon size={10} />
-                            </button>
-                        </div>
-                    );
-                })}
-            </div>
-        ) : null;
-
-    if (viewMode === "reader" && sel) {
-        const { dir: dirPrefix, name: parsedName } = splitFilePath(displayPath);
-        const fileName = parsedName || displayPath;
-        return (
-            <div
-                className="sheet-files-panel sheet-files-panel--reader"
-                data-testid="sheet-files-panel"
-            >
-                {renderOpenTabsStrip()}
-                <div className="fv-viewer" data-testid="sheet-file-viewer">
-                    <div className="fv-head">
-                        <div className="fv-head-left">
-                            <button
-                                type="button"
-                                className="fv-icon-btn"
-                                aria-label={t("Back to file tree")}
-                                title={t("Back to file tree (Esc)")}
-                                data-testid="fv-back-btn"
-                                onClick={() => setViewMode("tree")}
-                            >
-                                <Ic.ArrowLeftIcon size={13} />
-                            </button>
-                            <div className="fv-path-wrap mono" dir="ltr" title={displayPath}>
-                                {dirPrefix && <span className="fv-path-dir">{dirPrefix}</span>}
-                                <span className="fv-path-name">{fileName}</span>
-                                {lineRefSuffix && (
-                                    <span className="fv-path-line">{lineRefSuffix}</span>
-                                )}
-                            </div>
-                            {activeContent && (
-                                <span className="fv-line-count mono tabular-nums">
-                                    {t("{count} lines", { count: rawLines.length })}
-                                </span>
-                            )}
-                            {activeContent?.truncated && (
-                                <Tag variant="amber">{t("truncated")}</Tag>
-                            )}
-                        </div>
-                        <div className="fv-head-actions">
-                            {(
-                                [
-                                    Boolean(activeContent && !mdPreview) && [
-                                        "find",
-                                        `fv-icon-btn${findOpen ? " fv-icon-btn--active" : ""}`,
-                                        () => {
-                                            setFindOpen((v) => !v);
-                                            setFindIdx(0);
-                                        },
-                                        <Ic.SearchIcon key="s" size={12} />,
-                                        t("Find in file"),
-                                        t("Find in file"),
-                                        "fv-find-btn",
-                                    ],
-                                    Boolean(activeContent && isMarkdown) && [
-                                        "md",
-                                        `fv-text-btn${mdPreview ? " fv-text-btn--active" : ""}`,
-                                        () => setMdPreview((v) => !v),
-                                        mdPreview ? t("Source") : t("Preview"),
-                                        undefined,
-                                        undefined,
-                                        "fv-md-toggle",
-                                    ],
-                                    Boolean(activeContent && !mdPreview) && [
-                                        "wrap",
-                                        `fv-text-btn${wrapLines ? " fv-text-btn--active" : ""}`,
-                                        toggleWrap,
-                                        t("Wrap"),
-                                        undefined,
-                                        t("Toggle word wrap"),
-                                        "fv-wrap-btn",
-                                        wrapLines,
-                                    ],
-                                    Boolean(onInsertMention && displayPath) && [
-                                        "cite",
-                                        "fv-text-btn mono",
-                                        () => {
-                                            if (!activeContent) return;
-                                            onInsertMention!(
-                                                `${activeContent.path}${lineRefSuffix}`,
-                                            );
-                                        },
-                                        "@",
-                                        undefined,
-                                        t("Cite in composer"),
-                                        "fv-cite-btn",
-                                        undefined,
-                                        !activeContent,
-                                    ],
-                                    [
-                                        "copy-path",
-                                        "fv-icon-btn",
-                                        () => {
-                                            const text = `${displayPath}${lineRefSuffix}`;
-                                            copyPathFb(text);
-                                            onCopyPath?.(text);
-                                        },
-                                        copiedPath ? (
-                                            <Ic.CheckIcon key="cp" size={12} />
-                                        ) : (
-                                            <Ic.LinkIcon key="cp" size={12} />
-                                        ),
-                                        t("Copy file path"),
-                                        copiedPath ? t("Copied") : t("Copy file path"),
-                                        "fv-copy-path-btn",
-                                    ],
-                                    Boolean(activeContent) && [
-                                        "copy-content",
-                                        "fv-icon-btn",
-                                        () => {
-                                            if (activeContent) copyContentFb(activeContent.content);
-                                        },
-                                        copiedContent ? (
-                                            <Ic.CheckIcon key="cc" size={12} />
-                                        ) : (
-                                            <Ic.CopyIcon key="cc" size={12} />
-                                        ),
-                                        t("Copy file content"),
-                                        copiedContent ? t("Copied") : t("Copy file content"),
-                                        "fv-copy-content-btn",
-                                    ],
-                                    [
-                                        "reload",
-                                        "fv-icon-btn",
-                                        () => openFile(displayPath, lineRange?.start),
-                                        <Ic.RefreshIcon key="r" size={12} />,
-                                        t("Reload file"),
-                                        t("Reload file"),
-                                    ],
-                                    [
-                                        "close",
-                                        "fv-icon-btn",
-                                        closeReader,
-                                        <Ic.XIcon key="x" size={13} />,
-                                        t("Close file preview"),
-                                        t("Close file preview"),
-                                        "fv-close-btn",
-                                    ],
-                                ] as readonly (
-                                    | false
-                                    | readonly [
-                                          string,
-                                          string,
-                                          () => void,
-                                          ReactNode,
-                                          string?,
-                                          string?,
-                                          string?,
-                                          boolean?,
-                                          boolean?,
-                                      ]
-                                )[]
-                            ).map(
-                                (a) =>
-                                    a && (
-                                        <button
-                                            key={a[0]}
-                                            type="button"
-                                            className={a[1]}
-                                            aria-label={a[4]}
-                                            aria-pressed={a[7]}
-                                            disabled={a[8]}
-                                            title={a[5]}
-                                            data-testid={a[6]}
-                                            onClick={a[2]}
-                                        >
-                                            {a[3]}
-                                        </button>
-                                    ),
-                            )}
-                        </div>
-                    </div>
-
-                    <FindBar
-                        open={Boolean(findOpen && activeContent && !mdPreview)}
-                        compact
-                        disableWindowEscape
-                        className="fv-find-bar"
-                        testId="fv-find-bar"
-                        inputAriaLabel={t("Find in file")}
-                        placeholder={t("Find in file...")}
-                        query={findQuery}
-                        matchCount={matchLines.length}
-                        activeMatchIndex={safeFindIdx}
-                        onChangeQuery={(q) => {
-                            setFindQuery(q);
-                            setFindIdx(0);
-                        }}
-                        onPrev={() =>
-                            setFindIdx((i) =>
-                                matchLines.length
-                                    ? (i - 1 + matchLines.length) % matchLines.length
-                                    : 0,
-                            )
-                        }
-                        onNext={() =>
-                            setFindIdx((i) => (matchLines.length ? (i + 1) % matchLines.length : 0))
-                        }
-                        onClose={resetFind}
-                    />
-
-                    {loadingFile ? (
-                        <div className="sheet-muted-note">{t("Reading file...")}</div>
-                    ) : err ? (
-                        (() => {
-                            const formatted = formatWorkspaceFileError(err, sel, t);
-                            const base = splitFilePath(sel).name;
-                            return (
-                                <div
-                                    className="fv-error"
-                                    data-testid="sheet-file-error"
-                                    role="alert"
-                                >
-                                    <div className="fv-error-title">{formatted.title}</div>
-                                    {formatted.detail && (
-                                        <div className="fv-error-detail">{formatted.detail}</div>
-                                    )}
-                                    <div className="fv-error-actions">
-                                        {base && (
-                                            <Btn
-                                                size="xs"
-                                                icon={<Ic.SearchIcon size={11} />}
-                                                onClick={() => {
-                                                    setQuery(base);
-                                                    setViewMode("tree");
-                                                }}
-                                            >
-                                                {t("Filter in workspace")}
-                                            </Btn>
-                                        )}
-                                        <Btn size="xs" variant="ghost" onClick={closeReader}>
-                                            {t("Close")}
-                                        </Btn>
-                                    </div>
-                                </div>
-                            );
-                        })()
-                    ) : activeContent ? (
-                        mdPreview && isMarkdown ? (
-                            <div className="fv-markdown" data-testid="fv-markdown-preview">
-                                <MarkdownView
-                                    text={activeContent.content}
-                                    onOpenFile={(p, l) => openFile(p, l)}
-                                />
-                            </div>
-                        ) : (
-                            <div
-                                ref={codeBoxRef}
-                                className={`fv-code mono${wrapLines ? " fv-code--wrap" : ""}`}
-                                dir="ltr"
-                                data-testid="sheet-file-code"
-                            >
-                                {fileLines.map((tokens, idx) => {
-                                    const lineNum = idx + 1;
-                                    const isSelected =
-                                        lineRange !== undefined &&
-                                        lineNum >= lineRange.start &&
-                                        lineNum <= lineRange.end;
-                                    const isMatch =
-                                        findOpen &&
-                                        findQuery.trim().length > 0 &&
-                                        matchLineSet.has(lineNum);
-                                    const isActiveMatch = activeMatchLine === lineNum;
-                                    const isHighlighted = isSelected || isActiveMatch;
-                                    return (
-                                        <div
-                                            key={lineNum}
-                                            data-line={lineNum}
-                                            data-highlighted={isHighlighted ? "true" : undefined}
-                                            className={`fv-line${isHighlighted ? " fv-line--highlight" : isMatch ? " fv-line--match" : ""}`}
-                                        >
-                                            <button
-                                                type="button"
-                                                className="fv-line-num tabular-nums"
-                                                aria-label={`Line ${lineNum}`}
-                                                onClick={(e) => handleLineClick(lineNum, e)}
-                                            >
-                                                {lineNum}
-                                            </button>
-                                            <span className="fv-line-text">
-                                                {tokens.length === 0
-                                                    ? " "
-                                                    : tokens.map((tok, ti) =>
-                                                          tok.kind === "plain" ? (
-                                                              <Fragment key={ti}>
-                                                                  {tok.value}
-                                                              </Fragment>
-                                                          ) : (
-                                                              <span
-                                                                  key={ti}
-                                                                  className={`tok-${tok.kind}`}
-                                                              >
-                                                                  {tok.value}
-                                                              </span>
-                                                          ),
-                                                      )}
-                                            </span>
-                                        </div>
-                                    );
-                                })}
-                            </div>
-                        )
-                    ) : null}
-                </div>
-            </div>
-        );
-    }
-
-    // File Tree view
-    const searching = query.trim().length > 0;
-    const allCol = tree.allDirs.length > 0 && colDirs.size >= tree.allDirs.length;
-    const toggleDir = (p: string) =>
-        setColDirs((prev) => {
-            const s = new Set(prev);
-            if (s.has(p)) s.delete(p);
-            else s.add(p);
-            return s;
-        });
-
-    const renderFileRow = (fp: string, label: string, padLeft?: number) => {
-        const badge = diffStatusByPath.get(fp);
-        return (
-            <button
-                key={fp}
-                type="button"
-                role="option"
-                aria-label={padLeft !== undefined ? fp : undefined}
-                title={padLeft !== undefined ? fp : undefined}
-                aria-selected={sel === fp}
-                className={`sheet-file-row${sel === fp ? " sheet-file-row--active" : ""}`}
-                style={padLeft !== undefined ? { paddingLeft: padLeft } : undefined}
-                onClick={() => openFile(fp)}
-            >
-                <Ic.FileIcon size={12} />
-                <span className="sheet-file-path mono" dir="ltr">
-                    {label}
-                </span>
-                {badge && <span className={`fv-git-badge fv-git-badge--${badge}`}>{badge}</span>}
-            </button>
-        );
+    const closeTab = (path: string) => {
+        const tab = tabs.find((item) => item.path === path);
+        if (!tab) return;
+        runWithDiscardGuard(tab, () => performCloseTab(path));
     };
 
-    const renderNodes = (nodes: readonly FileNode[]): ReactNode =>
-        nodes.map((n) => {
-            if (n.kind === "file") return renderFileRow(n.fullPath, n.name, 10 + n.depth * 12);
-            const col = colDirs.has(n.fullPath);
-            return (
-                <div key={`d:${n.fullPath}`}>
-                    <button
-                        type="button"
-                        className="sheet-dir-row"
-                        style={{ paddingLeft: 6 + n.depth * 12 }}
-                        aria-expanded={!col}
-                        onClick={() => toggleDir(n.fullPath)}
-                    >
-                        {col ? (
-                            <Ic.ChevronRightIcon size={11} className="sheet-dir-chevron" />
-                        ) : (
-                            <Ic.ChevronDownIcon size={11} className="sheet-dir-chevron" />
-                        )}
-                        <Ic.FolderIcon size={12} className="sheet-dir-chevron" />
-                        <span className="sheet-dir-name mono" dir="ltr">
-                            {n.name}
-                        </span>
-                        <span className="sheet-dir-count tabular-nums">{n.fileCount}</span>
-                    </button>
-                    {!col && renderNodes(n.children)}
-                </div>
-            );
-        });
+    const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+            e.preventDefault();
+            void saveFile();
+        } else if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            const tab = tabs.find((item) => item.path === activePath);
+            if (tab)
+                runWithDiscardGuard(tab, () =>
+                    updateTab(tab.path, { editing: false, editDraft: tab.content }),
+                );
+        }
+    };
 
-    return (
-        <div className="sheet-files-panel" data-testid="sheet-files-panel">
-            {renderOpenTabsStrip()}
-            <div className="sheet-files-search">
-                <Ic.SearchIcon size={13} className="sheet-files-search-icon" />
-                <input
-                    type="search"
-                    className="ui-input ui-input--sm sheet-files-input"
-                    aria-label={t("Filter workspace files")}
-                    placeholder={t("Filter workspace files...")}
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                />
-            </div>
-            {!searching && tree.allDirs.length > 0 && (
-                <div className="sheet-files-toolbar">
-                    <span className="tabular-nums">
-                        {t(files.length === 1 ? "{count} file" : "{count} files", {
-                            count: files.length,
-                        })}
-                    </span>
-                    <button
-                        type="button"
-                        className="sheet-files-tree-toggle"
-                        onClick={() => setColDirs(allCol ? new Set() : new Set(tree.allDirs))}
+    const cite = (path: string) => {
+        if (!tid) return;
+        const cleanPath = path.replace(/^(?:\.\/)+/u, "");
+        const mention = `@${cleanPath}`;
+        const cur = selectThreadDraft(client.store.getState(), tid).text;
+        client.setDraftText(
+            tid,
+            `${cur}${cur.length > 0 && !/\s$/u.test(cur) ? " " : ""}${mention} `,
+        );
+        notify(t("Inserted {mention} into composer", { mention }), "info");
+    };
+
+    const activeTab = activePath ? (tabs.find((item) => item.path === activePath) ?? null) : null;
+    const truncated = Boolean(activeTab && activeTab.content.length > PREVIEW_CAP);
+    const html = useMemo(() => {
+        if (!activeTab || activeTab.editing) return "";
+        const txt =
+            activeTab.content.length > PREVIEW_CAP
+                ? activeTab.content.slice(0, PREVIEW_CAP)
+                : activeTab.content;
+        return highlightCodeHtml(txt, guessFileLanguage(activeTab.path));
+    }, [activeTab]);
+
+    useEffect(() => {
+        const line = activeTab?.line;
+        const pre = preRef.current;
+        const wrap = codeWrapRef.current;
+        if (!line || !pre || !wrap || activeTab?.editing) {
+            setLineBand(null);
+            return;
+        }
+        const cs = window.getComputedStyle(pre);
+        const lh = parseFloat(cs.lineHeight) || 18;
+        const padTop = parseFloat(cs.paddingTop) || 0;
+        const top = padTop + (line - 1) * lh;
+        setLineBand({ top, height: lh, width: pre.scrollWidth });
+        wrap.scrollTop = Math.max(0, top - lh * 4);
+    }, [activeTab?.editing, activeTab?.line, activeTab?.path, html]);
+
+    const tabBar = tabs.length > 0 && (
+        <div className={s.fileTabBar} role="tablist" aria-label={t("Open files")}>
+            {tabs.map((tab) => {
+                const isActive = tab.path === activePath;
+                const dirty = tab.editing && tab.editDraft !== tab.content;
+                const leaf = tab.path.split("/").pop() ?? tab.path;
+                return (
+                    <div
+                        key={tab.path}
+                        role="tab"
+                        aria-selected={isActive}
+                        title={tab.path}
+                        className={`${s.fileTab}${isActive ? ` ${s.fileTabActive}` : ""}`}
+                        onClick={() => {
+                            setActivePath(tab.path);
+                            patchFiles({ openFile: { path: tab.path, content: tab.content } });
+                        }}
                     >
-                        {allCol ? t("Expand all") : t("Collapse all")}
-                    </button>
-                </div>
-            )}
-            <div className="sheet-files-list" role="listbox" aria-label={t("Workspace Files")}>
-                {loadingList && !files.length ? (
-                    <div className="sheet-muted-note">{t("Loading workspace files...")}</div>
-                ) : !files.length ? (
-                    <div className="sheet-muted-note">{t("No matching files found.")}</div>
-                ) : searching ? (
-                    files.map((fp) => renderFileRow(fp, fp))
-                ) : (
-                    renderNodes(tree.nodes)
-                )}
-            </div>
+                        <span className={s.mono}>{leaf}</span>
+                        {dirty && (
+                            <span className={s.fileDirtyDot} title={t("Unsaved changes")}>
+                                ●
+                            </span>
+                        )}
+                        <button
+                            type="button"
+                            className={s.fileTabClose}
+                            aria-label={t("Close")}
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                closeTab(tab.path);
+                            }}
+                        >
+                            <I.XIcon size={10} />
+                        </button>
+                    </div>
+                );
+            })}
         </div>
     );
-}
+
+    const discardDialog = pendingDiscard && (
+        <Dialog
+            open
+            title={t("Unsaved changes")}
+            size="sm"
+            onClose={() => setPendingDiscard(null)}
+            footer={
+                <>
+                    <Btn size="sm" variant="ghost" onClick={() => setPendingDiscard(null)}>
+                        {t("Cancel")}
+                    </Btn>
+                    <Btn
+                        size="sm"
+                        variant="danger"
+                        onClick={() => {
+                            const fn = pendingDiscard.onConfirm;
+                            setPendingDiscard(null);
+                            fn();
+                        }}
+                    >
+                        {t("Discard")}
+                    </Btn>
+                </>
+            }
+        >
+            <p style={{ margin: 0, fontSize: 13 }}>
+                {t("Discard unsaved changes to {path}?", { path: pendingDiscard.path })}
+            </p>
+        </Dialog>
+    );
+
+    if (activeTab) {
+        const backToTree = () => setActivePath(null);
+        const cancelEdit = () =>
+            runWithDiscardGuard(activeTab, () =>
+                updateTab(activeTab.path, { editing: false, editDraft: activeTab.content }),
+            );
+        const startEdit = () =>
+            updateTab(activeTab.path, {
+                editing: true,
+                editDraft: activeTab.content,
+                line: undefined,
+            });
+        const dirty = activeTab.editing && activeTab.editDraft !== activeTab.content;
+        return (
+            <section className={s.flexColFill} data-testid="sheet-files-viewer">
+                {discardDialog}
+                {tabBar}
+                <div className={s.fileViewerHeader}>
+                    <div className={`${s.rowLeft} ${s.flex1}`}>
+                        <IconBtn label={t("Back to file tree")} onClick={backToTree}>
+                            <I.ArrowLeftIcon size={13} />
+                        </IconBtn>
+                        <span
+                            className={`${s.diffFilePath} ${s.mono}`}
+                            dir="ltr"
+                            title={activeTab.path}
+                        >
+                            {activeTab.path}
+                            {activeTab.line ? `:${activeTab.line}` : ""}
+                        </span>
+                        {dirty && <Tag variant="amber">{t("modified")}</Tag>}
+                        {truncated && !activeTab.editing && (
+                            <Tag variant="amber">{t("truncated")}</Tag>
+                        )}
+                    </div>
+                    <div className={s.inlineActions}>
+                        {activeTab.editing ? (
+                            <>
+                                <span className={s.muted105}>
+                                    {t("⌘/Ctrl+S save · Esc cancel")}
+                                </span>
+                                <Btn
+                                    size="xs"
+                                    variant="ghost"
+                                    disabled={ui.saving}
+                                    onClick={cancelEdit}
+                                >
+                                    {t("Cancel")}
+                                </Btn>
+                                <Btn
+                                    size="xs"
+                                    variant="primary"
+                                    disabled={ui.saving}
+                                    onClick={() => void saveFile()}
+                                >
+                                    {t(ui.saving ? "Saving..." : "Save")}
+                                </Btn>
+                            </>
+                        ) : (
+                            <>
+                                {tid && (
+                                    <IconBtn
+                                        label={t("Cite in composer")}
+                                        onClick={() => cite(activeTab.path)}
+                                    >
+                                        <I.QuoteIcon size={12} />
+                                    </IconBtn>
+                                )}
+                                <CopyButton
+                                    iconOnly
+                                    text={activeTab.path}
+                                    ariaLabel={t("Copy file path")}
+                                />
+                                <Btn
+                                    size="xs"
+                                    variant="secondary"
+                                    icon={<I.PencilIcon size={11} />}
+                                    onClick={startEdit}
+                                >
+                                    {t("Edit")}
+                                </Btn>
+                            </>
+                        )}
+                    </div>
+                </div>
+                {ui.loadingFile ? (
+                    <div className={s.emptyPanelState}>
+                        <span className={s.spinner} aria-hidden="true" /> {t("Reading file...")}
+                    </div>
+                ) : activeTab.editing ? (
+                    <textarea
+                        className={s.fileEditor}
+                        value={activeTab.editDraft}
+                        spellCheck={false}
+                        aria-label={activeTab.path}
+                        onChange={(e) => updateTab(activeTab.path, { editDraft: e.target.value })}
+                        onKeyDown={onKey}
+                    />
+                ) : (
+                    <div ref={codeWrapRef} className={s.fileCodeWrap}>
+                        {lineBand && (
+                            <div
+                                className={s.fileLineHighlight}
+                                style={{
+                                    top: lineBand.top,
+                                    height: lineBand.height,
+                                    minWidth: "100%",
+                                    width: lineBand.width,
+                                }}
+                            />
+                        )}
+                        <pre
+                            ref={preRef}
+                            className={`${s.codeSurface} ${s.flex1}`}
+                            style={{ margin: 0, overflow: "visible", whiteSpace: "pre" }}
+                        >
+                            <code
+                                className="hljs"
+                                dangerouslySetInnerHTML={{ __html: sanitizeHtml(html) }}
+                            />
+                        </pre>
+                    </div>
+                )}
+            </section>
+        );
+    }
+
+    const crumbs = filesUi.cwd
+        ? filesUi.cwd
+              .replace(/\\/gu, "/")
+              .split("/")
+              .filter((seg) => Boolean(seg) && seg !== ".")
+        : [];
+    const parentCwd = crumbs.length > 1 ? crumbs.slice(0, -1).join("/") : "";
+    const countTxt = t(filesUi.entries.length === 1 ? "{count} file" : "{count} files", {
+        count: filesUi.entries.length,
+    });
+
+    return (
+        <section className={s.flexColFill} data-testid="sheet-files-panel">
+            {discardDialog}
+            {tabBar}
+            <div className={s.toolbar}>
+                <SearchBox
+                    className={s.flex1}
+                    value={filesUi.filter}
+                    placeholder={
+                        ui.searchMode === "content"
+                            ? t("Search inside files...")
+                            : t("Filter workspace files...")
+                    }
+                    ariaLabel={t("Filter workspace files")}
+                    onChange={(filter) => patchFiles({ filter })}
+                />
+                <Btn
+                    size="xs"
+                    variant={ui.searchMode === "content" ? "secondary" : "ghost"}
+                    onClick={() =>
+                        patchUi({
+                            searchMode: ui.searchMode === "filename" ? "content" : "filename",
+                        })
+                    }
+                >
+                    {t(ui.searchMode === "content" ? "Content" : "Files")}
+                </Btn>
+                <IconBtn label={t("Refresh")} onClick={() => void loadDir(crumbs.join("/"))}>
+                    <I.RefreshIcon size={12} />
+                </IconBtn>
+            </div>
+            <div className={`${s.panelHead} ${s.filesHead}`}>
+                <nav className={s.filesBreadcrumbs} aria-label={t("Workspace Files")}>
+                    <button
+                        type="button"
+                        className={`${s.filesCrumbBtn} ${s.title12}${crumbs.length === 0 ? ` ${s.filesCrumbCurrent}` : ""}`}
+                        onClick={() => patchFiles({ cwd: "", filter: "" })}
+                    >
+                        {projName ?? t("Workspace")}
+                    </button>
+                    {crumbs.map((seg, i) => {
+                        const dir = crumbs.slice(0, i + 1).join("/");
+                        const isLast = i === crumbs.length - 1;
+                        return (
+                            <span key={dir} className={s.filesCrumb}>
+                                <I.ChevronRightIcon size={11} className="h-muted-icon" />
+                                <button
+                                    type="button"
+                                    className={`${s.filesCrumbBtn} ${s.text115} ${s.mono}${isLast ? ` ${s.filesCrumbCurrent}` : ""}`}
+                                    dir="ltr"
+                                    onClick={() => patchFiles({ cwd: dir, filter: "" })}
+                                >
+                                    {seg}
+                                </button>
+                            </span>
+                        );
+                    })}
+                </nav>
+                <div className={s.inlineActions}>
+                    {crumbs.length > 0 && !filesUi.filter.trim() && (
+                        <Btn
+                            size="xs"
+                            variant="ghost"
+                            onClick={() => patchFiles({ cwd: parentCwd })}
+                        >
+                            {t("Up")}
+                        </Btn>
+                    )}
+                    <span className={`${s.muted11} ${s.tabularNums}`}>{countTxt}</span>
+                </div>
+            </div>
+            <div className={s.scrollArea}>
+                {ui.error && <div className={`${s.text115} ${s.textRose}`}>{ui.error}</div>}
+                {ui.loadingList ? (
+                    <div className={s.emptyPanelState}>
+                        <span className={s.spinner} aria-hidden="true" />{" "}
+                        {t("Loading workspace files...")}
+                    </div>
+                ) : filesUi.entries.length === 0 ? (
+                    <div className={s.emptyPanelState}>{t("No matching files found.")}</div>
+                ) : (
+                    <div className={s.fileList}>
+                        {filesUi.entries.map((e) => {
+                            const cleanPath = e.path.replace(/^(?:\.\/)+/u, "");
+                            const rowKey =
+                                e.line !== undefined ? `${cleanPath}:${e.line}` : cleanPath;
+                            const onClick = () =>
+                                e.isDirectory
+                                    ? patchFiles({ cwd: cleanPath, filter: "" })
+                                    : void openPath(cleanPath, e.line);
+                            return (
+                                <div key={rowKey} className={s.fileRowWrap}>
+                                    <button
+                                        type="button"
+                                        className={`${s.fileRow} ${s.flex1}`}
+                                        onClick={onClick}
+                                    >
+                                        {e.isDirectory ? (
+                                            <I.FolderIcon size={12} className="h-muted-icon" />
+                                        ) : (
+                                            <I.FileIcon size={12} className="h-muted-icon" />
+                                        )}
+                                        <span className={`${s.ellipsis} ${s.flex1}`}>
+                                            <span className={s.mono} dir="ltr" title={cleanPath}>
+                                                {filesUi.filter.trim() ? cleanPath : e.name}
+                                                {e.line !== undefined ? `:${e.line}` : ""}
+                                            </span>
+                                            {e.snippet && (
+                                                <span className={s.fileSearchSnippet}>
+                                                    {e.snippet}
+                                                </span>
+                                            )}
+                                        </span>
+                                        {!e.isDirectory && e.size !== undefined && (
+                                            <span className={`${s.muted105} ${s.tabularNums}`}>
+                                                {formatBytes(e.size)}
+                                            </span>
+                                        )}
+                                    </button>
+                                    {!e.isDirectory && tid && (
+                                        <span className={s.fileRowAction}>
+                                            <IconBtn
+                                                label={t("Cite in composer")}
+                                                onClick={() => cite(cleanPath)}
+                                            >
+                                                <I.QuoteIcon size={11} />
+                                            </IconBtn>
+                                        </span>
+                                    )}
+                                </div>
+                            );
+                        })}
+                    </div>
+                )}
+            </div>
+        </section>
+    );
+});

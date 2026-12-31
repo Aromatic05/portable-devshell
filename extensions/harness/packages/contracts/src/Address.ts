@@ -1,134 +1,148 @@
-const SESSION_ID_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
-const SESSION_ID_MIN_LENGTH = 6;
-const SESSION_ID_MAX_LENGTH = 12;
-export const SESSION_ID_PATTERN = /^[0-9a-hjkmnp-tv-z]{6,12}$/u;
-export const AGENT_SEGMENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
-export const MAIN_AGENT_NAME = "main";
-export const RESERVED_AGENT_NAMES: ReadonlySet<string> = new Set(["self", "parent"]);
-export interface ParsedAgentPath {
+import type { Thread } from "./domain/Core.js";
+
+const CROCKFORD_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
+
+const SID_PATTERN = /^[a-z0-9]{8}$/u;
+const ROOT_HIDDEN_SEGMENT_PATTERN = /^\.(?:era|side|auto)-[1-9]\d*$/u;
+const CHILD_SEGMENT_PATTERN = /^[a-z0-9][a-z0-9_-]{0,47}$/u;
+
+export interface ParsedThreadPath {
     readonly sid: string;
-    readonly segments: readonly string[];
-    readonly isMain: boolean;
-    readonly parentPath?: string;
-    readonly name: string;
+    readonly rootSegment: string;
+    readonly childSegments: readonly string[];
 }
-export const isSessionId = (value: string): boolean => SESSION_ID_PATTERN.test(value);
-export const isAgentSegment = (value: string): boolean => AGENT_SEGMENT_PATTERN.test(value);
-export function generateSessionId(length = 8): string {
-    if (
-        !Number.isInteger(length) ||
-        length < SESSION_ID_MIN_LENGTH ||
-        length > SESSION_ID_MAX_LENGTH
-    ) {
-        throw new RangeError(
-            `Session ID length must be an integer between ${SESSION_ID_MIN_LENGTH} and ${SESSION_ID_MAX_LENGTH}.`,
-        );
+
+export function generateSid(randomBytes?: Uint8Array): string {
+    const bytes =
+        randomBytes ??
+        (() => {
+            const buf = new Uint8Array(8);
+            if (typeof globalThis.crypto?.getRandomValues === "function") {
+                globalThis.crypto.getRandomValues(buf);
+            } else {
+                for (let i = 0; i < 8; i++) buf[i] = Math.floor(Math.random() * 256);
+            }
+            return buf;
+        })();
+    let out = "";
+    for (let i = 0; i < 8; i++) {
+        out += CROCKFORD_ALPHABET[(bytes[i] ?? 0) & 31];
     }
-    const bytes = new Uint8Array(length);
-    if (typeof globalThis.crypto?.getRandomValues === "function") {
-        globalThis.crypto.getRandomValues(bytes);
-    } else {
-        for (let i = 0; i < length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
-    }
-    let id = "";
-    for (let i = 0; i < length; i += 1) id += SESSION_ID_ALPHABET[bytes[i] & 31];
-    return id;
+    return out;
 }
-export function createMainAgentPath(sid: string): string {
-    if (!isSessionId(sid)) {
-        throw new Error(
-            `Invalid session ID "${sid}". Expected 6-12 lowercase Crockford Base32 characters.`,
-        );
-    }
-    return `/${sid}/${MAIN_AGENT_NAME}`;
+
+function isValidSid(sid: string): boolean {
+    return SID_PATTERN.test(sid);
 }
-export function parseAgentPath(path: string): ParsedAgentPath {
-    if (typeof path !== "string" || path.length === 0 || path !== path.trim()) {
-        throw new Error(`Invalid agent path: "${path}".`);
+
+function isHiddenSegment(segment: string): boolean {
+    return ROOT_HIDDEN_SEGMENT_PATTERN.test(segment);
+}
+
+function isValidRootSegment(segment: string): boolean {
+    return segment === "main" || isHiddenSegment(segment);
+}
+
+function isValidChildSegment(segment: string): boolean {
+    return CHILD_SEGMENT_PATTERN.test(segment);
+}
+
+export function slugifySegment(raw: string, fallback = "worker"): string {
+    const cleaned = raw
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/gu, "-")
+        .replace(/^[-_.]+|[-_]+$/gu, "")
+        .slice(0, 48);
+    if (cleaned.length > 0 && isValidChildSegment(cleaned)) return cleaned;
+    return isValidChildSegment(fallback) ? fallback : "worker";
+}
+
+function formatThreadPath(parsed: ParsedThreadPath): string {
+    const parts = [parsed.sid, parsed.rootSegment, ...parsed.childSegments];
+    return `/${parts.join("/")}`;
+}
+
+export function parseThreadPath(path: string): ParsedThreadPath | undefined {
+    const trimmed = path.trim();
+    if (!trimmed.startsWith("/")) return undefined;
+    const rawParts = trimmed.slice(1).split("/");
+    if (rawParts.length < 2) return undefined;
+    const [sid, rootSegment, ...childSegments] = rawParts;
+    if (!sid || !isValidSid(sid)) return undefined;
+    if (!rootSegment || !isValidRootSegment(rootSegment)) return undefined;
+    for (const seg of childSegments) {
+        if (!isValidChildSegment(seg)) return undefined;
     }
-    if (!path.startsWith("/") || path.endsWith("/")) {
-        throw new Error(`Agent path must start with "/" and not end with "/": "${path}".`);
-    }
-    const parts = path.slice(1).split("/");
-    if (parts.length < 2) {
-        throw new Error(`Agent path must be formatted as "/<sid>/main[/...]": "${path}".`);
-    }
-    const [sid, ...segments] = parts;
-    if (!isSessionId(sid)) throw new Error(`Invalid session ID in agent path: "${path}".`);
-    if (segments[0] !== MAIN_AGENT_NAME) {
-        throw new Error(`Agent path must be rooted at "/${sid}/${MAIN_AGENT_NAME}": "${path}".`);
-    }
-    for (const segment of segments) {
-        if (!isAgentSegment(segment)) {
-            throw new Error(`Invalid agent segment "${segment}" in path: "${path}".`);
+    return { sid, rootSegment, childSegments };
+}
+
+export function resolveThreadPath(
+    thread: Pick<Thread, "id" | "sessionId" | "parentThreadId" | "segment">,
+    byId: ReadonlyMap<string, Pick<Thread, "id" | "sessionId" | "parentThreadId" | "segment">>,
+): string {
+    const chain: string[] = [];
+    const seen = new Set<string>();
+    let current: Pick<Thread, "id" | "sessionId" | "parentThreadId" | "segment"> = thread;
+    while (true) {
+        if (seen.has(current.id)) {
+            throw new Error(`Cycle detected in thread ancestry at ${current.id}`);
         }
-    }
-    const isMain = segments.length === 1;
-    const name = segments[segments.length - 1];
-    return isMain
-        ? { sid, segments, isMain: true, name }
-        : {
-              sid,
-              segments,
-              isMain: false,
-              parentPath: `/${sid}/${segments.slice(0, -1).join("/")}`,
-              name,
-          };
-}
-export function createChildAgentPath(parentPath: string, name: string): string {
-    parseAgentPath(parentPath);
-    if (!isAgentSegment(name)) {
-        throw new Error(
-            `Invalid child agent name "${name}". Must start with an alphanumeric character and contain only letters, digits, '.', '_' or '-'.`,
-        );
-    }
-    if (RESERVED_AGENT_NAMES.has(name)) {
-        throw new Error(
-            `Child agent name "${name}" is reserved because it shadows relative agent references.`,
-        );
-    }
-    return `${parentPath}/${name}`;
-}
-export function resolveAgentReference(ref: string, callerPath: string): string {
-    const caller = parseAgentPath(callerPath);
-    const trimmed = ref.trim();
-    if (!trimmed) throw new Error("Agent reference is required.");
-    if (trimmed === "self" || trimmed === ".") return callerPath;
-    if (trimmed === "parent" || trimmed === "..") {
-        if (!caller.parentPath) throw new Error(`Agent "${callerPath}" has no parent.`);
-        return caller.parentPath;
-    }
-    if (trimmed.startsWith("/")) {
-        parseAgentPath(trimmed);
-        return trimmed;
-    }
-    const parts = trimmed.split("/");
-    for (const part of parts) {
-        if (part === ".." || part === ".") {
-            throw new Error(
-                `Path traversal segment "${part}" is not allowed in agent reference "${ref}".`,
-            );
+        if (current.sessionId !== thread.sessionId) {
+            throw new Error(`Cross-session ancestry mismatch at ${current.id}`);
         }
-        if (!isAgentSegment(part)) {
-            throw new Error(`Invalid agent segment "${part}" in reference "${ref}".`);
+        seen.add(current.id);
+        chain.push(current.segment);
+        if (!current.parentThreadId) break;
+        const parent = byId.get(current.parentThreadId);
+        if (!parent) {
+            throw new Error(`Dangling parentThreadId ${current.parentThreadId} on ${current.id}`);
         }
+        current = parent;
     }
-    return `${callerPath}/${parts.join("/")}`;
+    chain.reverse();
+    return `/${thread.sessionId}/${chain.join("/")}`;
 }
-export function isPathWithinSession(path: string, sid: string): boolean {
-    if (!isSessionId(sid)) return false;
-    try {
-        return parseAgentPath(path).sid === sid;
-    } catch {
-        return false;
+
+export function resolveRelativeAddress(currentPath: string, ref: string): string | undefined {
+    const target = ref.trim();
+    if (!target) return undefined;
+    if (target.startsWith("/")) {
+        const parsed = parseThreadPath(target);
+        return parsed ? formatThreadPath(parsed) : undefined;
     }
-}
-export function isDescendantPath(candidate: string, ancestor: string): boolean {
-    try {
-        parseAgentPath(candidate);
-        parseAgentPath(ancestor);
-    } catch {
-        return false;
+    const base = parseThreadPath(currentPath);
+    if (!base) return undefined;
+    if (target === "." || target === "self") {
+        return formatThreadPath(base);
     }
-    return candidate.startsWith(`${ancestor}/`);
+    if (target === "main") {
+        return formatThreadPath({ sid: base.sid, rootSegment: "main", childSegments: [] });
+    }
+    if (target === "parent" || target === "..") {
+        if (base.childSegments.length === 0) return undefined;
+        return formatThreadPath({
+            sid: base.sid,
+            rootSegment: base.rootSegment,
+            childSegments: base.childSegments.slice(0, -1),
+        });
+    }
+    const segments = target.split("/");
+    const nextChildren = [...base.childSegments];
+    for (const seg of segments) {
+        if (!seg) return undefined;
+        if (seg === ".") continue;
+        if (seg === "..") {
+            if (nextChildren.length === 0) return undefined;
+            nextChildren.pop();
+            continue;
+        }
+        if (!isValidChildSegment(seg)) return undefined;
+        nextChildren.push(seg);
+    }
+    return formatThreadPath({
+        sid: base.sid,
+        rootSegment: base.rootSegment,
+        childSegments: nextChildren,
+    });
 }

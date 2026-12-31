@@ -1,9 +1,11 @@
-export * from "./interaction/ComposerState.js";
-export * from "./interaction/InputParser.js";
-export * from "./interaction/SlashCommands.js";
-export * from "./state/StepFormatting.js";
-export * from "./state/ViewModel.js";
-export * from "./terminal/MarkdownRenderer.js";
-export * from "./terminal/NodeSocketAdapter.js";
-export * from "./terminal/TerminalScreen.js";
-export * from "./view/App.js";
+export {
+    BUILTIN_SLASH_COMMANDS,
+    filterSlashCommands,
+    parseSlashCommand,
+    shouldShowSlashMenu,
+} from "@portable-devshell/harness-client-runtime";
+export * from "./state/TuiState.js";
+export * from "./interaction/Commands.js";
+export * from "./view/Markdown.js";
+export * from "./view/TerminalScreen.js";
+export * from "./Cli.js";

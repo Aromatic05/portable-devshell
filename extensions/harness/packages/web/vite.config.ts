@@ -39,12 +39,6 @@ const fallbackAliases: Record<string, string> = hasLocalReact
               fallbackWebNodeModules,
               "@fontsource/jetbrains-mono",
           ),
-          "@testing-library/react": resolve(fallbackWebNodeModules, "@testing-library/react"),
-          "@testing-library/jest-dom/vitest": resolve(
-              fallbackWebNodeModules,
-              "@testing-library/jest-dom/vitest.js",
-          ),
-          "@testing-library/jest-dom": resolve(fallbackWebNodeModules, "@testing-library/jest-dom"),
       };
 
 export default async function createConfig() {
@@ -62,16 +56,21 @@ export default async function createConfig() {
                             {
                                 name: "vendor-react",
                                 test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
+                                priority: 25,
+                            },
+                            {
+                                name: "vendor-mermaid",
+                                test: /node_modules[\\/](?:mermaid|d3|dagre|cytoscape|khroma|stylis|dompurify)[\\/]/,
                                 priority: 20,
                             },
                             {
-                                name: "vendor-schema",
-                                test: /node_modules[\\/](?:zod|protobufjs|long|@protobufjs)[\\/]/,
+                                name: "vendor-markdown",
+                                test: /node_modules[\\/](?:marked|marked-cjk-friendly|highlight\.js|katex|diff)[\\/]/,
                                 priority: 15,
                             },
                             {
-                                name: "vendor-markdown",
-                                test: /node_modules[\\/](?:marked|marked-cjk-friendly|highlight\.js|diff)[\\/]/,
+                                name: "vendor-xterm",
+                                test: /node_modules[\\/]@xterm[\\/]/,
                                 priority: 14,
                             },
                         ],
@@ -90,16 +89,11 @@ export default async function createConfig() {
                     import.meta.dirname,
                     "../client-runtime/src/index.ts",
                 ),
-                "@portable-devshell/shared": resolve(
-                    import.meta.dirname,
-                    "../../../../packages/shared/src/index.ts",
-                ),
                 ...fallbackAliases,
             },
         },
         test: {
             environment: "jsdom",
-            setupFiles: ["./test/setup.ts"],
         },
     };
 }

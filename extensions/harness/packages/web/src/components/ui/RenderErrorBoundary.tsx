@@ -1,57 +1,46 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
-import { t } from "../../lib/i18n.js";
-import { Button } from "./Button.js";
 
-export interface RenderErrorBoundaryProps {
-    children: ReactNode;
+interface Props {
+    readonly fallbackTitle?: string;
+    readonly fallbackContent?: string;
+    readonly resetKey?: unknown;
+    readonly children: ReactNode;
 }
 
-interface RenderErrorBoundaryState {
-    error?: Error;
+interface State {
+    readonly error?: Error;
 }
 
-export class RenderErrorBoundary extends Component<
-    RenderErrorBoundaryProps,
-    RenderErrorBoundaryState
-> {
-    state: RenderErrorBoundaryState = {};
+export class RenderErrorBoundary extends Component<Props, State> {
+    state: State = {};
 
-    static getDerivedStateFromError(error: Error): RenderErrorBoundaryState {
+    static getDerivedStateFromError(error: Error): State {
         return { error };
     }
 
-    componentDidCatch(_error: Error, _info: ErrorInfo): void {
-        // Error captured in state for clean user recovery UI.
+    componentDidUpdate(prevProps: Props): void {
+        if (this.state.error && prevProps.resetKey !== this.props.resetKey) {
+            this.setState({ error: undefined });
+        }
     }
 
-    private readonly handleReload = (): void => {
-        if (typeof window !== "undefined") {
-            window.location.reload();
-        }
-    };
+    componentDidCatch(_error: Error, _info: ErrorInfo): void {
+        // Captured in state for graceful fallback rendering (R40).
+    }
 
-    private readonly handleReset = (): void => {
-        this.setState({ error: undefined });
-    };
-
-    render(): ReactNode {
-        if (this.state.error !== undefined) {
+    render() {
+        if (this.state.error) {
             return (
-                <div className="error-boundary-shell" role="alert">
-                    <div className="error-boundary-card">
-                        <h1 className="error-boundary-title">{t("Something went wrong")}</h1>
-                        <p className="error-boundary-message">
-                            {this.state.error.message || t("Unexpected rendering error.")}
-                        </p>
-                        <div className="error-boundary-actions">
-                            <Button variant="secondary" size="sm" onClick={this.handleReset}>
-                                {t("Try again")}
-                            </Button>
-                            <Button variant="primary" size="sm" onClick={this.handleReload}>
-                                {t("Reload workspace")}
-                            </Button>
-                        </div>
+                <div role="alert" className="harness-error-boundary">
+                    <div className="harness-error-boundary-title">
+                        {this.props.fallbackTitle ?? "Render error"}
                     </div>
+                    <div className="harness-error-boundary-msg">{this.state.error.message}</div>
+                    {this.props.fallbackContent && (
+                        <pre className="harness-error-boundary-pre">
+                            {this.props.fallbackContent}
+                        </pre>
+                    )}
                 </div>
             );
         }

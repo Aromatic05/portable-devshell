@@ -59,15 +59,14 @@ function createHarnessWebPage(supervisor: HarnessDaemonSupervisor): WebPageBindi
     return async (request, invocation): Promise<WebPageSnapshot> => {
         invocation.signal.throwIfAborted();
         if (request.kind === "action") {
-            if (request.actionId !== "restart") {
-                throw new TypeError(`Unknown Harness action: ${request.actionId}`);
-            }
-            await supervisor.restart();
+            if (request.actionId === "restart") await supervisor.restart();
+            else if (request.actionId === "reload-web") await supervisor.reloadWebDist();
+            else throw new TypeError(`Unknown Harness action: ${request.actionId}`);
         }
         const status = supervisor.status();
         const detail =
             status.lastError ??
-            (status.startedAt !== undefined
+            (status.startedAt
                 ? `Running since ${status.startedAt}`
                 : "Idle (starts on first request)");
         return {
@@ -83,7 +82,10 @@ function createHarnessWebPage(supervisor: HarnessDaemonSupervisor): WebPageBindi
                     id: "daemon",
                     rows: [
                         {
-                            actions: [{ id: "restart", label: "Restart" }],
+                            actions: [
+                                { id: "restart", label: "Restart" },
+                                { id: "reload-web", label: "Reload Web" },
+                            ],
                             cells: {
                                 detail: {
                                     text: detail,
@@ -108,3 +110,5 @@ function createHarnessWebPage(supervisor: HarnessDaemonSupervisor): WebPageBindi
         };
     };
 }
+
+export * from "./DaemonSupervisor.js";

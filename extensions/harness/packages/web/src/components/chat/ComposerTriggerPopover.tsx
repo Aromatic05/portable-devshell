@@ -1,55 +1,51 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import type { TriggerChar, TriggerSourceGroup } from "../../lib/composerTrigger.js";
-import { useI18n } from "../../lib/i18n.js";
-import "../../styles/composer.css";
-import * as Ic from "../ui/Icons.js";
+import { useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
+
+import { useI18n } from "../../context/HarnessContext.js";
+import { FileIcon, SparklesIcon, TerminalIcon } from "../ui/Icons.js";
+import { useDismissible } from "../ui/Popover.js";
+import styles from "../../styles/Chat.module.css";
 
 export type TriggerKind = "/" | "$" | "@";
+export type TriggerChar = "/" | "$" | ":" | "@";
 export type TriggerSourceBadge =
-    "Harness" | "Provider" | "Repo" | "Project" | "Personal" | "System" | "Plugin";
-export type TriggerAction =
-    | "compact"
-    | "handoff"
-    | "diff"
-    | "memory"
-    | "rollback"
-    | "settings"
-    | "model"
-    | "plan"
-    | "clear"
-    | "fork"
-    | "usage"
-    | "side"
-    | "btw"
-    | "settle"
-    | "snooze"
-    | "title";
+    "Harness" | "Provider" | "Repo" | "Project" | "Personal" | "System" | "Plugin" | "File";
+
 export interface TriggerSuggestion {
-    id: string;
-    kind: TriggerKind;
-    name: string;
-    description: string;
-    insertText: string;
-    action?: TriggerAction;
-    sourceBadge?: TriggerSourceBadge;
-    sourceGroup?: TriggerSourceGroup;
-    argumentHint?: string;
-    searchAliases?: readonly string[];
+    readonly id: string;
+    readonly kind: TriggerKind;
+    readonly name: string;
+    readonly description: string;
+    readonly insertText: string;
+    readonly sourceBadge?: TriggerSourceBadge;
+    readonly argumentHint?: string;
+    readonly immediateCommand?: boolean;
 }
+
 export interface ComposerTriggerPopoverProps {
-    id?: string;
-    open: boolean;
-    kind: TriggerKind;
-    triggerChar?: TriggerChar;
-    query: string;
-    items: readonly TriggerSuggestion[];
-    activeIndex: number;
-    loading?: boolean;
-    anchorRef?: RefObject<HTMLElement | null>;
-    onHoverIndex: (index: number) => void;
-    onSelect: (item: TriggerSuggestion) => void;
-    onDismiss?: () => void;
+    readonly id?: string;
+    readonly open: boolean;
+    readonly kind: TriggerKind;
+    readonly triggerChar?: TriggerChar;
+    readonly query: string;
+    readonly items: readonly TriggerSuggestion[];
+    readonly activeIndex: number;
+    readonly loading?: boolean;
+    readonly anchorRef?: RefObject<HTMLElement | null>;
+    readonly onHoverIndex: (index: number) => void;
+    readonly onSelect: (item: TriggerSuggestion) => void;
+    readonly onDismiss?: () => void;
 }
+
+const BADGE_CLASS: Readonly<Record<TriggerSourceBadge, string>> = {
+    Harness: styles.triggerSourceBadgeHarness ?? "",
+    System: styles.triggerSourceBadgeSystem ?? "",
+    Provider: styles.triggerSourceBadgeProvider ?? "",
+    Plugin: styles.triggerSourceBadgePlugin ?? "",
+    Repo: styles.triggerSourceBadgeRepo ?? "",
+    Project: styles.triggerSourceBadgeProject ?? "",
+    Personal: styles.triggerSourceBadgePersonal ?? "",
+    File: styles.triggerSourceBadgeFile ?? "",
+};
 
 export function ComposerTriggerPopover({
     id,
@@ -70,18 +66,18 @@ export function ComposerTriggerPopover({
     const listboxId = id ?? `composer-trigger-${genId}`;
     const popRef = useRef<HTMLDivElement | null>(null);
     const listRef = useRef<HTMLDivElement | null>(null);
-    const hovRef = useRef<number | null>(null);
+    const hoverRef = useRef<number | null>(null);
     const [truncated, setTruncated] = useState(false);
 
     useLayoutEffect(() => {
         if (!open) return;
-        const h = hovRef.current;
-        hovRef.current = null;
+        const hovered = hoverRef.current;
+        hoverRef.current = null;
         const opt = listRef.current?.querySelector<HTMLElement>(
             `[data-trigger-index="${activeIndex}"]`,
         );
-        if (opt && h !== activeIndex) opt.scrollIntoView?.({ block: "nearest" });
-        const desc = opt?.querySelector<HTMLElement>(".trigger-item-desc");
+        if (opt && hovered !== activeIndex) opt.scrollIntoView?.({ block: "nearest" });
+        const desc = opt?.querySelector<HTMLElement>("[data-trigger-desc='true']");
         setTruncated(
             desc
                 ? desc.clientWidth > 0
@@ -91,21 +87,16 @@ export function ComposerTriggerPopover({
         );
     }, [open, activeIndex, items]);
 
-    useEffect(() => {
-        if (!open || !onDismiss) return undefined;
-        const onDown = (e: PointerEvent) => {
-            const path = e.composedPath();
-            if (
-                !(popRef.current && path.includes(popRef.current)) &&
-                !(anchorRef?.current && path.includes(anchorRef.current))
-            )
-                onDismiss();
-        };
-        document.addEventListener("pointerdown", onDown, { capture: true });
-        return () => document.removeEventListener("pointerdown", onDown, { capture: true });
-    }, [open, anchorRef, onDismiss]);
+    useDismissible(open && Boolean(onDismiss), () => onDismiss?.(), {
+        ref: popRef,
+        ...(anchorRef ? { extraRefs: [anchorRef] } : {}),
+        event: "pointerdown",
+        capture: true,
+        escape: false,
+    });
 
     if (!open) return null;
+
     const rawHeader =
         kind === "/" ? "Commands" : kind === "$" ? "DevShell Skills" : "Workspace Files";
     const header = t(rawHeader);
@@ -115,25 +106,28 @@ export function ComposerTriggerPopover({
         <div
             ref={popRef}
             id={listboxId}
-            className="trigger-popover"
+            className={styles.triggerPopover}
             role="listbox"
             aria-label={header}
             data-testid="composer-trigger-popover"
         >
-            <div className="trigger-popover-header">
+            <div className={styles.triggerPopoverHeader}>
                 <span>{header}</span>
-                <span className="trigger-popover-header-meta">
+                <span className={styles.triggerPopoverHeaderMeta}>
                     {items.length > 0 && (
-                        <span className="trigger-popover-count tabular-nums">{items.length}</span>
+                        <span className={`${styles.triggerPopoverCount} ${styles.tabularNums}`}>
+                            {items.length}
+                        </span>
                     )}
                     {query.length > 0 && (
-                        <span className="mono">{`${triggerChar ?? kind}${query}`}</span>
+                        <span className={styles.mono}>{`${triggerChar ?? kind}${query}`}</span>
                     )}
                 </span>
             </div>
-            <div ref={listRef} className="trigger-popover-list">
-                {!items.length ? (
-                    <div className="trigger-popover-empty">
+
+            <div ref={listRef} className={styles.triggerPopoverList}>
+                {items.length === 0 ? (
+                    <div className={styles.triggerPopoverEmpty}>
                         {loading
                             ? t("Searching files...")
                             : t(`No matching ${rawHeader.toLowerCase()}.`)}
@@ -147,10 +141,10 @@ export function ComposerTriggerPopover({
                             role="option"
                             aria-selected={idx === activeIndex}
                             data-trigger-index={idx}
-                            title={item.description}
-                            className={`trigger-item${idx === activeIndex ? " trigger-item--active" : ""}`}
+                            title={t(item.description)}
+                            className={`${styles.triggerItem}${idx === activeIndex ? ` ${styles.triggerItemActive}` : ""}`}
                             onMouseEnter={() => {
-                                hovRef.current = idx;
+                                hoverRef.current = idx;
                                 onHoverIndex(idx);
                             }}
                             onMouseDown={(e) => {
@@ -158,20 +152,25 @@ export function ComposerTriggerPopover({
                                 onSelect(item);
                             }}
                         >
-                            <span className="trigger-item-icon">
+                            <span className={styles.triggerItemIcon}>
                                 {item.kind === "@" ? (
-                                    <Ic.FileIcon size={13} />
+                                    <FileIcon size={13} />
                                 ) : item.kind === "$" || item.name.startsWith("/skill:") ? (
-                                    <Ic.SparklesIcon size={13} />
+                                    <SparklesIcon size={13} />
                                 ) : (
-                                    <Ic.TerminalIcon size={13} />
+                                    <TerminalIcon size={13} />
                                 )}
                             </span>
-                            <span className="trigger-item-main">
-                                <span className="trigger-item-name mono" dir="ltr">
+                            <span className={styles.triggerItemMain}>
+                                <span
+                                    className={`${styles.triggerItemName} ${styles.mono}`}
+                                    dir="ltr"
+                                >
                                     {item.name.startsWith("/skill:") ? (
                                         <>
-                                            <span className="trigger-item-prefix">/skill:</span>
+                                            <span className={styles.triggerItemPrefix}>
+                                                /skill:
+                                            </span>
                                             <span>{item.name.slice(7)}</span>
                                         </>
                                     ) : (
@@ -179,18 +178,25 @@ export function ComposerTriggerPopover({
                                     )}
                                 </span>
                                 {item.argumentHint?.trim() && (
-                                    <span className="trigger-item-arg-hint mono" dir="ltr">
+                                    <span
+                                        className={`${styles.triggerItemArgHint} ${styles.mono}`}
+                                        dir="ltr"
+                                    >
                                         {item.argumentHint}
                                     </span>
                                 )}
                             </span>
-                            <span className="trigger-item-trailing">
-                                <span className="trigger-item-desc" title={item.description}>
-                                    {item.description}
+                            <span className={styles.triggerItemTrailing}>
+                                <span
+                                    data-trigger-desc="true"
+                                    className={styles.triggerItemDesc}
+                                    title={t(item.description)}
+                                >
+                                    {t(item.description)}
                                 </span>
                                 {item.sourceBadge && (
                                     <span
-                                        className={`trigger-source-badge trigger-source-badge--${item.sourceBadge.toLowerCase()}`}
+                                        className={`${styles.triggerSourceBadge} ${BADGE_CLASS[item.sourceBadge]}`}
                                     >
                                         {t(item.sourceBadge)}
                                     </span>
@@ -200,12 +206,13 @@ export function ComposerTriggerPopover({
                     ))
                 )}
             </div>
+
             {truncated && active?.description.trim() && (
                 <div
-                    className="trigger-popover-desc-footer"
+                    className={styles.triggerPopoverDescFooter}
                     data-testid="trigger-popover-desc-footer"
                 >
-                    {active.description}
+                    {t(active.description)}
                 </div>
             )}
         </div>

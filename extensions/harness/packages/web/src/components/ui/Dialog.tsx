@@ -1,120 +1,156 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { useI18n } from "../../lib/i18n.js";
-import { Button } from "./Button.js";
+import { createPortal } from "react-dom";
+
+import { useI18n } from "../../context/HarnessContext.js";
 import { XIcon } from "./Icons.js";
 
+export type DialogSize = "sm" | "md" | "lg" | "xl";
+
+const OPEN_DIALOG_STACK: symbol[] = [];
+
 export interface DialogProps {
-    open: boolean;
-    title: string;
-    onClose: () => void;
-    footer?: ReactNode;
-    size?: "md" | "lg" | "xl";
-    bare?: boolean;
-    className?: string;
-    children: ReactNode;
+    readonly open: boolean;
+    readonly title: string;
+    readonly onClose: () => void;
+    readonly onEscape?: () => void;
+    readonly headerLeft?: ReactNode;
+    readonly footer?: ReactNode;
+    readonly size?: DialogSize;
+    readonly bare?: boolean;
+    readonly className?: string;
+    readonly backdropClassName?: string;
+    readonly testId?: string;
+    readonly children: ReactNode;
 }
 
-export function Dialog({
-    open,
-    title,
-    onClose,
-    footer,
-    size = "md",
-    bare = false,
-    className,
-    children,
-}: DialogProps) {
+export function Dialog(p: DialogProps) {
+    const {
+        open,
+        title,
+        onClose,
+        onEscape,
+        headerLeft,
+        footer,
+        size = "md",
+        bare = false,
+        className,
+        backdropClassName,
+        testId,
+        children,
+    } = p;
     const { t } = useI18n();
-    const previousFocusRef = useRef<HTMLElement | null>(null);
-    const backdropMouseDownRef = useRef(false);
-    const onCloseRef = useRef(onClose);
-    onCloseRef.current = onClose;
+    const idRef = useRef<symbol | null>(null);
+    if (!idRef.current) idRef.current = Symbol("dialog");
+    const dialogRef = useRef<HTMLDivElement | null>(null);
+    const prevFocusRef = useRef<HTMLElement | null>(null);
+    const backdropDownRef = useRef(false);
+    const escapeRef = useRef(onEscape ?? onClose);
+    escapeRef.current = onEscape ?? onClose;
 
     useEffect(() => {
-        if (!open) {
-            return undefined;
-        }
+        if (!open) return undefined;
         const active = document.activeElement;
-        previousFocusRef.current =
+        prevFocusRef.current =
             active instanceof HTMLElement && active !== document.body ? active : null;
-
         return () => {
-            const toRestore = previousFocusRef.current;
-            previousFocusRef.current = null;
-            if (toRestore !== null) {
+            const target = prevFocusRef.current;
+            prevFocusRef.current = null;
+            if (target)
                 queueMicrotask(() => {
-                    if (toRestore.isConnected) {
-                        toRestore.focus({ preventScroll: true });
-                    }
+                    if (target.isConnected) target.focus({ preventScroll: true });
                 });
-            }
         };
     }, [open]);
 
     useEffect(() => {
-        if (!open) {
-            return undefined;
-        }
-        const handleKeyDown = (event: KeyboardEvent): void => {
-            if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
+        if (!open) return undefined;
+        const id = idRef.current!;
+        OPEN_DIALOG_STACK.push(id);
+        const onKey = (e: KeyboardEvent): void => {
+            if (OPEN_DIALOG_STACK[OPEN_DIALOG_STACK.length - 1] !== id) return;
+            if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+            if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                escapeRef.current();
                 return;
             }
-            if (event.key === "Escape") {
-                event.stopPropagation();
-                onCloseRef.current();
+            if (e.key === "Tab" && dialogRef.current) {
+                const focusable = Array.from(
+                    dialogRef.current.querySelectorAll<HTMLElement>(
+                        'a[href],button:not([disabled]),textarea:not([disabled]),input:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])',
+                    ),
+                ).filter((el) => el.offsetParent !== null);
+                if (focusable.length === 0) return;
+                const first = focusable[0]!;
+                const last = focusable[focusable.length - 1]!;
+                const active = document.activeElement;
+                if (e.shiftKey) {
+                    if (active === first || !dialogRef.current.contains(active)) {
+                        e.preventDefault();
+                        last.focus();
+                    }
+                } else if (active === last || !dialogRef.current.contains(active)) {
+                    e.preventDefault();
+                    first.focus();
+                }
             }
         };
-        window.addEventListener("keydown", handleKeyDown);
-        return () => window.removeEventListener("keydown", handleKeyDown);
+        window.addEventListener("keydown", onKey);
+        return () => {
+            window.removeEventListener("keydown", onKey);
+            const idx = OPEN_DIALOG_STACK.lastIndexOf(id);
+            if (idx !== -1) OPEN_DIALOG_STACK.splice(idx, 1);
+        };
     }, [open]);
 
-    if (!open) {
-        return null;
-    }
+    if (!open) return null;
+    const dialogClass = ["h-dialog", `h-dialog-${size}`, className].filter(Boolean).join(" ");
+    const backdropClass = ["h-dialog-backdrop", backdropClassName].filter(Boolean).join(" ");
 
-    const dialogClasses = ["ui-dialog", `ui-dialog--${size}`, className]
-        .filter((part): part is string => Boolean(part))
-        .join(" ");
-
-    return (
+    const node = (
         <div
-            className="ui-dialog-backdrop"
+            className={backdropClass}
             role="presentation"
-            onMouseDown={(event) => {
-                backdropMouseDownRef.current = event.target === event.currentTarget;
+            data-testid={testId}
+            onMouseDown={(e) => {
+                backdropDownRef.current = e.target === e.currentTarget;
             }}
-            onClick={(event) => {
-                const startedOnBackdrop = backdropMouseDownRef.current;
-                backdropMouseDownRef.current = false;
-                if (startedOnBackdrop && event.target === event.currentTarget) {
-                    onClose();
-                }
+            onClick={(e) => {
+                const ok = backdropDownRef.current;
+                backdropDownRef.current = false;
+                if (ok && e.target === e.currentTarget) onClose();
             }}
         >
-            <div className={dialogClasses} role="dialog" aria-modal="true" aria-label={title}>
+            <div
+                ref={dialogRef}
+                className={dialogClass}
+                role="dialog"
+                aria-modal="true"
+                aria-label={title}
+            >
                 {bare ? (
                     children
                 ) : (
                     <>
-                        <div className="ui-dialog-header">
-                            <h2 className="ui-dialog-title">{title}</h2>
-                            <Button
-                                variant="ghost"
-                                size="icon"
+                        <div className="h-dialog-header">
+                            {headerLeft ?? <h2 className="h-dialog-title">{title}</h2>}
+                            <button
+                                type="button"
+                                className="h-btn h-btn-ghost h-icon-btn"
                                 aria-label={t("Close dialog")}
                                 title={t("Close (Esc)")}
                                 onClick={onClose}
                             >
                                 <XIcon size={15} />
-                            </Button>
+                            </button>
                         </div>
-                        <div className="ui-dialog-body">{children}</div>
-                        {footer !== undefined ? (
-                            <div className="ui-dialog-footer">{footer}</div>
-                        ) : null}
+                        <div className="h-dialog-body">{children}</div>
+                        {footer !== undefined && <div className="h-dialog-footer">{footer}</div>}
                     </>
                 )}
             </div>
         </div>
     );
+    return typeof document !== "undefined" ? createPortal(node, document.body) : node;
 }

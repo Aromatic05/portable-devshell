@@ -1,23 +1,43 @@
-import type * as C from "@portable-devshell/harness-contracts";
-import {
-    useEffect,
-    useLayoutEffect,
-    useRef,
-    useState,
-    type KeyboardEvent as ReactKeyboardEvent,
-    type ReactNode,
-} from "react";
-import { useI18n } from "../../lib/i18n.js";
-import * as Ic from "../ui/Icons.js";
-import { copyClip, Monogram, useDismissible } from "../ui/Primitives.js";
-import {
-    getThreadLink,
-    type MenuState,
-    type PendingDel,
-    type SidebarProps,
-} from "./SidebarRows.js";
+import { selectThreadPath, type SessionListItem } from "@portable-devshell/harness-client-runtime";
+import type { Project, Session } from "@portable-devshell/harness-contracts";
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
-type MenuRow = "div" | readonly [ReactNode, string, () => void, ("danger" | "mono")?];
+import {
+    useHarness,
+    useHarnessSelector,
+    useI18n,
+    useRunAction,
+} from "../../context/HarnessContext.js";
+import { clamp } from "../../lib/format.js";
+import s from "../../styles/Shell.module.css";
+import * as Ic from "../ui/Icons.js";
+import { useDismissible } from "../ui/Popover.js";
+import { copyClip, Monogram } from "../ui/Primitives.js";
+
+export type SidebarMenuSub = "move" | "more";
+export type SidebarContextMenuTarget =
+    | {
+          readonly kind: "session";
+          readonly item: SessionListItem;
+          readonly x: number;
+          readonly y: number;
+          readonly sub?: SidebarMenuSub;
+      }
+    | {
+          readonly kind: "project";
+          readonly project: Project;
+          readonly x: number;
+          readonly y: number;
+      };
+
+export interface SidebarContextMenuProps {
+    readonly target: SidebarContextMenuTarget | null;
+    readonly onClose: () => void;
+    readonly onSetSub: (sub: SidebarMenuSub | undefined) => void;
+    readonly onStartRename: (session: Session) => void;
+    readonly onRequestDeleteSession: (session: Session) => void;
+}
 
 const tomorrowIso = () => {
     const d = new Date();
@@ -26,269 +46,288 @@ const tomorrowIso = () => {
     return d.toISOString();
 };
 
-export function SidebarContextMenu({
-    menu,
-    p,
+export function SidebarContextMenu(props: SidebarContextMenuProps) {
+    if (!props.target) return null;
+    return <SidebarContextMenuBody {...props} target={props.target} />;
+}
+
+function SidebarContextMenuBody({
+    target,
     onClose,
+    onSetSub,
     onStartRename,
-    onPendingDel,
-}: {
-    menu: MenuState;
-    p: SidebarProps;
-    onClose: () => void;
-    onStartRename: (t: C.ThreadRecord) => void;
-    onPendingDel: (d: PendingDel) => void;
-}) {
-    const { t: tr } = useI18n();
-    const ref = useRef<HTMLDivElement | null>(null);
-    const [moveOpen, setMoveOpen] = useState(false);
-    const [pos, setPos] = useState<{ left: number; top: number } | undefined>();
+    onRequestDeleteSession,
+}: Omit<SidebarContextMenuProps, "target"> & { readonly target: SidebarContextMenuTarget }) {
+    const { client, notify, openNewThread, openSettings } = useHarness();
+    const { overlay, projectsMap, threadPath } = useHarnessSelector(
+        (st) => ({
+            overlay: st.ui.overlay,
+            projectsMap: st.server.projects,
+            threadPath:
+                target.kind === "session" &&
+                (target.item.session.activeThreadId ?? target.item.activeThread?.id)
+                    ? selectThreadPath(
+                          st,
+                          (target.item.session.activeThreadId ?? target.item.activeThread?.id)!,
+                      )
+                    : undefined,
+        }),
+        (a, b) =>
+            a.overlay === b.overlay &&
+            a.projectsMap === b.projectsMap &&
+            a.threadPath === b.threadPath,
+    );
+    const { t } = useI18n();
+    const run = useRunAction();
+    const menuRef = useRef<HTMLDivElement | null>(null);
 
-    useDismissible(true, onClose, { ref, escape: false });
-
-    useLayoutEffect(() => {
-        const el = ref.current;
-        if (!el || typeof window === "undefined") return setPos({ left: menu.x, top: menu.y });
-        const r = el.getBoundingClientRect();
-        setPos({
-            left: Math.max(8, Math.min(menu.x, (window.innerWidth || 1280) - r.width - 8)),
-            top: Math.max(8, Math.min(menu.y, (window.innerHeight || 800) - r.height - 8)),
-        });
-    }, [menu, moveOpen]);
-
+    useDismissible(true, onClose, { ref: menuRef, escapeCapture: true });
     useEffect(() => {
-        ref.current
-            ?.querySelector<HTMLButtonElement>('[role="menuitem"]')
-            ?.focus({ preventScroll: true });
-    }, [menu]);
+        if (overlay !== "none") onClose();
+    }, [overlay, onClose]);
+    useLayoutEffect(() => {
+        const el = menuRef.current;
+        if (!el) return;
+        const r = el.getBoundingClientRect();
+        el.style.left = `${Math.round(clamp(target.x, 8, Math.max(8, window.innerWidth - r.width - 8)))}px`;
+        el.style.top = `${Math.round(clamp(target.y, 8, Math.max(8, window.innerHeight - r.height - 8)))}px`;
+        el.style.visibility = "visible";
+    }, [target]);
 
-    const safe = (pr: Promise<unknown>) =>
-        void (p.onSafe ? p.onSafe(pr) : pr.catch(() => undefined));
-    const act = (fn: () => void) => () => {
-        fn();
-        onClose();
-    };
-    const item = (
+    const projects = Object.values(projectsMap).sort(
+        (a, b) =>
+            Number(Boolean(a.isScratch)) - Number(Boolean(b.isScratch)) ||
+            a.createdAt.localeCompare(b.createdAt),
+    );
+    const go = (fn: () => Promise<unknown>, msg?: string) => (onClose(), void run(fn, msg));
+    const div = <div className={s.menuDivider} />;
+    const mi = (
         icon: ReactNode,
-        label: string,
-        fn: () => void,
-        mod?: "danger" | "mono",
-    ): MenuRow => [icon, tr(label), fn, mod];
-
-    const renderRows = (rows: readonly (MenuRow | false | undefined)[]) =>
-        rows
-            .filter((x): x is MenuRow => Boolean(x))
-            .map((r, i) =>
-                r === "div" ? (
-                    <div key={`d-${i}`} className="context-menu-divider" />
-                ) : (
-                    <button
-                        key={r[1]}
-                        type="button"
-                        role="menuitem"
-                        className={`context-menu-item${r[3] === "danger" ? " context-menu-item--danger" : ""}`}
-                        onClick={act(r[2])}
-                    >
-                        {r[0]}
-                        <span
-                            className={r[3] === "mono" ? "mono" : undefined}
-                            dir={r[3] === "mono" ? "ltr" : undefined}
-                        >
-                            {r[1]}
-                        </span>
-                    </button>
-                ),
-            );
-
-    const onMenuKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-        const items = Array.from(
-            ref.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [],
-        );
-        if (!items.length) return;
-        const cur = items.indexOf(document.activeElement as HTMLButtonElement);
-        const idx =
-            e.key === "ArrowDown"
-                ? cur < 0
-                    ? 0
-                    : (cur + 1) % items.length
-                : e.key === "ArrowUp"
-                  ? cur < 0
-                      ? items.length - 1
-                      : (cur - 1 + items.length) % items.length
-                  : e.key === "Home"
-                    ? 0
-                    : e.key === "End"
-                      ? items.length - 1
-                      : -1;
-        if (idx >= 0) {
-            e.preventDefault();
-            items[idx]?.focus({ preventScroll: true });
-        }
-    };
+        label: ReactNode,
+        onClick: () => void,
+        opts?: { readonly danger?: boolean; readonly trailing?: ReactNode },
+    ) => (
+        <button
+            type="button"
+            role="menuitem"
+            className={`${s.menuItem}${opts?.danger ? ` ${s.menuItemDanger}` : ""}`}
+            onClick={onClick}
+        >
+            {icon}
+            <span className="h-ellipsis h-grow">{label}</span>
+            {opts?.trailing}
+        </button>
+    );
+    const copyVal = (val: string, msg?: string) => () => (
+        copyClip(val),
+        notify(msg ?? t("Copied"), "info"),
+        onClose()
+    );
 
     let body: ReactNode;
-    if (menu.kind === "project") {
-        const pr = menu.project;
-        body = renderRows([
-            item(<Ic.PlusIcon size={13} />, "New Session", () => p.onOpenNewThread(pr.id)),
-            p.onOpenParallelModal &&
-                item(<Ic.UsersIcon size={13} />, "Parallel multi-model…", () =>
-                    p.onOpenParallelModal!(pr.id),
-                ),
-            item(<Ic.SettingsIcon size={13} />, "Project Settings…", () =>
-                p.onOpenProjectSettings(pr.id),
-            ),
-            item(<Ic.CopyIcon size={13} />, "Copy Target Path", () =>
-                copyClip(`${pr.target.instance}:${pr.target.path}`),
-            ),
-            "div",
-            item(
-                <Ic.TrashIcon size={13} />,
-                "Delete Project",
-                () => onPendingDel({ kind: "project", project: pr }),
-                "danger",
-            ),
-        ]);
-    } else {
-        const t = menu.thread;
-        const moveTargets = p.projects.filter((x) => x.id !== t.projectId);
-        const isSnoozed = Boolean(t.snoozedUntil && Date.parse(t.snoozedUntil) > Date.now());
-        const alive = t.lifecycle === "alive";
-        const settled = t.lifecycle === "settled";
-        const copyIcon = <Ic.CopyIcon size={13} />;
+    if (target.kind === "project") {
+        const p = target.project;
+        const targetPath = `${p.instance}:${p.path}`;
         body = (
             <>
-                {renderRows([
-                    item(
-                        <Ic.PinIcon size={13} />,
-                        t.pinned || p.pinnedThreadIds.has(t.id) ? "Unpin" : "Pin",
-                        () => p.onTogglePinThread(t),
-                    ),
-                    Boolean(p.client) &&
-                        item(
-                            <Ic.MessageSquareIcon size={13} />,
-                            t.unread ? "Mark Read" : "Mark Unread",
-                            () =>
-                                safe(p.client!.updateThread({ threadId: t.id, unread: !t.unread })),
-                        ),
-                    item(<Ic.PencilIcon size={13} />, "Rename…", () => onStartRename(t)),
-                    Boolean(p.client) &&
-                        item(<Ic.SparklesIcon size={13} />, "Regenerate Title", () =>
-                            safe(p.client!.regenerateTitle(t.id)),
-                        ),
-                    p.onSettleThread &&
-                        (settled || alive) &&
-                        item(
-                            settled ? <Ic.RotateCcwIcon size={13} /> : <Ic.CheckIcon size={13} />,
-                            settled ? "Reopen" : "Settle",
-                            () => p.onSettleThread!(t.id, settled),
-                        ),
-                    p.onSnoozeThread &&
-                        alive &&
-                        item(
-                            <Ic.ClockIcon size={13} />,
-                            isSnoozed ? "Wake from Snooze" : "Snooze (1h)",
-                            () =>
-                                p.onSnoozeThread!(
-                                    t.id,
-                                    isSnoozed
-                                        ? null
-                                        : new Date(Date.now() + 3_600_000).toISOString(),
-                                ),
-                        ),
-                    p.onSnoozeThread &&
-                        alive &&
-                        !isSnoozed &&
-                        item(<Ic.ClockIcon size={13} />, "Snooze (Tomorrow)", () =>
-                            p.onSnoozeThread!(t.id, tomorrowIso()),
-                        ),
-                ])}
-                {Boolean(p.client) && moveTargets.length > 0 && (
-                    <>
-                        <button
-                            type="button"
-                            role="menuitem"
-                            aria-expanded={moveOpen}
-                            className="context-menu-item context-menu-item--split"
-                            onClick={() => setMoveOpen((v) => !v)}
-                        >
-                            <span className="context-menu-item-left">
-                                <Ic.FolderIcon size={13} />
-                                <span>{tr("Move to Project…")}</span>
-                            </span>
-                            <Ic.ChevronRightIcon
-                                size={12}
-                                className={`chevron-rot${moveOpen ? " chevron-rot--open" : ""}`}
-                            />
-                        </button>
-                        {moveOpen && (
-                            <div className="context-menu-submenu" role="menu">
-                                {moveTargets.map((tp) => (
-                                    <button
-                                        key={tp.id}
-                                        type="button"
-                                        role="menuitem"
-                                        className="context-menu-subitem"
-                                        onClick={act(() =>
-                                            safe(p.client!.moveThreadProject(t.id, tp.id)),
-                                        )}
-                                    >
-                                        <Monogram name={tp.name} />
-                                        <span>{tp.name}</span>
-                                    </button>
-                                ))}
-                            </div>
-                        )}
-                    </>
+                {mi(
+                    <Ic.PlusIcon size={13} />,
+                    t("New Session"),
+                    () => (onClose(), openNewThread({ mode: "session", projectId: p.id })),
                 )}
-                {renderRows([
-                    "div",
-                    item(copyIcon, "Copy Path", () => copyClip(t.path), "mono"),
-                    item(copyIcon, "Copy Link", () =>
-                        p.onCopyThreadLink
-                            ? p.onCopyThreadLink(t)
-                            : copyClip(getThreadLink(t, p.projects)),
+                {mi(
+                    <Ic.UsersIcon size={13} />,
+                    t("Parallel multi-model…"),
+                    () => (
+                        onClose(),
+                        openNewThread({ mode: "session", parallel: true, projectId: p.id })
                     ),
-                    item(copyIcon, "Copy Thread ID", () => copyClip(t.id)),
-                    p.onCopyTranscriptPath &&
-                        item(<Ic.FileIcon size={13} />, "Copy Transcript Path", () =>
-                            p.onCopyTranscriptPath!(t),
-                        ),
-                    "div",
-                    alive &&
-                        item(<Ic.ArchiveIcon size={13} />, "Archive", () =>
-                            p.onArchiveThread(t.id, true),
-                        ),
-                    t.lifecycle === "archived" &&
-                        item(<Ic.RotateCcwIcon size={13} />, "Restore / Unarchive", () =>
-                            p.onUnarchiveThread
-                                ? p.onUnarchiveThread(t.id)
-                                : p.onArchiveThread(t.id, false),
-                        ),
-                    item(
+                )}
+                {mi(
+                    <Ic.SettingsIcon size={13} />,
+                    t("Project Settings…"),
+                    () => (onClose(), openSettings("projects", p.id)),
+                )}
+                {p.path &&
+                    mi(
+                        <Ic.CopyIcon size={13} />,
+                        t("Copy Target Path"),
+                        copyVal(targetPath, t("Copied {path}", { path: targetPath })),
+                    )}
+                {!p.isScratch && div}
+                {!p.isScratch &&
+                    mi(
                         <Ic.TrashIcon size={13} />,
-                        "Delete",
-                        () =>
-                            (p.confirmThreadDelete ?? true)
-                                ? onPendingDel({ kind: "thread", thread: t })
-                                : p.client && safe(p.client.deleteThread(t.id)),
-                        "danger",
-                    ),
-                ])}
+                        t("Delete Project"),
+                        () => go(() => client.projects.delete({ projectId: p.id })),
+                        { danger: true },
+                    )}
             </>
         );
+    } else if (target.sub === "move") {
+        const { session } = target.item;
+        body = (
+            <>
+                {mi(<Ic.ArrowLeftIcon size={13} />, t("Back"), () => onSetSub(undefined))}
+                {div}
+                {projects.map((p) => (
+                    <button
+                        key={p.id}
+                        type="button"
+                        role="menuitem"
+                        disabled={p.id === session.projectId}
+                        className={s.menuItem}
+                        onClick={() =>
+                            go(() =>
+                                client.sessions.moveProject({
+                                    sessionId: session.id,
+                                    projectId: p.id,
+                                }),
+                            )
+                        }
+                    >
+                        <Monogram name={p.name} seed={p.id || p.name} />
+                        <span className="h-ellipsis h-grow">
+                            {p.isScratch ? t("Scratch") : p.name}
+                        </span>
+                        {p.id === session.projectId && <Ic.CheckIcon size={13} />}
+                    </button>
+                ))}
+            </>
+        );
+    } else {
+        const { session, activeThread, pinned, unread, snoozed } = target.item;
+        const alive = session.lifecycle === "alive";
+        const sid = session.id;
+        const tid = session.activeThreadId ?? activeThread?.id;
+        const path =
+            threadPath ??
+            activeThread?.workspaceOverride?.path ??
+            projectsMap[session.projectId]?.path ??
+            `/${sid}/main`;
+        const shareUrl =
+            typeof window !== "undefined"
+                ? `${window.location.origin}${window.location.pathname}?session=${encodeURIComponent(sid)}`
+                : `?session=${encodeURIComponent(sid)}`;
+        const snooze = (iso: string | null) =>
+            go(async () => {
+                await client.inbox.snooze({ sessionId: sid, snoozedUntil: iso });
+                if (iso)
+                    notify(t('Snoozed "{title}"', { title: session.title }), "info", () => {
+                        void client.inbox.snooze({ sessionId: sid, snoozedUntil: null });
+                    });
+            });
+        const reopen = () =>
+            go(async () => {
+                const { session: ns, thread: nt } = await client.sessions.fork({ sessionId: sid });
+                client.navigate({ view: "chat", sessionId: ns.id, threadId: nt.id });
+            });
+        body = (
+            <>
+                {mi(<Ic.PinIcon size={13} />, t(pinned ? "Unpin" : "Pin"), () =>
+                    go(() => client.inbox.pin({ sessionId: sid, pinned: !pinned })),
+                )}
+                {mi(
+                    <Ic.PencilIcon size={13} />,
+                    t("Rename…"),
+                    () => (onClose(), onStartRename(session)),
+                )}
+                {mi(
+                    alive ? <Ic.CheckIcon size={13} /> : <Ic.RotateCcwIcon size={13} />,
+                    t(alive ? "Settle" : "Reopen"),
+                    alive
+                        ? () =>
+                              go(
+                                  () => client.sessions.settle({ sessionId: sid }),
+                                  t('Settled "{title}"', { title: session.title }),
+                              )
+                        : reopen,
+                )}
+                {mi(
+                    <Ic.CopyIcon size={13} />,
+                    t("Copy Path"),
+                    copyVal(path, t("Copied {path}", { path })),
+                )}
+                {projects.length > 1 &&
+                    mi(<Ic.FolderIcon size={13} />, t("Move to Project…"), () => onSetSub("move"), {
+                        trailing: <Ic.ChevronRightIcon size={12} className="h-muted-icon" />,
+                    })}
+                {mi(<Ic.MoreVerticalIcon size={13} />, t("More"), () => onSetSub("more"), {
+                    trailing: <Ic.ChevronRightIcon size={12} className="h-muted-icon" />,
+                })}
+                {div}
+                {mi(
+                    <Ic.TrashIcon size={13} />,
+                    t("Delete"),
+                    () => (onClose(), onRequestDeleteSession(session)),
+                    { danger: true },
+                )}
+            </>
+        );
+        if (target.sub === "more") {
+            body = (
+                <>
+                    {mi(<Ic.ArrowLeftIcon size={13} />, t("Back"), () => onSetSub(undefined))}
+                    {div}
+                    {mi(
+                        <Ic.MessageSquareIcon size={13} />,
+                        t(unread ? "Mark Read" : "Mark Unread"),
+                        () =>
+                            go(() => client.inbox.markUnread({ sessionId: sid, unread: !unread })),
+                    )}
+                    {mi(<Ic.SparklesIcon size={13} />, t("Regenerate Title"), () =>
+                        go(() => client.sessions.regenerateTitle({ sessionId: sid })),
+                    )}
+                    {alive &&
+                        mi(
+                            <Ic.ClockIcon size={13} />,
+                            snoozed ? t("Wake from Snooze") : t("Snooze (1h)"),
+                            () =>
+                                snooze(
+                                    snoozed ? null : new Date(Date.now() + 3_600_000).toISOString(),
+                                ),
+                        )}
+                    {alive &&
+                        !snoozed &&
+                        mi(<Ic.ClockIcon size={13} />, t("Snooze (Tomorrow)"), () =>
+                            snooze(tomorrowIso()),
+                        )}
+                    {div}
+                    {mi(<Ic.CopyIcon size={13} />, t("Copy Link"), copyVal(shareUrl))}
+                    {mi(<Ic.CopyIcon size={13} />, t("Copy Thread ID"), copyVal(tid ?? sid))}
+                    {mi(
+                        <Ic.FileIcon size={13} />,
+                        t("Copy Transcript Path"),
+                        copyVal(tid ? `${sid}/${tid}.jsonl` : `${sid}.jsonl`),
+                    )}
+                    {div}
+                    {mi(
+                        <Ic.ArchiveIcon size={13} />,
+                        t(session.lifecycle === "archived" ? "Reopen" : "Archive"),
+                        session.lifecycle === "archived"
+                            ? reopen
+                            : () =>
+                                  go(
+                                      () => client.sessions.archive({ sessionId: sid }),
+                                      t('Archived "{title}"', { title: session.title }),
+                                  ),
+                    )}
+                </>
+            );
+        }
     }
 
-    return (
+    const node = (
         <div
-            ref={ref}
-            className="context-menu"
+            ref={menuRef}
             role="menu"
-            style={{ left: pos?.left ?? menu.x, top: pos?.top ?? menu.y }}
-            onKeyDown={onMenuKey}
+            aria-label={t("Thread actions")}
+            data-testid="sidebar-context-menu"
+            className={s.contextMenu}
+            style={{ left: target.x, top: target.y, visibility: "hidden" }}
         >
             {body}
         </div>
     );
+    return typeof document !== "undefined" ? createPortal(node, document.body) : node;
 }

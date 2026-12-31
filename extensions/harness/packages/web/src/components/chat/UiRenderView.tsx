@@ -1,1015 +1,770 @@
 import {
-    evalUiExpr,
-    evalUiVisible,
+    evaluateUiExpr,
     interpolateUiText,
-    resolveUiActionValue,
+    type JsonObject,
 } from "@portable-devshell/harness-contracts";
-import type * as C from "@portable-devshell/harness-contracts";
-import {
-    Component,
-    Fragment,
-    memo,
-    useEffect,
-    useMemo,
-    useRef,
-    useState,
-    type ReactNode,
-} from "react";
-import { t, useI18n } from "../../lib/i18n.js";
-import "../../styles/transcript.css";
-import type { BadgeVariant } from "../ui/Badge.js";
-import * as Ic from "../ui/Icons.js";
-import { CopyButton, Tag } from "../ui/Primitives.js";
-import { HighlightedCode, isSafeImageSrc, renderMarkdownInline } from "./MarkdownView.js";
+import { useState, type CSSProperties, type ReactNode } from "react";
 
-export interface UiRenderViewProps {
-    item: C.UiRenderStepItem;
-    highlighted?: boolean;
-    onSendPrompt?: (prompt: string) => void;
-}
+import { useI18n } from "../../context/HarnessContext.js";
+import { sanitizeHtml } from "../../lib/markdown.js";
+import styles from "../../styles/Chat.module.css";
+import { RenderErrorBoundary } from "../ui/RenderErrorBoundary.js";
+import { MarkdownView } from "./MarkdownView.js";
 
-const stateCache = new Map<string, C.UiStateMap>();
-const touchCache = (id: string, next: C.UiStateMap) => {
-    stateCache.delete(id);
-    stateCache.set(id, next);
-    if (stateCache.size > 200) stateCache.delete(stateCache.keys().next().value!);
-};
-const initState = (id: string, def?: C.UiStateMap): C.UiStateMap => {
-    const c = stateCache.get(id);
-    const merged = c ? (def ? { ...def, ...c } : c) : { ...(def ?? {}) };
-    touchCache(id, merged);
-    return merged;
-};
-export const clearUiRenderStateCache = (): void => stateCache.clear();
+type AnyRec = Record<string, unknown>;
+const isRec = (v: unknown): v is AnyRec => typeof v === "object" && v !== null && !Array.isArray(v);
+const asStr = (v: unknown): string | undefined =>
+    typeof v === "string" && v.length > 0 ? v : undefined;
+const asNum = (v: unknown): number | undefined =>
+    typeof v === "number" && Number.isFinite(v) ? v : undefined;
 
-const TONE_BADGE: Record<C.UiTone, BadgeVariant> = {
-    default: "neutral",
-    muted: "neutral",
-    info: "blue",
-    accent: "violet",
-    success: "emerald",
-    warn: "amber",
-    danger: "rose",
+const GAP_PX: Readonly<Record<string, number>> = { none: 0, xs: 4, sm: 8, md: 12, lg: 16 };
+const toPx = (v: unknown): number | undefined =>
+    typeof v === "number" && Number.isFinite(v)
+        ? Math.max(0, Math.min(48, v))
+        : typeof v === "string"
+          ? GAP_PX[v]
+          : undefined;
+
+const TONE_CLASS: Readonly<Record<string, string>> = {
+    info: styles.uiToneInfo ?? "",
+    accent: styles.uiToneAccent ?? styles.uiToneInfo ?? "",
+    success: styles.uiToneSuccess ?? "",
+    warn: styles.uiToneWarning ?? "",
+    warning: styles.uiToneWarning ?? "",
+    danger: styles.uiToneDanger ?? "",
 };
-const COLORS = [
+const TREND_ARROW: Readonly<Record<string, string>> = { up: "↑", down: "↓", flat: "→" };
+const SAFE_IMG_RE = /^(?:https?:\/\/|data:image\/(?:png|jpe?g|gif|webp|avif|bmp);base64,)/iu;
+const BAR_COLORS = [
     "var(--accent-blue)",
     "var(--accent-emerald)",
-    "var(--accent-amber)",
     "var(--accent-violet)",
+    "var(--accent-amber)",
     "var(--accent-rose)",
-    "#06b6d4",
-];
-const THEME_VARS =
-    "--bg-canvas --bg-panel --bg-card --bg-elevated --bg-input --bg-code --border-hairline --border-subtle --border-strong --text-primary --text-secondary --text-muted --accent-blue --accent-emerald --accent-amber --accent-rose --accent-violet --font-sans --font-mono --radius-sm --radius-md".split(
-        " ",
+] as const;
+
+interface ChartPoint {
+    readonly label: string;
+    readonly value: number;
+    readonly color?: string;
+}
+
+function parseNum(v: unknown, data: JsonObject): number | undefined {
+    if (typeof v === "number") return Number.isFinite(v) ? v : undefined;
+    if (typeof v !== "string") return undefined;
+    const m = /^[-+]?(?:\d+\.?\d*|\.\d+)/u.exec(
+        interpolateUiText(v, data)
+            .trim()
+            .replace(/,/gu, "")
+            .replace(/^[$€£¥~≈+\s]+/u, ""),
     );
-const errNode = () => (
-    <span className="uir-node-error" data-testid="uir-node-error">
-        {t("Unable to render element")}
-    </span>
-);
-
-class NodeBoundary extends Component<{ children: ReactNode }, { err: boolean }> {
-    state = { err: false };
-    static getDerivedStateFromError = () => ({ err: true });
-    componentDidCatch() {}
-    render() {
-        return this.state.err ? errNode() : this.props.children;
-    }
+    const n = m ? Number(m[0]) : Number.NaN;
+    return Number.isFinite(n) ? n : undefined;
 }
 
-const isPrim = (v: unknown): v is string | number | boolean =>
-    typeof v === "string" || typeof v === "number" || typeof v === "boolean";
+function extractChartPoints(raw: AnyRec, data: JsonObject): readonly ChartPoint[] {
+    const interp = (s: unknown) => (s == null ? "" : interpolateUiText(String(s), data));
+    const labels = ([raw.labels, raw.categories, raw.xLabels].find(Array.isArray) ?? []).map(
+        interp,
+    );
+    const xKey = asStr(raw.xKey);
+    const yKey = asStr(raw.yKey);
+    const pts: ChartPoint[] = [];
 
-function bindRepeat(
-    base: Readonly<C.UiStateMap>,
-    el: C.JsonValue,
-    asKey: string,
-    idx: number,
-): C.UiStateMap {
-    const next: C.UiStateMap = { ...base, $index: idx };
-    if (isPrim(el)) next[asKey] = el;
-    else if (el && typeof el === "object" && !Array.isArray(el))
-        for (const [k, v] of Object.entries(el)) if (isPrim(v)) next[`${asKey}.${k}`] = v;
-    return next;
-}
-
-const readThemeCss = (): string => {
-    if (typeof window === "undefined" || typeof document === "undefined") return "";
-    const cs = getComputedStyle(document.documentElement);
-    const scheme =
-        document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
-    return `:root{color-scheme:${scheme};${THEME_VARS.map((v) => `${v}:${cs.getPropertyValue(v).trim() || "inherit"};`).join("")}}`;
-};
-
-export function SandboxVisual({
-    node,
-    idKey,
-    onSendPrompt,
-}: {
-    node: Extract<C.UiNode, { type: "html" | "svg" }>;
-    idKey: string;
-    onSendPrompt?: (p: string) => void;
-}) {
-    const ref = useRef<HTMLIFrameElement | null>(null);
-    const [h, setH] = useState(node.height ?? 180);
-    const [css, setCss] = useState(readThemeCss);
-    useEffect(() => {
-        if (typeof MutationObserver === "undefined") return;
-        const obs = new MutationObserver(() => setCss(readThemeCss()));
-        obs.observe(document.documentElement, {
-            attributes: true,
-            attributeFilter: ["data-theme"],
+    const pushFromList = (list: readonly unknown[], prefix?: string, color?: string) => {
+        list.forEach((el, idx) => {
+            if (isRec(el)) {
+                const lk =
+                    (xKey && el[xKey] != null ? xKey : undefined) ??
+                    ["label", "name", "x", "category", "key", "title"].find((k) => el[k] != null);
+                const vk =
+                    (yKey && el[yKey] != null ? yKey : undefined) ??
+                    ["value", "y", "count", "amount", "score", "val"].find((k) => el[k] != null);
+                const n = vk ? parseNum(el[vk], data) : undefined;
+                if (n === undefined) return;
+                const base = lk ? interp(el[lk]) : labels[idx] || `#${idx + 1}`;
+                pts.push({
+                    label: prefix ? `${prefix} · ${base}` : base,
+                    value: n,
+                    ...(color || asStr(el.color) ? { color: color ?? asStr(el.color) } : {}),
+                });
+            } else {
+                const n = parseNum(el, data);
+                if (n === undefined) return;
+                const base = labels[idx] || `#${idx + 1}`;
+                pts.push({
+                    label: prefix ? `${prefix} · ${base}` : base,
+                    value: n,
+                    ...(color ? { color } : {}),
+                });
+            }
         });
-        return () => obs.disconnect();
-    }, []);
-    useEffect(() => {
-        const onMsg = (e: MessageEvent) => {
-            const d = e.data as {
-                type?: string;
-                id?: string;
-                height?: number;
-                prompt?: string;
-            } | null;
-            if (e.source !== ref.current?.contentWindow || d?.id !== idKey) return;
-            if (
-                d.type === "uir:height" &&
-                typeof d.height === "number" &&
-                Number.isFinite(d.height)
-            )
-                setH(Math.max(48, Math.min(720, Math.ceil(d.height))));
-            else if (d.type === "uir:send" && typeof d.prompt === "string" && d.prompt.trim())
-                onSendPrompt?.(d.prompt.trim());
-        };
-        window.addEventListener("message", onMsg);
-        return () => window.removeEventListener("message", onMsg);
-    }, [idKey, onSendPrompt]);
-    const srcDoc = useMemo(() => {
-        const body =
-            node.type === "svg" ? `<div class="uir-svg-wrap">${node.content}</div>` : node.content;
-        return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: https:;"><style>${css}*{box-sizing:border-box}body{margin:0;padding:8px;background:transparent;color:var(--text-primary);font:13px/1.45 var(--font-sans)}svg{max-width:100%;height:auto}.uir-svg-wrap{display:flex;justify-content:center}</style></head><body>${body}<script>(function(){var id=${JSON.stringify(idKey)},t=0;document.addEventListener('click',function(){t=Date.now()},true);window.harnessSend=function(p){if(typeof p==='string'&&p.trim()&&Date.now()-t<1000)parent.postMessage({type:'uir:send',id:id,prompt:p},'*')};function r(){parent.postMessage({type:'uir:height',id:id,height:document.documentElement.scrollHeight},'*')}if(typeof ResizeObserver!=='undefined')new ResizeObserver(r).observe(document.body);window.addEventListener('load',r);setTimeout(r,30)})();</script></body></html>`;
-    }, [idKey, node.type, node.content, css]);
-    return (
-        <div className="uir-sandbox-wrap">
-            {node.title && <div className="uir-sandbox-title">{node.title}</div>}
-            <iframe
-                ref={ref}
-                className="uir-sandbox-frame"
-                title={node.title ?? "Interactive visual"}
-                sandbox="allow-scripts"
-                srcDoc={srcDoc}
-                style={{ height: h }}
-            />
-        </div>
-    );
-}
-
-function UiTable({
-    node,
-    state,
-}: {
-    node: Extract<C.UiNode, { type: "table" }>;
-    state: Readonly<C.UiStateMap>;
-}) {
-    const { t } = useI18n();
-    const [q, setQ] = useState("");
-    const [sort, setSort] = useState<{ idx: number; key: string; dir: 1 | -1 } | undefined>();
-    const sortable = node.sortable !== false;
-    const cols = useMemo(
-        () =>
-            (Array.isArray(node.columns) ? node.columns : []).map(
-                (c: unknown, i): Extract<C.UiNode, { type: "table" }>["columns"][number] =>
-                    typeof c === "string"
-                        ? { key: String(i), label: c }
-                        : (c as Extract<C.UiNode, { type: "table" }>["columns"][number]),
-            ),
-        [node.columns],
-    );
-    const rawRows = useMemo(() => (Array.isArray(node.rows) ? node.rows : []), [node.rows]);
-    const valAt = (r: unknown, key: string, idx: number): C.JsonValue | undefined =>
-        Array.isArray(r)
-            ? (r[idx] as C.JsonValue)
-            : (r as Record<string, C.JsonValue> | null)?.[key];
-    const cell = (v: C.JsonValue | undefined) =>
-        v == null ? "" : interpolateUiText(String(v), state);
-    const rows = useMemo(() => {
-        const needle = q.trim().toLowerCase();
-        const out = needle
-            ? rawRows.filter((r) =>
-                  cols.some((c, ci) =>
-                      cell(valAt(r, c.key, ci))
-                          .toLowerCase()
-                          .includes(needle),
-                  ),
-              )
-            : [...rawRows];
-        if (sort)
-            out.sort((a, b) => {
-                const av = valAt(a, sort.key, sort.idx),
-                    bv = valAt(b, sort.key, sort.idx);
-                return (
-                    (typeof av === "number" && typeof bv === "number"
-                        ? av - bv
-                        : cell(av).localeCompare(cell(bv))) * sort.dir
-                );
-            });
-        return out;
-    }, [rawRows, cols, q, sort, state]);
-    return (
-        <div className="uir-table-wrap">
-            {node.searchable && (
-                <input
-                    type="search"
-                    className="ui-input ui-input--sm uir-table-search"
-                    aria-label="Filter table"
-                    placeholder={t("Filter rows...")}
-                    value={q}
-                    onChange={(e) => setQ(e.target.value)}
-                />
-            )}
-            <div className="uir-table-scroll">
-                <table className="uir-table">
-                    <thead>
-                        <tr>
-                            {cols.map((c, ci) => (
-                                <th
-                                    key={c.key}
-                                    style={{ textAlign: c.align ?? "left" }}
-                                    className={sortable ? "uir-th--sortable" : undefined}
-                                    onClick={
-                                        sortable
-                                            ? () =>
-                                                  setSort((p) =>
-                                                      p && p.key === c.key
-                                                          ? {
-                                                                idx: ci,
-                                                                key: c.key,
-                                                                dir: p.dir === 1 ? -1 : 1,
-                                                            }
-                                                          : { idx: ci, key: c.key, dir: 1 },
-                                                  )
-                                            : undefined
-                                    }
-                                >
-                                    {c.label}
-                                    {sort && sort.key === c.key && (sort.dir === 1 ? " ▲" : " ▼")}
-                                </th>
-                            ))}
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {rows.map((r, ri) => (
-                            <tr key={ri}>
-                                {cols.map((c, ci) => {
-                                    const t = cell(valAt(r, c.key, ci));
-                                    return (
-                                        <td key={c.key} style={{ textAlign: c.align ?? "left" }}>
-                                            {c.badge ? <Tag>{t}</Tag> : t}
-                                        </td>
-                                    );
-                                })}
-                            </tr>
-                        ))}
-                    </tbody>
-                </table>
-            </div>
-        </div>
-    );
-}
-
-function UiChart({ node }: { node: Extract<C.UiNode, { type: "chart" }> }) {
-    const [tip, setTip] = useState<{ label: string; value: string } | null>(null);
-    const unit = node.unit ?? "",
-        labels = node.labels ?? [],
-        isPie = node.chartType === "pie" || node.chartType === "donut";
-    const col = (s: { color?: string }, i: number) => s.color || COLORS[i % COLORS.length]!;
-    const hover = (label: string, v: number) => ({
-        onMouseEnter: () => setTip({ label, value: `${v}${unit}` }),
-        onMouseLeave: () => setTip(null),
-    });
-    const legend = (items: { color: string; text: string }[], colDir?: boolean) => (
-        <div className={`uir-chart-legend${colDir ? " uir-chart-legend--col" : ""}`}>
-            {items.map((it, i) => (
-                <span key={i} className="uir-legend-item">
-                    <span className="uir-legend-dot" style={{ background: it.color }} />
-                    <span>{it.text}</span>
-                </span>
-            ))}
-        </div>
-    );
-
-    if (isPie) {
-        const vals = node.series[0]?.values ?? [],
-            total = vals.reduce((a, b) => a + Math.max(0, b), 0) || 1;
-        const r = 72,
-            ir = node.chartType === "donut" ? 40 : 0;
-        let a = -Math.PI / 2;
-        const pt = (rad: number, ang: number) =>
-            `${90 + rad * Math.cos(ang)},${90 + rad * Math.sin(ang)}`;
-        const slices = vals.map((v, i) => {
-            const f = Math.max(0, v) / total,
-                a1 = a,
-                a2 = (a += f * Math.PI * 2),
-                lg = f > 0.5 ? 1 : 0;
-            const d = ir
-                ? `M${pt(r, a1)} A${r},${r} 0 ${lg},1 ${pt(r, a2)} L${pt(ir, a2)} A${ir},${ir} 0 ${lg},0 ${pt(ir, a1)} Z`
-                : `M90,90 L${pt(r, a1)} A${r},${r} 0 ${lg},1 ${pt(r, a2)} Z`;
-            return { d, v, lbl: labels[i] ?? `#${i + 1}`, color: COLORS[i % COLORS.length]! };
-        });
-        return (
-            <div className="uir-chart" data-testid="uir-chart">
-                {node.title && <div className="uir-chart-title">{node.title}</div>}
-                <div className="uir-pie-layout">
-                    <svg
-                        viewBox="0 0 180 180"
-                        className="uir-pie-svg"
-                        role="img"
-                        aria-label={node.title ?? "Chart"}
-                    >
-                        {slices.map((s, i) => (
-                            <path key={i} d={s.d} fill={s.color} {...hover(s.lbl, s.v)} />
-                        ))}
-                    </svg>
-                    {legend(
-                        slices.map((s) => ({ color: s.color, text: `${s.lbl}: ${s.v}${unit}` })),
-                        true,
-                    )}
-                </div>
-                {tip && (
-                    <div className="uir-chart-tip">
-                        {tip.label}: <strong>{tip.value}</strong>
-                    </div>
-                )}
-            </div>
-        );
-    }
-
-    const W = 420,
-        H = 180,
-        P = { l: 36, r: 12, t: 12, b: 26 },
-        cw = W - P.l - P.r,
-        ch = H - P.t - P.b;
-    const maxLen = Math.max(1, labels.length, ...node.series.map((s) => s.values.length));
-    const all = node.series.flatMap((s) => s.values);
-    const maxV = all.length ? Math.max(...all, 0) : 1,
-        minV = all.length ? Math.min(...all, 0) : 0,
-        span = maxV - minV || 1;
-    const yAt = (v: number) => P.t + ch - ((v - minV) / span) * ch;
-    const xAt = (i: number) => P.l + (maxLen === 1 ? cw / 2 : (i / (maxLen - 1)) * cw);
-    const baseY = yAt(Math.max(0, minV));
-    const gw = cw / maxLen,
-        bw = Math.max(4, (gw * 0.72) / Math.max(1, node.series.length));
-
-    return (
-        <div className="uir-chart" data-testid="uir-chart">
-            {node.title && <div className="uir-chart-title">{node.title}</div>}
-            <svg
-                viewBox={`0 0 ${W} ${H}`}
-                className="uir-chart-svg"
-                role="img"
-                aria-label={node.title ?? "Chart"}
-            >
-                {[0, 0.5, 1].map((t) => {
-                    const y = P.t + ch * (1 - t);
-                    return (
-                        <g key={t}>
-                            <line
-                                x1={P.l}
-                                x2={W - P.r}
-                                y1={y}
-                                y2={y}
-                                stroke="var(--border-hairline)"
-                            />
-                            <text x={P.l - 4} y={y + 3} textAnchor="end" className="uir-axis-lbl">
-                                {Math.round((minV + span * t) * 10) / 10}
-                            </text>
-                        </g>
-                    );
-                })}
-                {node.series.map((s, si) => {
-                    const c = col(s, si);
-                    if (node.chartType === "bar")
-                        return s.values.map((v, vi) => (
-                            <rect
-                                key={`${si}-${vi}`}
-                                x={P.l + vi * gw + gw * 0.14 + si * bw}
-                                y={Math.min(yAt(v), baseY)}
-                                width={bw - 1}
-                                height={Math.max(1, Math.abs(baseY - yAt(v)))}
-                                rx={2}
-                                fill={c}
-                                {...hover(`${s.name} · ${labels[vi] ?? vi + 1}`, v)}
-                            />
-                        ));
-                    const pts = s.values.map((v, vi) => `${xAt(vi)},${yAt(v)}`).join(" ");
-                    return (
-                        <g key={si}>
-                            {node.chartType === "area" && s.values.length > 1 && (
-                                <polygon
-                                    points={`${xAt(0)},${baseY} ${pts} ${xAt(s.values.length - 1)},${baseY}`}
-                                    fill={c}
-                                    fillOpacity={0.18}
-                                />
-                            )}
-                            {node.chartType !== "scatter" && (
-                                <polyline fill="none" stroke={c} strokeWidth={2} points={pts} />
-                            )}
-                            {s.values.map((v, vi) => (
-                                <circle
-                                    key={vi}
-                                    cx={xAt(vi)}
-                                    cy={yAt(v)}
-                                    r={node.chartType === "scatter" ? 4 : 3}
-                                    fill={c}
-                                    fillOpacity={node.chartType === "scatter" ? 0.85 : 1}
-                                    {...hover(`${s.name} · ${labels[vi] ?? vi + 1}`, v)}
-                                />
-                            ))}
-                        </g>
-                    );
-                })}
-                {labels.map((l, i) => (
-                    <text
-                        key={i}
-                        x={node.chartType === "bar" ? P.l + (i + 0.5) * gw : xAt(i)}
-                        y={H - 6}
-                        textAnchor="middle"
-                        className="uir-axis-lbl"
-                    >
-                        {l.length > 10 ? `${l.slice(0, 9)}…` : l}
-                    </text>
-                ))}
-            </svg>
-            <div className="uir-chart-footer">
-                {legend(node.series.map((s, si) => ({ color: col(s, si), text: s.name })))}
-                {tip && (
-                    <span className="uir-chart-tip tabular-nums">
-                        {tip.label}: <strong>{tip.value}</strong>
-                    </span>
-                )}
-            </div>
-        </div>
-    );
-}
-
-function UiTabs({
-    node,
-    renderChild,
-}: {
-    node: Extract<C.UiNode, { type: "tabs" }>;
-    renderChild: (c: C.UiNode, k: string) => ReactNode;
-}) {
-    const [active, setActive] = useState(node.defaultTab ?? node.tabs[0]?.id ?? "");
-    const cur = node.tabs.find((t) => t.id === active) ?? node.tabs[0];
-    return (
-        <div className="uir-tabs">
-            <div className="uir-tabs-bar" role="tablist">
-                {node.tabs.map((t) => (
-                    <button
-                        key={t.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={cur?.id === t.id}
-                        className={`uir-tab-btn${cur?.id === t.id ? " uir-tab-btn--active" : ""}`}
-                        onClick={() => setActive(t.id)}
-                    >
-                        {t.label}
-                    </button>
-                ))}
-            </div>
-            <div className="uir-tabs-body">
-                {cur?.children.map((c, i) => renderChild(c, `${cur.id}-${i}`))}
-            </div>
-        </div>
-    );
-}
-
-function UiCollapsible({
-    node,
-    title,
-    renderChild,
-}: {
-    node: Extract<C.UiNode, { type: "collapsible" }>;
-    title: string;
-    renderChild: (c: C.UiNode, k: string) => ReactNode;
-}) {
-    const [open, setOpen] = useState(Boolean(node.defaultOpen));
-    return (
-        <div className="uir-collapsible">
-            <button
-                type="button"
-                className="uir-collapsible-btn"
-                aria-expanded={open}
-                onClick={() => setOpen((p) => !p)}
-            >
-                <Ic.ChevronRightIcon
-                    size={12}
-                    className={`chevron-rot${open ? " chevron-rot--open" : ""}`}
-                />
-                <span>{title}</span>
-            </button>
-            {open && (
-                <div className="uir-collapsible-body">
-                    {node.children.map((c, i) => renderChild(c, `col-${i}`))}
-                </div>
-            )}
-        </div>
-    );
-}
-
-const TREND_ARROW: Record<string, string> = { up: "↑", down: "↓", flat: "→" };
-
-export const UiRenderView = memo(function UiRenderView({
-    item,
-    highlighted = false,
-    onSendPrompt,
-}: UiRenderViewProps) {
-    const { t } = useI18n();
-    const { spec } = item;
-    const [state, setState] = useState<C.UiStateMap>(() => initState(item.id, spec.state));
-
-    useEffect(() => {
-        setState((prev) => {
-            const base = stateCache.get(item.id) ?? prev;
-            if (!spec.state) return base;
-            const next = { ...base };
-            let changed = false;
-            for (const [k, v] of Object.entries(spec.state))
-                if (!Object.hasOwn(next, k)) {
-                    next[k] = v;
-                    changed = true;
-                }
-            if (changed) touchCache(item.id, next);
-            return changed ? next : base;
-        });
-    }, [item.id, spec.state]);
-
-    const setKey = (k: string, v: C.UiStateValue) =>
-        setState((p) => {
-            const n = { ...p, [k]: v };
-            touchCache(item.id, n);
-            return n;
-        });
-    const runAction = (action: C.UiAction, local: Readonly<C.UiStateMap>) => {
-        if (action.type === "set") {
-            const v = resolveUiActionValue(action.value, action.expr, local);
-            if (v !== undefined) setKey(action.key, v);
-        } else if (action.type === "reset") {
-            const reset = { ...(spec.state ?? {}) };
-            touchCache(item.id, reset);
-            setState(reset);
-        } else {
-            const text = interpolateUiText(action.prompt, local).trim();
-            if (text) onSendPrompt?.(text);
-        }
     };
 
-    const renderNode = (
-        node: C.UiNode,
-        key: string,
-        local: Readonly<C.UiStateMap>,
-        depth = 0,
-    ): ReactNode => {
-        if (!node || typeof node !== "object" || depth > 16) return null;
-        if (node.repeat && Array.isArray(node.repeat.items)) {
-            const { repeat, ...rest } = node;
-            const asKey = repeat.as?.trim() || "$item";
+    const rawSeries = Array.isArray(raw.series) ? raw.series : [];
+    const nested = rawSeries.filter(
+        (s): s is AnyRec => isRec(s) && [s.values, s.data, s.points, s.y].some(Array.isArray),
+    );
+    if (nested.length > 0) {
+        const multi = nested.length > 1;
+        nested.forEach((s, si) => {
+            const arr = ([s.values, s.data, s.points, s.y].find(Array.isArray) ?? []) as unknown[];
+            pushFromList(
+                arr,
+                multi ? interp(s.name ?? s.label ?? `S${si + 1}`) : undefined,
+                asStr(s.color) ?? (multi ? BAR_COLORS[si % BAR_COLORS.length] : undefined),
+            );
+        });
+    } else if (rawSeries.length > 0) {
+        pushFromList(rawSeries);
+    }
+    if (pts.length === 0) {
+        const flat = [raw.data, raw.values, raw.items, raw.bars].find(Array.isArray);
+        if (flat) pushFromList(flat);
+    }
+    return pts;
+}
+
+function ChartNodeView({
+    raw,
+    data,
+    badDataLabel,
+}: {
+    readonly raw: AnyRec;
+    readonly data: JsonObject;
+    readonly badDataLabel: string;
+}) {
+    const pts = extractChartPoints(raw, data);
+    if (pts.length === 0) return <div className={styles.uiMuted}>{badDataLabel}</div>;
+    const maxAbs = Math.max(...pts.map((p) => Math.abs(p.value)), 1);
+    const total = pts.reduce((acc, p) => acc + Math.max(0, p.value), 0);
+    const chartType = String(raw.chartType ?? raw.variant ?? "bar").toLowerCase();
+    const showShare = (chartType === "pie" || chartType === "donut") && total > 0;
+    const unit = asStr(raw.unit) ?? "";
+
+    return (
+        <div className={styles.uiChart}>
+            {pts.map((p, idx) => {
+                const pct = Math.max(3, Math.round((Math.abs(p.value) / maxAbs) * 100));
+                const share = showShare
+                    ? ` (${Math.round((Math.max(0, p.value) / total) * 100)}%)`
+                    : "";
+                return (
+                    <div key={`${p.label}-${idx}`} className={styles.uiChartRow}>
+                        <span className={styles.uiChartLabel} title={p.label}>
+                            {p.label}
+                        </span>
+                        <div className={styles.uiChartTrack}>
+                            <div
+                                className={styles.uiChartFill}
+                                style={{
+                                    width: `${pct}%`,
+                                    background: p.color ?? BAR_COLORS[idx % BAR_COLORS.length],
+                                }}
+                            />
+                        </div>
+                        <span className={styles.uiChartVal}>
+                            {p.value}
+                            {unit}
+                            {share}
+                        </span>
+                    </div>
+                );
+            })}
+        </div>
+    );
+}
+
+interface RenderCtx {
+    readonly data: JsonObject;
+    readonly badDataLabel: string;
+    readonly activeTabs: Readonly<Record<string, number>>;
+    readonly onSelectTab: (key: string, idx: number) => void;
+}
+
+function renderNode(rawInput: unknown, ctx: RenderCtx, key: string, depth = 0): ReactNode {
+    if (!isRec(rawInput) || depth > 18) return null;
+    const raw = rawInput;
+    if (typeof raw.visible === "boolean" && !raw.visible) return null;
+    if (typeof raw.visible === "string" && !evaluateUiExpr(raw.visible, ctx.data)) return null;
+    if (typeof raw.visibleWhen === "string" && !evaluateUiExpr(raw.visibleWhen, ctx.data))
+        return null;
+
+    const txt = (v: unknown): string | undefined =>
+        v === undefined || v === null ? undefined : interpolateUiText(String(v), ctx.data);
+    const nodeType = (asStr(raw.kind) ?? asStr(raw.type) ?? "").toLowerCase();
+    const toneCls = TONE_CLASS[asStr(raw.tone) ?? ""] ?? "";
+    const kids = (list: unknown = raw.children) =>
+        Array.isArray(list)
+            ? list.map((c, i) => renderNode(c, ctx, `${key}.${i}`, depth + 1))
+            : null;
+
+    switch (nodeType) {
+        case "box":
+        case "stack":
+        case "row": {
+            const dir = nodeType === "row" ? "row" : asStr(raw.direction);
+            const isRow = dir === "row" || dir === "horizontal";
+            const gap = toPx(raw.gap);
+            const pad = toPx(raw.padding ?? raw.pad);
+            const st: CSSProperties = {
+                ...(gap !== undefined ? { gap } : {}),
+                ...(pad !== undefined ? { padding: pad } : {}),
+                ...(raw.wrap === false
+                    ? { flexWrap: "nowrap" }
+                    : raw.wrap === true
+                      ? { flexWrap: "wrap" }
+                      : {}),
+                ...(asStr(raw.align) ? { alignItems: asStr(raw.align) } : {}),
+                ...(asStr(raw.justify) ? { justifyContent: asStr(raw.justify) } : {}),
+            };
+            const cls = [
+                isRow ? styles.uiRow : styles.uiStack,
+                raw.border ? styles.uiBoxBordered : "",
+                toneCls,
+            ]
+                .filter(Boolean)
+                .join(" ");
             return (
-                <Fragment key={key}>
-                    {repeat.items.map((el, idx) =>
-                        renderNode(
-                            rest as C.UiNode,
-                            `${key}-r${idx}`,
-                            bindRepeat(local, el, asKey, idx),
-                            depth + 1,
-                        ),
-                    )}
-                </Fragment>
+                <div key={key} className={cls} style={Object.keys(st).length ? st : undefined}>
+                    {raw.title ? (
+                        <strong className={styles.uiCardTitle}>{txt(raw.title)}</strong>
+                    ) : null}
+                    {kids()}
+                </div>
             );
         }
-        return evalUiVisible(node.visible, local) ? (
-            <NodeBoundary key={key}>{renderInner(node, key, local, depth)}</NodeBoundary>
-        ) : null;
-    };
-
-    const renderInner = (
-        node: C.UiNode,
-        key: string,
-        local: Readonly<C.UiStateMap>,
-        depth: number,
-    ): ReactNode => {
-        try {
-            const raw = node as unknown as Record<string, unknown>;
-            const txt = (s?: unknown) =>
-                s === undefined || s === null ? "" : interpolateUiText(String(s), local);
-            const copy = () => txt(raw.text ?? raw.label ?? raw.content ?? "");
-            const kids = (list?: readonly C.UiNode[]) =>
-                list?.map((c, i) => renderNode(c, `${key}-${i}`, local, depth + 1));
-            switch (node.type) {
-                case "box": {
-                    const dir =
-                        raw.direction === "row" || raw.direction === "horizontal" ? "row" : "col";
-                    const gap = raw.gap,
-                        pad = raw.pad;
-                    const cls = [
-                        "uir-box",
-                        `uir-dir-${dir}`,
-                        typeof gap === "number" ? "" : `uir-gap-${gap ?? "sm"}`,
-                        typeof pad === "string" && pad !== "none" && `uir-pad-${pad}`,
-                        node.align && `uir-align-${node.align}`,
-                        node.justify && `uir-justify-${node.justify}`,
-                        node.wrap && "uir-wrap",
-                        node.tone && node.tone !== "default" && `uir-tone-${node.tone}`,
-                        node.border && "uir-border",
+        case "grid": {
+            const cols = Math.max(1, Math.min(6, Math.round(asNum(raw.columns ?? raw.cols) ?? 2)));
+            const gap = toPx(raw.gap) ?? 10;
+            return (
+                <div
+                    key={key}
+                    className={styles.uiGrid}
+                    style={{
+                        gridTemplateColumns: `repeat(auto-fit, minmax(${Math.max(140, Math.round(520 / cols))}px, 1fr))`,
+                        gap,
+                    }}
+                >
+                    {kids()}
+                </div>
+            );
+        }
+        case "card":
+            return (
+                <div key={key} className={`${styles.uiCard} ${toneCls}`}>
+                    {raw.title ? (
+                        <strong className={styles.uiCardTitle}>{txt(raw.title)}</strong>
+                    ) : null}
+                    {(raw.subtitle ?? raw.summary) ? (
+                        <div className={styles.uiMuted}>{txt(raw.subtitle ?? raw.summary)}</div>
+                    ) : null}
+                    {(raw.text ?? raw.content) ? (
+                        <div className={styles.uiText}>{txt(raw.text ?? raw.content)}</div>
+                    ) : null}
+                    {kids()}
+                </div>
+            );
+        case "tabs": {
+            const tabs = (
+                Array.isArray(raw.tabs) ? raw.tabs : Array.isArray(raw.items) ? raw.items : []
+            ).filter(isRec);
+            if (tabs.length === 0) return null;
+            const activeIdx = Math.min(ctx.activeTabs[key] ?? 0, tabs.length - 1);
+            const activeTab = tabs[activeIdx]!;
+            return (
+                <div key={key} className={styles.uiTabs}>
+                    <div className={styles.uiTabsBar} role="tablist">
+                        {tabs.map((tab, ti) => (
+                            <button
+                                key={asStr(tab.id ?? tab.key) ?? ti}
+                                type="button"
+                                role="tab"
+                                aria-selected={ti === activeIdx}
+                                className={`${styles.uiTabBtn}${ti === activeIdx ? ` ${styles.uiTabBtnActive}` : ""}`}
+                                onClick={() => ctx.onSelectTab(key, ti)}
+                            >
+                                {txt(tab.label ?? tab.title ?? `Tab ${ti + 1}`)}
+                            </button>
+                        ))}
+                    </div>
+                    <div className={styles.uiTabPanel} role="tabpanel">
+                        {Array.isArray(activeTab.children) ? (
+                            kids(activeTab.children)
+                        ) : isRec(activeTab.content) ? (
+                            renderNode(activeTab.content, ctx, `${key}.t${activeIdx}`, depth + 1)
+                        ) : isRec(activeTab.child) ? (
+                            renderNode(activeTab.child, ctx, `${key}.t${activeIdx}`, depth + 1)
+                        ) : activeTab.content != null ? (
+                            <div className={styles.uiText}>{txt(activeTab.content)}</div>
+                        ) : null}
+                    </div>
+                </div>
+            );
+        }
+        case "collapsible":
+            return (
+                <details
+                    key={key}
+                    open={Boolean(raw.defaultOpen ?? raw.open) || undefined}
+                    className={styles.uiCollapsible}
+                >
+                    <summary className={styles.uiCollapsibleSummary}>
+                        {txt(raw.title ?? raw.label ?? "Details")}
+                    </summary>
+                    <div className={styles.uiCollapsibleBody}>
+                        {(raw.text ?? raw.content) && !isRec(raw.content) ? (
+                            <div className={styles.uiText}>{txt(raw.text ?? raw.content)}</div>
+                        ) : null}
+                        {kids()}
+                    </div>
+                </details>
+            );
+        case "heading": {
+            const lvl = Math.max(1, Math.min(4, Math.round(asNum(raw.level) ?? 2)));
+            const HeadingTag = `h${lvl}` as "h1" | "h2" | "h3" | "h4";
+            return (
+                <div key={key} className={styles.uiHeadingWrap}>
+                    <HeadingTag
+                        className={`${styles.uiHeading} ${styles[`uiHeading${lvl}` as keyof typeof styles] ?? ""}`}
+                    >
+                        {txt(raw.text ?? raw.content ?? raw.title ?? raw.label ?? "")}
+                    </HeadingTag>
+                    {raw.subtitle ? (
+                        <div className={styles.uiMuted}>{txt(raw.subtitle)}</div>
+                    ) : null}
+                </div>
+            );
+        }
+        case "metric": {
+            const label = txt(raw.title ?? raw.label);
+            const valStr = txt(raw.value ?? "") ?? "";
+            const unit = txt(raw.unit) ?? "";
+            const delta = txt(raw.delta);
+            const subtitle = txt(raw.subtitle);
+            const trend = asStr(raw.trend);
+            const arrow = trend ? (TREND_ARROW[trend] ?? "") : "";
+            const trendCls =
+                trend === "up"
+                    ? styles.uiTrendUp
+                    : trend === "down"
+                      ? styles.uiTrendDown
+                      : styles.uiMuted;
+            return (
+                <div key={key} className={`${styles.uiMetric} ${toneCls}`}>
+                    {label && <div className={styles.uiMuted}>{label}</div>}
+                    <div
+                        className={`${styles.uiMetricVal}${valStr.length > 14 ? ` ${styles.uiMetricValCompact}` : ""}`}
+                    >
+                        {valStr}
+                        {unit ? <span className={styles.uiMetricUnit}>{unit}</span> : null}
+                    </div>
+                    {(delta || arrow) && (
+                        <div className={`${styles.uiMetricDelta} ${trendCls}`}>
+                            {arrow ? `${arrow} ` : ""}
+                            {delta ?? ""}
+                        </div>
+                    )}
+                    {subtitle && !delta && <div className={styles.uiMuted}>{subtitle}</div>}
+                </div>
+            );
+        }
+        case "badge":
+            return (
+                <span key={key} className={`${styles.uiBadge} ${toneCls}`}>
+                    {txt(raw.text ?? raw.label ?? raw.title ?? raw.value ?? "")}
+                </span>
+            );
+        case "text":
+            return (
+                <div
+                    key={key}
+                    className={[
+                        styles.uiText,
+                        raw.mono ? styles.mono : "",
+                        raw.size === "sm" ? styles.uiMuted : "",
                     ]
                         .filter(Boolean)
-                        .join(" ");
-                    const style =
-                        typeof gap === "number" || typeof pad === "number"
-                            ? {
-                                  ...(typeof gap === "number" ? { gap } : {}),
-                                  ...(typeof pad === "number" ? { padding: pad } : {}),
-                              }
-                            : undefined;
-                    return (
-                        <div className={cls} style={style}>
-                            {kids(node.children)}
+                        .join(" ")}
+                >
+                    {txt(raw.text ?? raw.content ?? raw.label ?? "")}
+                </div>
+            );
+        case "markdown":
+            return (
+                <MarkdownView
+                    key={key}
+                    content={txt(raw.content ?? raw.text ?? "") ?? ""}
+                    compact
+                />
+            );
+        case "code": {
+            const lang = asStr(raw.language ?? raw.lang);
+            const codeTitle = txt(raw.title);
+            return (
+                <div key={key} className={styles.uiCodeBlock}>
+                    {(codeTitle || lang) && (
+                        <div className={styles.uiCodeHead}>
+                            <span>{codeTitle ?? lang}</span>
+                            {codeTitle && lang && <span className={styles.mono}>{lang}</span>}
                         </div>
-                    );
-                }
-                case "grid": {
-                    const cols =
-                        node.cols ?? (raw.columns as number | "auto" | undefined) ?? "auto";
-                    const gap = raw.gap;
-                    return (
-                        <div
-                            className={`uir-grid uir-grid-${cols}${typeof gap === "number" ? "" : ` uir-gap-${gap ?? "md"}`}`}
-                            style={typeof gap === "number" ? { gap } : undefined}
-                        >
-                            {kids(node.children)}
-                        </div>
-                    );
-                }
-                case "tabs":
-                    return (
-                        <UiTabs
-                            node={node}
-                            renderChild={(c, k) => renderNode(c, `${key}-${k}`, local, depth + 1)}
-                        />
-                    );
-                case "collapsible":
-                    return (
-                        <UiCollapsible
-                            node={node}
-                            title={txt(node.title)}
-                            renderChild={(c, k) => renderNode(c, `${key}-${k}`, local, depth + 1)}
-                        />
-                    );
-                case "heading":
-                    return (
-                        <div className="uir-heading-wrap">
-                            <div className={`uir-heading uir-heading--${node.level ?? 2}`}>
-                                {copy()}
-                            </div>
-                            {node.subtitle && (
-                                <div className="uir-subtitle">{txt(node.subtitle)}</div>
-                            )}
-                        </div>
-                    );
-                case "text":
-                    return (
-                        <p
-                            className={`uir-text uir-size-${node.size ?? "md"}${node.tone ? ` uir-text-${node.tone}` : ""}${node.mono ? " mono" : ""}`}
-                        >
-                            {renderMarkdownInline(copy(), `${key}-txt`)}
-                        </p>
-                    );
-                case "badge":
-                    return <Tag variant={TONE_BADGE[node.tone ?? "default"]}>{copy()}</Tag>;
-                case "callout":
-                    return (
-                        <div className={`uir-callout uir-tone-${node.tone ?? "info"}`}>
-                            {node.title && (
-                                <div className="uir-callout-title">{txt(node.title)}</div>
-                            )}
-                            <div className="uir-callout-body">
-                                {renderMarkdownInline(copy(), `${key}-call`)}
-                            </div>
-                        </div>
-                    );
-                case "code":
-                    return (
-                        <div className="uir-code-wrap" dir="ltr">
-                            <div className="uir-code-head">
-                                <span className="mono">
-                                    {node.language || (node.diff ? "diff" : "code")}
-                                </span>
-                                <CopyButton text={node.code} label={t("Copy")} />
-                            </div>
-                            <pre className="uir-code-pre">
-                                {node.diff ? (
-                                    node.code.split("\n").map((l, i) => (
-                                        <div
-                                            key={i}
-                                            className={`tool-diff-line${l.startsWith("+") ? " tool-diff-line--add" : l.startsWith("-") ? " tool-diff-line--del" : l.startsWith("@@") ? " tool-diff-line--hunk" : ""}`}
-                                        >
-                                            {l || " "}
-                                        </div>
-                                    ))
-                                ) : (
-                                    <HighlightedCode
-                                        content={node.code}
-                                        lang={node.language ?? ""}
-                                    />
-                                )}
-                            </pre>
-                        </div>
-                    );
-                case "image":
-                    return isSafeImageSrc(node.src) ? (
-                        <figure className="uir-figure">
-                            <img
-                                src={node.src}
-                                alt={txt(node.alt)}
-                                className="uir-img"
-                                loading="lazy"
-                            />
-                            {node.caption && (
-                                <figcaption className="uir-caption">{txt(node.caption)}</figcaption>
-                            )}
-                        </figure>
-                    ) : null;
-                case "divider":
-                    return <hr className="uir-divider" />;
-                case "metric": {
-                    const sp = node.sparkline,
-                        arrow = node.trend ? (TREND_ARROW[node.trend] ?? "") : "";
-                    const pts =
-                        sp && sp.length > 1
-                            ? sp
-                                  .map(
-                                      (v, i) =>
-                                          `${(i / (sp.length - 1)) * 64},${20 - ((v - Math.min(...sp)) / (Math.max(...sp) - Math.min(...sp) || 1)) * 16}`,
-                                  )
-                                  .join(" ")
-                            : undefined;
-                    return (
-                        <div className={`uir-metric${node.tone ? ` uir-tone-${node.tone}` : ""}`}>
-                            <div className="uir-metric-label">{txt(node.label)}</div>
-                            <div className="uir-metric-row">
-                                <span className="uir-metric-val tabular-nums">
-                                    {txt(node.value)}
-                                </span>
-                                {pts && (
-                                    <svg
-                                        className="uir-sparkline"
-                                        viewBox="0 0 64 22"
-                                        aria-hidden="true"
-                                    >
-                                        <polyline
-                                            fill="none"
-                                            stroke="currentColor"
-                                            strokeWidth={1.6}
-                                            points={pts}
-                                        />
-                                    </svg>
-                                )}
-                            </div>
-                            {(node.delta || arrow) && (
-                                <div
-                                    className={`uir-metric-delta uir-trend-${node.trend ?? "flat"} tabular-nums`}
-                                >
-                                    {arrow} {txt(node.delta)}
-                                </div>
-                            )}
-                        </div>
-                    );
-                }
-                case "table":
-                    return <UiTable node={node} state={local} />;
-                case "chart":
-                    return <UiChart node={node} />;
-                case "progress": {
-                    const max = node.max ?? 100;
-                    const raw =
-                        typeof node.value === "number"
-                            ? node.value
-                            : Number(
-                                  node.value.includes("{{")
-                                      ? interpolateUiText(node.value, local)
-                                      : evalUiExpr(node.value, local),
-                              ) || 0;
-                    const pct = Math.max(0, Math.min(100, (raw / (max || 1)) * 100));
-                    const segT =
-                        node.segments?.reduce((a, b) => a + Math.max(0, b.value), 0) || max || 1;
-                    return (
-                        <div className="uir-progress">
-                            {node.label && (
-                                <div className="uir-progress-head">
-                                    <span>{txt(node.label)}</span>
-                                    {!node.segments && (
-                                        <span className="mono tabular-nums">
-                                            {Math.round(pct)}%
-                                        </span>
-                                    )}
-                                </div>
-                            )}
-                            <div className="uir-progress-track">
-                                {node.segments ? (
-                                    node.segments.map((s, i) => (
-                                        <div
-                                            key={i}
-                                            className={`uir-progress-fill uir-fill-${s.tone ?? "accent"}`}
-                                            style={{
-                                                width: `${(Math.max(0, s.value) / segT) * 100}%`,
-                                            }}
-                                            title={`${s.label}: ${s.value}`}
-                                        />
-                                    ))
-                                ) : (
-                                    <div
-                                        className={`uir-progress-fill uir-fill-${node.tone ?? "accent"}`}
-                                        style={{ width: `${pct}%` }}
-                                    />
-                                )}
-                            </div>
-                        </div>
-                    );
-                }
-                case "slider": {
-                    const cur = Number(local[node.bind] ?? node.min);
-                    return (
-                        <label className="uir-ctrl">
-                            <span className="uir-ctrl-head">
-                                <span>{txt(node.label)}</span>
-                                <span className="mono tabular-nums">
-                                    {cur}
-                                    {node.unit ?? ""}
-                                </span>
-                            </span>
-                            <input
-                                type="range"
-                                className="uir-slider"
-                                aria-label={txt(node.label)}
-                                min={node.min}
-                                max={node.max}
-                                step={node.step ?? 1}
-                                value={Number.isFinite(cur) ? cur : node.min}
-                                onChange={(e) => setKey(node.bind, Number(e.target.value))}
-                            />
-                        </label>
-                    );
-                }
-                case "input": {
-                    const cur = String(local[node.bind] ?? "");
-                    const onCh = (v: string) =>
-                        setKey(
-                            node.bind,
-                            node.inputType === "number" ? (v === "" ? "" : Number(v)) : v,
-                        );
-                    return (
-                        <label className="uir-ctrl">
-                            {node.label && (
-                                <span className="uir-ctrl-label">{txt(node.label)}</span>
-                            )}
-                            {node.multiline ? (
-                                <textarea
-                                    className="ui-textarea uir-input"
-                                    rows={3}
-                                    placeholder={node.placeholder}
-                                    value={cur}
-                                    onChange={(e) => onCh(e.target.value)}
-                                />
-                            ) : (
-                                <input
-                                    type={node.inputType ?? "text"}
-                                    className="ui-input ui-input--sm uir-input"
-                                    placeholder={node.placeholder}
-                                    value={cur}
-                                    onChange={(e) => onCh(e.target.value)}
-                                />
-                            )}
-                        </label>
-                    );
-                }
-                case "select": {
-                    const cur = String(local[node.bind] ?? node.options[0]?.value ?? "");
-                    return (
-                        <div className="uir-ctrl">
-                            {node.label && (
-                                <span className="uir-ctrl-label">{txt(node.label)}</span>
-                            )}
-                            {node.variant === "segmented" ? (
-                                <div
-                                    className="segmented-control"
-                                    role="group"
-                                    aria-label={node.label ?? node.bind}
-                                >
-                                    {node.options.map((o) => (
-                                        <button
-                                            key={o.value}
-                                            type="button"
-                                            aria-pressed={cur === o.value}
-                                            className={`segmented-btn${cur === o.value ? " segmented-btn--active" : ""}`}
-                                            onClick={() => setKey(node.bind, o.value)}
-                                        >
-                                            {o.label}
-                                        </button>
-                                    ))}
-                                </div>
-                            ) : (
-                                <select
-                                    className="ui-input ui-input--sm uir-select"
-                                    aria-label={node.label ?? node.bind}
-                                    value={cur}
-                                    onChange={(e) => setKey(node.bind, e.target.value)}
-                                >
-                                    {node.options.map((o) => (
-                                        <option key={o.value} value={o.value}>
-                                            {o.label}
-                                        </option>
-                                    ))}
-                                </select>
-                            )}
-                        </div>
-                    );
-                }
-                case "checkbox": {
-                    const checked = Boolean(local[node.bind]);
-                    return node.variant === "toggle" ? (
-                        <button
-                            type="button"
-                            role="switch"
-                            aria-checked={checked}
-                            className={`uir-toggle-row${checked ? " uir-toggle-row--on" : ""}`}
-                            onClick={() => setKey(node.bind, !checked)}
-                        >
-                            <span>{txt(node.label)}</span>
-                            <span className="uir-toggle-track" aria-hidden="true">
-                                <span className="uir-toggle-thumb" />
-                            </span>
-                        </button>
-                    ) : (
-                        <label className="uir-check-row">
-                            <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={(e) => setKey(node.bind, e.target.checked)}
-                            />
-                            <span>{txt(node.label)}</span>
-                        </label>
-                    );
-                }
-                case "button":
-                    return (
-                        <button
-                            type="button"
-                            className={`ui-btn ui-btn--${node.variant ?? "secondary"} ui-btn--sm`}
-                            onClick={() => runAction(node.action, local)}
-                        >
-                            {txt(raw.label ?? raw.text ?? "Action")}
-                        </button>
-                    );
-                case "html":
-                case "svg":
-                    return (
-                        <SandboxVisual
-                            node={node}
-                            idKey={`${item.id}-${key}`}
-                            onSendPrompt={onSendPrompt}
-                        />
-                    );
-                default:
-                    return (
-                        <span className="uir-node-error" data-testid="uir-node-error">
-                            {t("Unsupported widget")}
-                        </span>
-                    );
-            }
-        } catch {
-            return errNode();
+                    )}
+                    <pre className={styles.uiCode}>
+                        <code>{txt(raw.code ?? raw.content ?? raw.text ?? "") ?? ""}</code>
+                    </pre>
+                </div>
+            );
         }
+        case "table": {
+            const rawCols = Array.isArray(raw.columns) ? raw.columns : [];
+            const rawRows = Array.isArray(raw.rows) ? raw.rows.filter((r) => r != null) : [];
+            let cols = rawCols.map((c, i) =>
+                typeof c === "string"
+                    ? {
+                          key: c || String(i),
+                          label: c,
+                          align: undefined as string | undefined,
+                          badge: false,
+                      }
+                    : isRec(c)
+                      ? {
+                            key: asStr(c.key) ?? asStr(c.id) ?? String(i),
+                            label: txt(c.label ?? c.title ?? c.key ?? "") ?? "",
+                            align: asStr(c.align),
+                            badge: Boolean(c.badge),
+                        }
+                      : { key: String(i), label: "", align: undefined, badge: false },
+            );
+            if (cols.length === 0 && rawRows.length > 0 && isRec(rawRows[0])) {
+                cols = Object.keys(rawRows[0]).map((k) => ({
+                    key: k,
+                    label: k,
+                    align: undefined,
+                    badge: false,
+                }));
+            }
+            const cellOf = (row: unknown, colKey: string, ci: number): string => {
+                const v = Array.isArray(row)
+                    ? row[ci]
+                    : isRec(row)
+                      ? (row[colKey] ?? row[String(ci)])
+                      : undefined;
+                return v == null ? "—" : (txt(v) ?? "—");
+            };
+            return (
+                <div key={key} className={styles.uiStack} style={{ gap: 6 }}>
+                    {(raw.title ?? raw.caption) ? (
+                        <strong className={styles.uiCardTitle}>
+                            {txt(raw.title ?? raw.caption)}
+                        </strong>
+                    ) : null}
+                    <div className={styles.uiTableScroll}>
+                        <table className={styles.uiTable}>
+                            {cols.length > 0 && (
+                                <thead>
+                                    <tr>
+                                        {cols.map((c, ci) => (
+                                            <th
+                                                key={`${c.key}-${ci}`}
+                                                style={
+                                                    c.align
+                                                        ? {
+                                                              textAlign:
+                                                                  c.align as CSSProperties["textAlign"],
+                                                          }
+                                                        : undefined
+                                                }
+                                            >
+                                                {c.label}
+                                            </th>
+                                        ))}
+                                    </tr>
+                                </thead>
+                            )}
+                            <tbody>
+                                {rawRows.map((row, ri) => (
+                                    <tr key={ri}>
+                                        {cols.length > 0
+                                            ? cols.map((c, ci) => {
+                                                  const v = cellOf(row, c.key, ci);
+                                                  return (
+                                                      <td
+                                                          key={`${c.key}-${ci}`}
+                                                          style={
+                                                              c.align
+                                                                  ? {
+                                                                        textAlign:
+                                                                            c.align as CSSProperties["textAlign"],
+                                                                    }
+                                                                  : undefined
+                                                          }
+                                                      >
+                                                          {c.badge ? (
+                                                              <span className={styles.uiBadge}>
+                                                                  {v}
+                                                              </span>
+                                                          ) : (
+                                                              v
+                                                          )}
+                                                      </td>
+                                                  );
+                                              })
+                                            : (Array.isArray(row) ? row : [row]).map((cell, ci) => (
+                                                  <td key={ci}>{cell == null ? "—" : txt(cell)}</td>
+                                              ))}
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            );
+        }
+        case "chart":
+            return (
+                <div key={key} className={styles.uiStack} style={{ gap: 6 }}>
+                    {raw.title ? (
+                        <strong className={styles.uiCardTitle}>{txt(raw.title)}</strong>
+                    ) : null}
+                    <ChartNodeView raw={raw} data={ctx.data} badDataLabel={ctx.badDataLabel} />
+                </div>
+            );
+        case "list": {
+            const items = Array.isArray(raw.items) ? raw.items : [];
+            const ListTag = raw.ordered ? "ol" : "ul";
+            return (
+                <ListTag key={key} className={styles.uiList}>
+                    {items.map((entry, idx) => {
+                        if (isRec(entry) && (asStr(entry.kind) || asStr(entry.type)))
+                            return (
+                                <li key={idx}>
+                                    {renderNode(entry, ctx, `${key}.li${idx}`, depth + 1)}
+                                </li>
+                            );
+                        if (isRec(entry)) {
+                            const sec = txt(entry.value ?? entry.description);
+                            return (
+                                <li key={idx} className={styles.uiListItem}>
+                                    <span>
+                                        {txt(
+                                            entry.label ??
+                                                entry.title ??
+                                                entry.text ??
+                                                entry.key ??
+                                                "",
+                                        )}
+                                    </span>
+                                    {sec ? <span className={styles.uiMuted}> — {sec}</span> : null}
+                                </li>
+                            );
+                        }
+                        return (
+                            <li key={idx} className={styles.uiListItem}>
+                                {txt(entry)}
+                            </li>
+                        );
+                    })}
+                </ListTag>
+            );
+        }
+        case "kv": {
+            const entries = Array.isArray(raw.items)
+                ? raw.items.filter(isRec).map((it) => ({
+                      k: txt(it.key ?? it.label ?? "") ?? "",
+                      v: txt(it.value ?? "") ?? "",
+                  }))
+                : isRec(raw.items)
+                  ? Object.entries(raw.items).map(([k, v]) => ({ k, v: txt(v) ?? "" }))
+                  : [];
+            return (
+                <div key={key} className={styles.uiStack} style={{ gap: 5, fontSize: 12.5 }}>
+                    {entries.map((e, idx) => (
+                        <div key={idx} className={styles.detailsRow}>
+                            <span className={styles.detailsLabel}>{e.k}</span>
+                            <span className={styles.detailsValue}>{e.v}</span>
+                        </div>
+                    ))}
+                </div>
+            );
+        }
+        case "progress": {
+            const max = asNum(raw.max) ?? 100;
+            const rawVal = asNum(raw.percent) ?? parseNum(raw.value, ctx.data) ?? 0;
+            const pct = Math.max(
+                0,
+                Math.min(100, raw.percent !== undefined ? rawVal : (rawVal / (max || 1)) * 100),
+            );
+            const segments = Array.isArray(raw.segments) ? raw.segments.filter(isRec) : [];
+            const segTotal =
+                segments.reduce((a, s) => a + Math.max(0, asNum(s.value) ?? 0), 0) || max || 1;
+            const lbl = txt(raw.title ?? raw.label ?? raw.text);
+            return (
+                <div key={key} className={styles.uiStack} style={{ gap: 4 }}>
+                    {lbl && (
+                        <div className={styles.detailsRow}>
+                            <span>{lbl}</span>
+                            {segments.length === 0 && (
+                                <span className={styles.detailsValue}>{Math.round(pct)}%</span>
+                            )}
+                        </div>
+                    )}
+                    <div className={styles.uiProgTrack}>
+                        {segments.length > 0 ? (
+                            <div className={styles.uiProgSegs}>
+                                {segments.map((seg, si) => (
+                                    <div
+                                        key={si}
+                                        style={{
+                                            width: `${(Math.max(0, asNum(seg.value) ?? 0) / segTotal) * 100}%`,
+                                            height: "100%",
+                                            background: BAR_COLORS[si % BAR_COLORS.length],
+                                        }}
+                                        title={`${txt(seg.label ?? "") ?? ""}: ${String(seg.value ?? "")}`}
+                                    />
+                                ))}
+                            </div>
+                        ) : (
+                            <div
+                                style={{
+                                    width: `${pct}%`,
+                                    height: "100%",
+                                    background: "var(--accent-blue)",
+                                }}
+                            />
+                        )}
+                    </div>
+                </div>
+            );
+        }
+        case "callout":
+        case "alert":
+            return (
+                <div key={key} className={`${styles.uiAlert} ${toneCls}`}>
+                    {raw.title ? (
+                        <div style={{ fontWeight: 600, marginBottom: 2 }}>{txt(raw.title)}</div>
+                    ) : null}
+                    {(raw.text ?? raw.content) ? <div>{txt(raw.text ?? raw.content)}</div> : null}
+                    {kids()}
+                </div>
+            );
+        case "image": {
+            const src = asStr(raw.src);
+            if (!src || !SAFE_IMG_RE.test(src)) return null;
+            return (
+                <figure key={key} className={styles.uiFigure}>
+                    <img
+                        src={src}
+                        alt={txt(raw.alt) ?? ""}
+                        className={styles.uiImg}
+                        loading="lazy"
+                    />
+                    {raw.caption ? (
+                        <figcaption className={styles.uiMuted}>{txt(raw.caption)}</figcaption>
+                    ) : null}
+                </figure>
+            );
+        }
+        case "divider":
+            return <hr key={key} className={styles.uiDivider} />;
+        case "svg":
+            return (
+                <div
+                    key={key}
+                    style={{ overflowX: "auto" }}
+                    dangerouslySetInnerHTML={{
+                        __html: sanitizeHtml(asStr(raw.content ?? raw.svg) ?? "", true),
+                    }}
+                />
+            );
+        case "html":
+            return (
+                <iframe
+                    key={key}
+                    title={txt(raw.title) ?? "UI Render HTML"}
+                    sandbox="allow-scripts"
+                    srcDoc={asStr(raw.content ?? raw.html) ?? ""}
+                    className={styles.uiIframe}
+                />
+            );
+        default:
+            return (
+                <pre key={key} className={styles.uiCode}>
+                    {JSON.stringify(raw, null, 2)}
+                </pre>
+            );
+    }
+}
+
+export interface UiRenderViewProps {
+    readonly title?: string;
+    readonly spec: JsonObject;
+}
+
+function UiRenderInner({ title, spec }: UiRenderViewProps) {
+    const { t } = useI18n();
+    const [activeTabs, setActiveTabs] = useState<Readonly<Record<string, number>>>({});
+    const raw = spec as AnyRec;
+    const data: JsonObject = isRec(raw.data)
+        ? (raw.data as JsonObject)
+        : isRec(raw.state)
+          ? (raw.state as JsonObject)
+          : {};
+    const headerTitle = title ?? asStr(raw.title);
+    const headerSub = asStr(raw.summary) ?? asStr(raw.subtitle);
+    const ctx: RenderCtx = {
+        data,
+        badDataLabel: t("badChartData"),
+        activeTabs,
+        onSelectTab: (k, idx) => setActiveTabs((prev) => ({ ...prev, [k]: idx })),
     };
 
     return (
-        <div
-            className={`uir-card${highlighted ? " step-item--highlighted" : ""}`}
-            data-item-id={item.id}
-            data-testid="ui-render-card"
-        >
-            {(spec.title || spec.summary) && (
-                <div className="uir-card-header">
-                    {spec.title && (
-                        <div className="uir-card-title">{interpolateUiText(spec.title, state)}</div>
+        <div className={styles.uiRoot} data-testid="ui-render-card">
+            {(headerTitle || headerSub) && (
+                <div className={styles.uiHeader}>
+                    {headerTitle && (
+                        <strong className={styles.uiTitle}>
+                            {interpolateUiText(headerTitle, data)}
+                        </strong>
                     )}
-                    {spec.summary && (
-                        <div className="uir-card-summary">
-                            {interpolateUiText(spec.summary, state)}
-                        </div>
+                    {headerSub && (
+                        <div className={styles.uiMuted}>{interpolateUiText(headerSub, data)}</div>
                     )}
                 </div>
             )}
-            <div className="uir-card-body">{renderNode(spec.root, "root", state, 0)}</div>
+            {raw.root ? renderNode(raw.root, ctx, "root") : null}
+            {Array.isArray(raw.nodes) &&
+                raw.nodes.map((node, idx) => renderNode(node, ctx, `n${idx}`))}
+            {!raw.root && !raw.nodes && (asStr(raw.kind) || asStr(raw.type))
+                ? renderNode(raw, ctx, "self")
+                : null}
+            {asStr(raw.svg) && (
+                <div
+                    style={{ overflowX: "auto" }}
+                    dangerouslySetInnerHTML={{ __html: sanitizeHtml(asStr(raw.svg)!, true) }}
+                />
+            )}
+            {asStr(raw.html) && (
+                <iframe
+                    title={headerTitle ?? "Rendered HTML"}
+                    sandbox="allow-scripts"
+                    srcDoc={asStr(raw.html)!}
+                    className={styles.uiIframe}
+                />
+            )}
         </div>
     );
-});
+}
+
+export function UiRenderView(props: UiRenderViewProps) {
+    return (
+        <RenderErrorBoundary
+            resetKey={props.spec}
+            fallbackTitle={props.title ?? "UI Render Error"}
+            fallbackContent={JSON.stringify(props.spec, null, 2)}
+        >
+            <UiRenderInner {...props} />
+        </RenderErrorBoundary>
+    );
+}

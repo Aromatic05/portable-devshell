@@ -1,0 +1,405 @@
+import {
+    compactObject,
+    isAbortError,
+    type AttachmentRef,
+    type JsonValue,
+    type ReasoningEffort,
+    type TokenUsage,
+    type TurnTiming,
+} from "@portable-devshell/harness-contracts";
+import {
+    normalizeDriverError,
+    type DriverEventSink,
+    type DriverToolDescriptor,
+    type DriverToolExecutor,
+    type TurnOutcome,
+} from "@portable-devshell/harness-driver-core";
+
+import { buildUserMessage, NativeContext } from "./NativeContext.js";
+import { validateToolArgs } from "./StrictSchema.js";
+import type { ModelChannel, NativeReasoningBlock, NativeToolCall } from "./Types.js";
+
+const DEFAULT_MAX_STEPS = 64;
+
+export interface PendingSteer {
+    readonly prompt: string;
+}
+
+export interface AgentLoopParams {
+    readonly context: NativeContext;
+    readonly channel: ModelChannel;
+    readonly getModel: () => string;
+    readonly getReasoningEffort: () => ReasoningEffort | undefined;
+    readonly threadId: string;
+    readonly externalSessionId: string;
+    readonly prompt: string;
+    readonly attachments?: readonly AttachmentRef[];
+    readonly extraSystemInstructions?: string;
+    readonly toolExecutor?: DriverToolExecutor;
+    readonly sink: DriverEventSink;
+    readonly signal: AbortSignal;
+    readonly drainSteers: () => readonly PendingSteer[];
+    readonly maxSteps?: number;
+}
+
+interface CollectedToolCall {
+    readonly id: string;
+    readonly itemId?: string;
+    readonly name: string;
+    readonly arguments: JsonValue;
+    readonly parseError?: string;
+    readonly rawArguments?: string;
+}
+
+export async function runAgentLoop(params: AgentLoopParams): Promise<TurnOutcome> {
+    const { context, channel, sink, signal, toolExecutor, drainSteers } = params;
+    const maxSteps = Math.max(1, params.maxSteps ?? DEFAULT_MAX_STEPS);
+
+    const turnStart = performance.now();
+    let startupMs: number | undefined;
+    let ttftMs: number | undefined;
+    let generationMsRaw = 0;
+    let toolMsRaw = 0;
+
+    let latestInputTokens = 0;
+    let cumulativeOutputTokens = 0;
+    let latestCachedTokens = 0;
+    let hasUsage = false;
+
+    const buildTiming = (): TurnTiming => ({
+        ...(startupMs !== undefined ? { startupMs: Math.max(0, Math.round(startupMs)) } : {}),
+        ...(ttftMs !== undefined ? { ttftMs: Math.max(0, Math.round(ttftMs)) } : {}),
+        generationMs: Math.max(0, Math.round(generationMsRaw)),
+        toolMs: Math.max(0, Math.round(toolMsRaw)),
+        totalMs: Math.max(0, Math.round(performance.now() - turnStart)),
+    });
+
+    const buildUsage = (): TokenUsage | undefined => {
+        if (!hasUsage) return undefined;
+        return {
+            inputTokens: latestInputTokens,
+            outputTokens: cumulativeOutputTokens,
+            ...(latestCachedTokens > 0 ? { cachedTokens: latestCachedTokens } : {}),
+            totalTokens: latestInputTokens + cumulativeOutputTokens,
+        };
+    };
+
+    const makeOutcome = (
+        status: TurnOutcome["status"],
+        extra?: { error?: string; usageLimitResetAt?: string },
+    ): TurnOutcome => ({
+        status,
+        externalSessionId: params.externalSessionId,
+        ...compactObject({
+            usage: buildUsage(),
+            error: extra?.error,
+            usageLimitResetAt: extra?.usageLimitResetAt,
+        }),
+        timing: buildTiming(),
+    });
+
+    const recordToolFailure = (
+        call: CollectedToolCall,
+        input: JsonValue,
+        status: "failed" | "cancelled",
+        message: string,
+    ): void => {
+        sink.onToolCall({ callId: call.id, toolName: call.name, input, status });
+        sink.onToolResult({ callId: call.id, toolName: call.name, output: message, isError: true });
+        context.appendToolResult({
+            toolCallId: call.id,
+            toolName: call.name,
+            content: message,
+            isError: true,
+        });
+    };
+
+    try {
+        if (signal.aborted) return makeOutcome("aborted");
+
+        sink.onStartupPhase?.("preparing_context");
+        const userMsg = await buildUserMessage(params.prompt, params.attachments, signal);
+        if (signal.aborted) return makeOutcome("aborted");
+        context.appendUser(userMsg);
+
+        let segmentIndex = 0;
+
+        for (let step = 0; step < maxSteps; step++) {
+            if (signal.aborted) return makeOutcome("aborted");
+
+            const model = params.getModel();
+            if (!model)
+                return makeOutcome("failed", { error: "No model configured for native driver" });
+
+            const tools: readonly DriverToolDescriptor[] = toolExecutor
+                ? toolExecutor.listTools()
+                : [];
+            const toolMap = new Map(tools.map((t) => [t.name, t]));
+
+            const messages = context.compileMessages(params.extraSystemInstructions);
+            const stepRequestStart = performance.now();
+            if (startupMs === undefined) {
+                startupMs = stepRequestStart - turnStart;
+                sink.onStartupPhase?.("connecting_model");
+            }
+
+            // Local step accumulators: NEVER committed to NativeContext until step completes cleanly (R14!)
+            let assistantText = "";
+            let reasoningText = "";
+            const thinkingBlocks: NativeReasoningBlock[] = [];
+            const collectedToolCalls: CollectedToolCall[] = [];
+            let stepFirstEmitAt: number | undefined;
+            let sawDone = false;
+
+            const stream = channel.stream({
+                model,
+                messages,
+                tools,
+                ...compactObject({
+                    reasoningEffort: params.getReasoningEffort(),
+                    threadId: params.threadId,
+                }),
+                signal,
+            });
+
+            for await (const chunk of stream) {
+                if (signal.aborted) return makeOutcome("aborted");
+
+                if (
+                    stepFirstEmitAt === undefined &&
+                    (chunk.type === "text_delta" ||
+                        chunk.type === "thinking_delta" ||
+                        chunk.type === "tool_call")
+                ) {
+                    stepFirstEmitAt = performance.now();
+                    if (ttftMs === undefined) ttftMs = stepFirstEmitAt - stepRequestStart;
+                }
+
+                switch (chunk.type) {
+                    case "text_delta":
+                        assistantText += chunk.delta;
+                        sink.onTextDelta(chunk.delta, segmentIndex);
+                        break;
+                    case "thinking_delta":
+                        reasoningText += chunk.delta;
+                        sink.onReasoningDelta?.(chunk.delta);
+                        break;
+                    case "thinking_block":
+                        thinkingBlocks.push(chunk.block);
+                        break;
+                    case "tool_call":
+                        collectedToolCalls.push({
+                            id: chunk.id,
+                            ...(chunk.itemId ? { itemId: chunk.itemId } : {}),
+                            name: chunk.name,
+                            arguments: chunk.arguments,
+                            ...(chunk.parseError ? { parseError: chunk.parseError } : {}),
+                            ...(chunk.rawArguments !== undefined
+                                ? { rawArguments: chunk.rawArguments }
+                                : {}),
+                        });
+                        break;
+                    case "usage":
+                        hasUsage = true;
+                        latestInputTokens = chunk.inputTokens;
+                        cumulativeOutputTokens += chunk.outputTokens;
+                        if (chunk.cachedTokens !== undefined) {
+                            latestCachedTokens = chunk.cachedTokens;
+                        }
+                        sink.onUsage?.({
+                            inputTokens: chunk.inputTokens,
+                            outputTokens: chunk.outputTokens,
+                            ...(chunk.cachedTokens !== undefined
+                                ? { cachedTokens: chunk.cachedTokens }
+                                : {}),
+                            totalTokens: chunk.inputTokens + chunk.outputTokens,
+                        });
+                        break;
+                    case "incomplete":
+                        sink.onStatusNote?.(
+                            `Model response incomplete (${chunk.reason})`,
+                            "warning",
+                        );
+                        break;
+                    case "done":
+                        sawDone = true;
+                        break;
+                }
+            }
+
+            if (stepFirstEmitAt !== undefined) {
+                generationMsRaw += Math.max(0, performance.now() - stepFirstEmitAt);
+            }
+
+            if (signal.aborted || !sawDone) {
+                return signal.aborted
+                    ? makeOutcome("aborted")
+                    : makeOutcome("failed", { error: "Model stream terminated before completion" });
+            }
+
+            if (reasoningText) sink.onReasoning?.(reasoningText);
+            if (assistantText) sink.onAssistantMessage?.(assistantText, segmentIndex);
+
+            if (collectedToolCalls.length === 0) {
+                if (assistantText || reasoningText || thinkingBlocks.length > 0) {
+                    context.appendAssistant({
+                        content: assistantText,
+                        thinkingBlocks,
+                        ...(reasoningText ? { reasoningContent: reasoningText } : {}),
+                    });
+                }
+
+                if (step < maxSteps - 1) {
+                    const pendingSteers = drainSteers();
+                    if (pendingSteers.length > 0) {
+                        segmentIndex += 1;
+                        sink.onSteerApplied?.(segmentIndex);
+                        context.appendUser({
+                            role: "user",
+                            content: pendingSteers.map((s) => s.prompt).join("\n\n"),
+                        });
+                        continue;
+                    }
+                }
+                return makeOutcome("completed");
+            }
+
+            // Validate tool calls with StrictSchema + Ajv BEFORE invoking any tool executor
+            const preparedCalls = collectedToolCalls.map((call) => {
+                if (call.parseError) {
+                    return {
+                        call,
+                        validatedArgs: call.arguments,
+                        validationError: call.parseError,
+                    };
+                }
+                const descriptor = toolMap.get(call.name);
+                if (!descriptor) {
+                    return {
+                        call,
+                        validatedArgs: call.arguments,
+                        validationError: `Unknown tool "${call.name}"`,
+                    };
+                }
+                const checked = validateToolArgs(descriptor.inputSchema, call.arguments);
+                return checked.ok
+                    ? { call, validatedArgs: checked.value }
+                    : {
+                          call,
+                          validatedArgs: call.arguments,
+                          validationError: `Invalid tool arguments for "${call.name}": ${checked.errors.join("; ")}`,
+                      };
+            });
+
+            const protocolToolCalls: NativeToolCall[] = preparedCalls.map((p) => ({
+                id: p.call.id,
+                ...(p.call.itemId ? { itemId: p.call.itemId } : {}),
+                name: p.call.name,
+                arguments: p.validatedArgs,
+            }));
+            context.appendAssistant({
+                content: assistantText,
+                thinkingBlocks,
+                ...(reasoningText ? { reasoningContent: reasoningText } : {}),
+                toolCalls: protocolToolCalls,
+            });
+
+            const toolBatchStart = performance.now();
+            let abortedDuringTools = false;
+
+            for (const { call, validatedArgs, validationError } of preparedCalls) {
+                if (signal.aborted) {
+                    abortedDuringTools = true;
+                    recordToolFailure(
+                        call,
+                        validatedArgs,
+                        "cancelled",
+                        "Tool call cancelled due to turn abort.",
+                    );
+                    continue;
+                }
+                if (validationError || !toolExecutor) {
+                    recordToolFailure(
+                        call,
+                        validatedArgs,
+                        "failed",
+                        validationError ?? `Tool executor unavailable for "${call.name}"`,
+                    );
+                    continue;
+                }
+
+                sink.onToolCall({
+                    callId: call.id,
+                    toolName: call.name,
+                    input: validatedArgs,
+                    status: "running",
+                });
+
+                try {
+                    const result = await toolExecutor.callTool(call.name, validatedArgs, signal);
+                    sink.onToolCall({
+                        callId: call.id,
+                        toolName: call.name,
+                        input: validatedArgs,
+                        status: result.isError ? "failed" : "completed",
+                    });
+                    sink.onToolResult({
+                        callId: call.id,
+                        toolName: call.name,
+                        output: result.output,
+                        ...(result.structured !== undefined
+                            ? { structured: result.structured }
+                            : {}),
+                        ...(result.isError ? { isError: true } : {}),
+                    });
+                    context.appendToolResult({
+                        toolCallId: call.id,
+                        toolName: call.name,
+                        content: result.output,
+                        ...(result.isError ? { isError: true } : {}),
+                    });
+                } catch (toolErr: unknown) {
+                    const aborted = isAbortError(toolErr, signal);
+                    if (aborted) abortedDuringTools = true;
+                    recordToolFailure(
+                        call,
+                        validatedArgs,
+                        aborted ? "cancelled" : "failed",
+                        aborted
+                            ? "Tool call cancelled due to turn abort."
+                            : toolErr instanceof Error
+                              ? toolErr.message
+                              : String(toolErr),
+                    );
+                }
+            }
+
+            toolMsRaw += Math.max(0, performance.now() - toolBatchStart);
+            if (abortedDuringTools || signal.aborted) return makeOutcome("aborted");
+
+            // Never append a dangling steer on the final maxSteps iteration
+            if (step < maxSteps - 1) {
+                const midTurnSteers = drainSteers();
+                if (midTurnSteers.length > 0) {
+                    segmentIndex += 1;
+                    sink.onSteerApplied?.(segmentIndex);
+                    context.appendUser({
+                        role: "user",
+                        content: midTurnSteers.map((s) => s.prompt).join("\n\n"),
+                    });
+                }
+            }
+        }
+
+        return makeOutcome("failed", {
+            error: `Native agent loop reached maximum step limit (${maxSteps})`,
+        });
+    } catch (err: unknown) {
+        if (isAbortError(err, signal)) return makeOutcome("aborted");
+        const normalized = normalizeDriverError(err);
+        return makeOutcome("failed", {
+            error: normalized.message,
+            usageLimitResetAt: normalized.usageLimitResetAt,
+        });
+    }
+}

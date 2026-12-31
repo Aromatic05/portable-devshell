@@ -6,6 +6,8 @@ mod windows;
 use std::ffi::OsStr;
 use std::process::Command;
 
+#[cfg(target_os = "linux")]
+pub use unix::TaskCgroup;
 #[cfg(unix)]
 pub use unix::{
     configure_daemon_command, isolate_daemon_in_systemd_scope, process_is_running,

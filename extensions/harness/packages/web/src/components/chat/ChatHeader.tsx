@@ -1,434 +1,509 @@
-import type { ConnectionState } from "@portable-devshell/harness-client-runtime";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useI18n } from "../../lib/i18n.js";
-import * as Ic from "../ui/Icons.js";
 import {
-    Btn,
-    copyClip,
-    IconBtn,
-    Monogram,
-    useCopyFeedback,
-    useDismissible,
-} from "../ui/Primitives.js";
-import type { ChatViewProps } from "./ChatView.js";
-import type { ResolveApprovalPayload } from "./ComposerBanner.js";
-import { InboxPopover } from "./InboxPopover.js";
-import type { AnswerQuestionPayload } from "./QuestionBanner.js";
+    selectPendingInteractionsForSession,
+    selectSessionSheet,
+    selectSessionWorkspace,
+    selectThreadPath,
+} from "@portable-devshell/harness-client-runtime";
+import type { ConnectionState } from "@portable-devshell/harness-client-runtime";
+import { useEffect, useRef, type ReactNode } from "react";
 
-const CONN_LABELS: Record<Exclude<ConnectionState, "connected">, string> = {
+import {
+    useHarness,
+    useHarnessState,
+    useI18n,
+    useRunAction,
+} from "../../context/HarnessContext.js";
+import chatStyles from "../../styles/Chat.module.css";
+import shellStyles from "../../styles/Shell.module.css";
+import { InboxPopover } from "../sidebar/InboxPopover.js";
+import {
+    ChevronLeftIcon,
+    CommandIcon,
+    LayersIcon,
+    ListDetailsIcon,
+    MoreVerticalIcon,
+    PanelBottomIcon,
+    PanelLeftIcon,
+    PanelRightIcon,
+    SettingsIcon,
+    ShieldAlertIcon,
+} from "../ui/Icons.js";
+import { Btn, IconBtn, Monogram } from "../ui/Primitives.js";
+
+const CONN_LABELS: Readonly<Record<Exclude<ConnectionState, "connected">, string>> = {
     reconnecting: "Reconnecting...",
     connecting: "Connecting...",
-    auth_failed: "Auth required",
     disconnected: "Disconnected · Reconnect",
 };
 
-export function ConnectionStatusPill(p: {
-    connectionState: ConnectionState;
-    onResync: () => void;
+export function ConnectionStatusPill({
+    connectionState,
+    onReconnect,
+}: {
+    readonly connectionState: ConnectionState;
+    readonly onReconnect: () => void;
 }) {
     const { t } = useI18n();
-    if (p.connectionState === "connected") return null;
-    const active = p.connectionState === "reconnecting" || p.connectionState === "connecting";
+    if (connectionState === "connected") return null;
+    const active = connectionState === "reconnecting" || connectionState === "connecting";
     return (
         <button
             type="button"
-            className={`connection-status-pill ${active ? "connection-status-pill--reconnecting" : "connection-status-pill--disconnected"}`}
+            className={`${shellStyles.connPill} ${active ? shellStyles.connPillReconnecting : shellStyles.connPillDisconnected}`}
             role="status"
             aria-live="polite"
             data-testid="connection-status-pill"
-            onClick={p.connectionState === "auth_failed" ? undefined : p.onResync}
+            onClick={onReconnect}
         >
             <span
-                className={`connection-status-dot${active ? " connection-status-dot--pulse" : ""}`}
+                className={`${shellStyles.connDot}${active ? ` ${shellStyles.connDotPulse}` : ""}`}
                 aria-hidden="true"
             />
-            <span>{t(CONN_LABELS[p.connectionState] ?? "Disconnected · Reconnect")}</span>
+            <span>{t(CONN_LABELS[connectionState] ?? "Disconnected · Reconnect")}</span>
         </button>
     );
 }
 
+export interface ChatHeaderProps {
+    readonly sessionId?: string;
+    readonly threadId?: string;
+    readonly sidebarOpen: boolean;
+    readonly onToggleSidebar: () => void;
+    readonly terminalOpen?: boolean;
+    readonly onToggleTerminal?: () => void;
+}
+
 export function ChatHeader({
-    chat: p,
-    isRunning,
-    inboxOpen,
-    threadApprovalCount,
-    sheetActivityCount,
-    onInboxChange,
-    onResolveApproval,
-    onAnswerQuestion,
-    onAbortThread,
-}: {
-    chat: ChatViewProps;
-    isRunning: boolean;
-    inboxOpen: boolean;
-    threadApprovalCount: number;
-    sheetActivityCount: number;
-    onInboxChange: (open: boolean) => void;
-    onResolveApproval: (payload: ResolveApprovalPayload) => Promise<void>;
-    onAnswerQuestion?: (payload: AnswerQuestionPayload) => Promise<void>;
-    onAbortThread: (threadId: string) => void;
-}) {
+    sessionId,
+    threadId,
+    sidebarOpen,
+    onToggleSidebar,
+    terminalOpen: terminalOpenProp,
+    onToggleTerminal,
+}: ChatHeaderProps) {
+    const { client, openSettings } = useHarness();
+    const state = useHarnessState();
     const { t } = useI18n();
-    const { activeThread, activeProject, connectionState, pendingQuestions = [] } = p;
-    const { copied: copiedPath, copy: markCopiedPath } = useCopyFeedback(1400);
-    const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-    const mobileMenuRef = useRef<HTMLDivElement | null>(null);
+    const runAction = useRunAction();
+    const mobileDetailsRef = useRef<HTMLDetailsElement | null>(null);
 
-    useEffect(() => setMobileMenuOpen(false), [activeThread?.id]);
-    useDismissible(mobileMenuOpen, () => setMobileMenuOpen(false), {
-        ref: mobileMenuRef,
-        event: "pointerdown",
-        escapeCapture: true,
-        preventDefault: false,
-    });
+    const closeMobileMenu = () => {
+        if (mobileDetailsRef.current) mobileDetailsRef.current.open = false;
+    };
 
+    useEffect(() => {
+        closeMobileMenu();
+    }, [sessionId, threadId]);
+
+    useEffect(() => {
+        const onDown = (e: MouseEvent) => {
+            const det = mobileDetailsRef.current;
+            if (det?.open && !det.contains(e.target as Node | null)) det.open = false;
+        };
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key === "Escape" && mobileDetailsRef.current?.open) {
+                e.preventDefault();
+                mobileDetailsRef.current.open = false;
+            }
+        };
+        window.addEventListener("mousedown", onDown);
+        window.addEventListener("keydown", onKey);
+        return () => {
+            window.removeEventListener("mousedown", onDown);
+            window.removeEventListener("keydown", onKey);
+        };
+    }, []);
+
+    const session = sessionId ? state.server.sessions[sessionId] : undefined;
+    const thread = threadId ? state.server.threads[threadId] : undefined;
+    const project = session ? state.server.projects[session.projectId] : undefined;
+    const sheet = session ? selectSessionSheet(state, session.id) : undefined;
+    const ws = session ? selectSessionWorkspace(state, session.id) : undefined;
+    const diffCount = ws?.diff.files.length ?? 0;
+
+    const detailsOpen = state.ui.overlay === "session_details";
+    const inboxOpen = state.ui.overlay === "inbox";
+    const isRunning = thread?.status === "running";
+    const isSubagentView = Boolean(session && thread && thread.id !== session.activeThreadId);
+    const threadPath = thread ? selectThreadPath(state, thread.id) : undefined;
+
+    const sessionPending = session ? selectPendingInteractionsForSession(state, session.id) : [];
+    const totalPending = Object.values(state.server.pendingInteractions).filter(
+        (i) => i.status === "pending",
+    ).length;
+    const hasInboxAttention =
+        totalPending > 0 ||
+        Object.values(state.server.inbox).some((inb) => inb.unread) ||
+        Object.values(state.server.threads).some((th) => th.status === "failed");
+
+    const connState = state.server.connectionState;
+    const reconnect = () => client.connect();
+
+    // Desktop hides hamburger via Shell.module.css; mobile shows ONLY `<` back button.
     const sidebarBtns = (
         <>
             <IconBtn
                 label={t("Open sidebar")}
-                className="mobile-only topbar-sidebar-btn"
-                onClick={p.onToggleMobileSidebar}
+                className={`${shellStyles.topbarMobileOnly} ${shellStyles.topbarSidebarBtn}`}
+                onClick={onToggleSidebar}
             >
-                <Ic.MenuIcon size={16} className="topbar-menu-icon" />
-                <Ic.ChevronLeftIcon size={17} className="topbar-back-icon" />
+                <ChevronLeftIcon size={17} className={shellStyles.topbarBackIcon} />
             </IconBtn>
-            {p.sidebarCollapsed && (
+            {!sidebarOpen && (
                 <IconBtn
                     label={t("Expand sidebar")}
-                    className="desktop-only"
-                    onClick={p.onToggleSidebarCollapse}
+                    className={shellStyles.topbarDesktopOnly}
+                    onClick={onToggleSidebar}
                 >
-                    <Ic.PanelLeftIcon size={16} />
+                    <PanelLeftIcon size={16} />
                 </IconBtn>
             )}
         </>
     );
 
-    const inbox = (
+    const inboxEl = (
         <InboxPopover
-            pendingApprovals={p.pendingApprovals}
-            pendingQuestions={pendingQuestions}
-            threads={p.allThreads}
-            activeThreadId={activeThread?.id}
             open={inboxOpen}
-            onOpenChange={onInboxChange}
-            onResolveApproval={onResolveApproval}
-            onAnswerQuestion={onAnswerQuestion}
-            onSelectThread={p.onSelectThread}
+            onOpenChange={(next) => client.setOverlay(next ? "inbox" : "none")}
+            activeSessionId={session?.id}
+            className={shellStyles.topbarDesktopInbox}
         />
     );
 
-    if (!activeThread) {
+    // Launchpad header (no active session) — ALWAYS shows right-side WorkspaceSheet toggle!
+    if (!session || !thread) {
+        const openLaunchpadSheet = () => {
+            const latest = Object.values(state.server.sessions)
+                .filter((s) => s.lifecycle === "alive")
+                .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+            if (latest) {
+                client.navigate({
+                    view: "chat",
+                    sessionId: latest.id,
+                    ...(latest.activeThreadId ? { threadId: latest.activeThreadId } : {}),
+                });
+                client.openSheetPanel(latest.id, "diff");
+                return;
+            }
+            void runAction(async () => {
+                const scratch = await client.projects.openScratch();
+                const created = await client.sessions.create({ projectId: scratch.id });
+                client.navigate({
+                    view: "chat",
+                    sessionId: created.session.id,
+                    threadId: created.thread.id,
+                });
+                client.openSheetPanel(created.session.id, "files");
+            });
+        };
+
         return (
-            <header className="chat-topbar">
-                <div className="chat-topbar-left">
+            <header className={shellStyles.topbar}>
+                <div className={shellStyles.topbarLeft}>
                     {sidebarBtns}
-                    <span className="topbar-thread-title">{t("New Session")}</span>
+                    <span className={shellStyles.topbarThreadTitle}>{t("New Session")}</span>
+                    <ConnectionStatusPill connectionState={connState} onReconnect={reconnect} />
                 </div>
-                <div className="chat-topbar-right">
-                    {inbox}
+                <div className={shellStyles.topbarRight}>
+                    {inboxEl}
                     <IconBtn
                         label={t("Command palette")}
                         title={t("Command palette (⌘K)")}
-                        onClick={p.onOpenCommandPalette}
+                        onClick={() => client.setOverlay("palette")}
                     >
-                        <Ic.CommandIcon size={15} />
+                        <CommandIcon size={15} />
                     </IconBtn>
                     <IconBtn
                         label={t("Toggle workspace sheet")}
-                        variant={p.sheetOpen ? "secondary" : "ghost"}
-                        onClick={p.onToggleSheet}
+                        title={t("Workspace sheet (Diff, Files, Tools)")}
+                        className={shellStyles.topbarContextBtn}
+                        onClick={openLaunchpadSheet}
                     >
-                        <Ic.PanelRightIcon size={16} />
+                        <PanelRightIcon size={15} />
                     </IconBtn>
                 </div>
             </header>
         );
     }
 
-    const projName = activeProject?.name ?? t("Workspace");
-    const inboxPendingCount = p.pendingApprovals.length + pendingQuestions.length;
-    const hasInboxAttention =
-        inboxPendingCount > 0 ||
-        p.allThreads.some(
-            (th) => th.lifecycle !== "archived" && (th.runState === "failed" || th.unread === true),
-        );
-    const [mobileStatusLabel, mobileStatusDot]: [string, string | undefined] =
-        connectionState !== "connected"
-            ? [
-                  t(connectionState === "disconnected" ? "Offline" : CONN_LABELS[connectionState]),
-                  `status-dot status-dot--${connectionState === "connecting" || connectionState === "reconnecting" ? "waiting" : "failed"}`,
-              ]
+    const projName = project?.name ?? t("Workspace");
+    const workspacePath = thread.workspaceOverride?.path ?? project?.path ?? "";
+    const sheetOpen = Boolean(sheet?.open);
+    const terminalOpen = onToggleTerminal
+        ? Boolean(terminalOpenProp)
+        : Boolean(sheet?.open && sheet.activeTab === "terminal");
+    const sheetActivityCount = diffCount + sessionPending.length;
+
+    const toggleDetails = () => client.setOverlay(detailsOpen ? "none" : "session_details");
+    const toggleTerminal = () => {
+        if (onToggleTerminal) onToggleTerminal();
+        else if (terminalOpen) client.setSheetState(session.id, { open: false });
+        else client.openSheetPanel(session.id, "terminal");
+    };
+    const toggleSheet = () => {
+        if (sheetOpen) client.setSheetState(session.id, { open: false });
+        else {
+            client.openSheetPanel(
+                session.id,
+                sheet?.activeTab && sheet.activeTab !== "launcher" ? sheet.activeTab : "diff",
+            );
+        }
+    };
+    const openProjSettings = () => {
+        if (project) openSettings("general", project.id);
+    };
+
+    const mobileStatusLabel =
+        connState !== "connected"
+            ? t(connState === "disconnected" ? "Offline" : CONN_LABELS[connState])
             : isRunning
-              ? [t("Running..."), "status-dot status-dot--running"]
-              : threadApprovalCount > 0
-                ? [
-                      t("{count} pending", { count: threadApprovalCount }),
-                      "status-dot status-dot--waiting",
-                  ]
-                : [activeThread.target.instance, undefined];
+              ? t("Running...")
+              : sessionPending.length > 0
+                ? t("{count} pending", { count: sessionPending.length })
+                : (project?.instance ?? "local");
 
     const mobileSubInner = (
         <>
-            <span className="topbar-mobile-sub-proj">{projName}</span>
+            <span className={shellStyles.topbarMobileSubProj}>{projName}</span>
             {mobileStatusLabel && (
                 <>
-                    <span className="meta-dot" aria-hidden="true">
-                        ·
-                    </span>
-                    {mobileStatusDot && <span className={mobileStatusDot} aria-hidden="true" />}
-                    <span className="topbar-mobile-sub-status">{mobileStatusLabel}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className={shellStyles.topbarMobileSubStatus}>{mobileStatusLabel}</span>
                 </>
             )}
         </>
     );
 
-    const doCopyPath = () => {
-        (p.onCopyPath ?? copyClip)(activeThread.path);
-        markCopiedPath(activeThread.path);
-    };
-    const toggleDetails = () => {
-        if (!p.detailsOpen) onInboxChange(false);
-        p.onToggleDetails();
-    };
-    const menuItem = (
+    const mobileMenuItem = (
+        key: string,
         icon: ReactNode,
         label: string,
         onClick: () => void,
-        opts?: { active?: boolean; danger?: boolean; badge?: number },
+        opts?: { readonly active?: boolean; readonly danger?: boolean; readonly badge?: number },
     ) => (
         <button
+            key={key}
             type="button"
             role="menuitem"
-            className={`topbar-mobile-menu-item${opts?.active ? " topbar-mobile-menu-item--active" : ""}${opts?.danger ? " topbar-mobile-menu-item--danger" : ""}`}
+            className={`${shellStyles.topbarMobileMenuItem}${opts?.active ? ` ${shellStyles.topbarMobileMenuItemActive}` : ""}${opts?.danger ? ` ${shellStyles.topbarMobileMenuItemDanger}` : ""}`}
             onClick={() => {
-                setMobileMenuOpen(false);
+                closeMobileMenu();
                 onClick();
             }}
         >
             {icon}
-            <span className="topbar-mobile-menu-label">{label}</span>
+            <span className={shellStyles.topbarMobileMenuLabel}>{label}</span>
             {opts?.badge ? (
-                <span className="topbar-mobile-menu-badge tabular-nums">{opts.badge}</span>
+                <span className={shellStyles.topbarMobileMenuBadge}>{opts.badge}</span>
             ) : null}
         </button>
     );
 
     return (
-        <header className="chat-topbar">
-            <div className="chat-topbar-left">
+        <header className={shellStyles.topbar}>
+            <div className={shellStyles.topbarLeft}>
                 {sidebarBtns}
-                {activeProject ? (
+                {project ? (
                     <button
                         type="button"
-                        className="topbar-project-btn"
+                        className={shellStyles.topbarProjectBtn}
                         title={t("Open Project Settings for {name}", { name: projName })}
-                        onClick={() => p.onOpenProjectSettings(activeProject.id, "general")}
+                        onClick={openProjSettings}
                     >
-                        <Monogram name={projName} />
-                        <span className="topbar-project-name">{projName}</span>
+                        <Monogram name={projName} seed={project.id || projName} />
+                        <span className={shellStyles.topbarProjectName}>{projName}</span>
                     </button>
                 ) : (
-                    <span className="topbar-project-monogram-solo">
+                    <span className={shellStyles.topbarProjectSolo}>
                         <Monogram name={projName} />
                     </span>
                 )}
-                <div className="topbar-title-group" title={activeThread.path}>
-                    <span className="topbar-sep" aria-hidden="true">
+
+                <div
+                    className={shellStyles.topbarTitleGroup}
+                    title={workspacePath || session.title}
+                >
+                    <span className={shellStyles.topbarSep} aria-hidden="true">
                         /
                     </span>
-                    <div className="topbar-title-stack">
-                        <span className="topbar-thread-title" dir="auto">
-                            {activeThread.title}
+                    <div className={shellStyles.topbarTitleStack}>
+                        <span className={shellStyles.topbarThreadTitle} dir="auto">
+                            {session.title}
                         </span>
-                        {activeProject ? (
+                        {project ? (
                             <button
                                 type="button"
-                                className="topbar-mobile-sub"
+                                className={shellStyles.topbarMobileSub}
                                 data-testid="topbar-mobile-sub"
                                 title={t("Open Project Settings for {name}", { name: projName })}
-                                onClick={() => p.onOpenProjectSettings(activeProject.id, "general")}
+                                onClick={openProjSettings}
                             >
                                 {mobileSubInner}
                             </button>
                         ) : (
-                            <span className="topbar-mobile-sub" data-testid="topbar-mobile-sub">
+                            <span
+                                className={shellStyles.topbarMobileSub}
+                                data-testid="topbar-mobile-sub"
+                            >
                                 {mobileSubInner}
                             </span>
                         )}
                     </div>
                 </div>
-                <button
-                    type="button"
-                    className="topbar-copy-path-btn"
-                    aria-label={t("Copy path {path}", { path: activeThread.path })}
-                    title={t(copiedPath ? "Copied {path}" : "Copy {path}", {
-                        path: activeThread.path,
-                    })}
-                    onClick={doCopyPath}
-                >
-                    {copiedPath ? <Ic.CheckIcon size={13} /> : <Ic.CopyIcon size={13} />}
-                </button>
+
+                {isSubagentView && (
+                    <>
+                        <span className={chatStyles.threadBadge}>
+                            {thread.displayName || threadPath || thread.segment}
+                        </span>
+                        {session.activeThreadId && (
+                            <Btn
+                                variant="ghost"
+                                onClick={() =>
+                                    client.navigate({
+                                        view: "chat",
+                                        sessionId: session.id,
+                                        threadId: session.activeThreadId!,
+                                    })
+                                }
+                            >
+                                ← {t("Back to main")}
+                            </Btn>
+                        )}
+                    </>
+                )}
+
+                <ConnectionStatusPill connectionState={connState} onReconnect={reconnect} />
             </div>
 
-            <div className="chat-topbar-right">
-                {isRunning && (
-                    <Btn
-                        variant="danger"
-                        className="topbar-stop-btn"
-                        aria-label={t("Stop run")}
-                        icon={<Ic.StopIcon size={11} />}
-                        onClick={() => onAbortThread(activeThread.id)}
-                    >
-                        {t("Stop")}
-                    </Btn>
-                )}
-                {inbox}
+            <div className={shellStyles.topbarRight}>
+                {inboxEl}
+
                 <IconBtn
                     label={t("Command palette")}
                     title={t("Command palette (⌘K)")}
-                    className="topbar-desktop-action"
-                    onClick={p.onOpenCommandPalette}
+                    className={shellStyles.topbarDesktopAction}
+                    onClick={() => client.setOverlay("palette")}
                 >
-                    <Ic.CommandIcon size={15} />
+                    <CommandIcon size={15} />
                 </IconBtn>
+
                 <div
-                    className="topbar-surface-trio"
+                    className={shellStyles.topbarSurfaceTrio}
                     role="toolbar"
                     aria-label={t("Workspace surfaces")}
                 >
                     <IconBtn
                         label={t("Toggle thread details")}
                         title={t("Thread details")}
-                        variant={p.detailsOpen ? "secondary" : "ghost"}
-                        aria-pressed={p.detailsOpen}
+                        variant={detailsOpen ? "secondary" : "ghost"}
+                        aria-pressed={detailsOpen}
                         onClick={toggleDetails}
                     >
-                        <Ic.ListDetailsIcon size={15} />
+                        <ListDetailsIcon size={15} />
                     </IconBtn>
                     <IconBtn
                         label={t("Toggle terminal drawer")}
                         title={t("Terminal drawer")}
-                        variant={p.terminalOpen ? "secondary" : "ghost"}
-                        aria-pressed={p.terminalOpen}
-                        onClick={p.onToggleTerminal}
+                        variant={terminalOpen ? "secondary" : "ghost"}
+                        aria-pressed={terminalOpen}
+                        onClick={toggleTerminal}
                     >
-                        <Ic.PanelBottomIcon size={15} />
+                        <PanelBottomIcon size={15} />
                     </IconBtn>
                     <IconBtn
                         label={t("Toggle workspace sheet")}
                         title={t("Workspace sheet (Diff, Files, Tools)")}
-                        variant={p.sheetOpen ? "secondary" : "ghost"}
-                        className="topbar-context-btn"
-                        aria-pressed={p.sheetOpen}
-                        onClick={p.onToggleSheet}
+                        variant={sheetOpen ? "secondary" : "ghost"}
+                        className={shellStyles.topbarContextBtn}
+                        aria-pressed={sheetOpen}
+                        onClick={toggleSheet}
                     >
-                        <Ic.PanelRightIcon size={15} />
-                        {p.diffFiles.length > 0 && (
-                            <span className="topbar-diff-dot" aria-hidden="true" />
+                        <PanelRightIcon size={15} />
+                        {diffCount > 0 && (
+                            <span className={shellStyles.topbarDiffDot} aria-hidden="true" />
                         )}
                     </IconBtn>
                 </div>
-                <div className="topbar-mobile-actions">
+
+                {/* Mobile controls (0 useState via native <details>) */}
+                <div className={shellStyles.topbarMobileActions}>
                     <button
                         type="button"
-                        className={`topbar-mobile-sheet-pill${p.sheetOpen ? " topbar-mobile-sheet-pill--active" : ""}`}
+                        className={`${shellStyles.topbarMobileSheetPill}${sheetOpen ? ` ${shellStyles.topbarMobileSheetPillActive}` : ""}`}
                         data-testid="mobile-sheet-pill"
-                        aria-label={t("Workspace activity")}
-                        aria-pressed={p.sheetOpen}
-                        onClick={p.onToggleSheet}
+                        aria-label={t("Workspace sheet")}
+                        aria-pressed={sheetOpen}
+                        onClick={toggleSheet}
                     >
-                        <Ic.LayersIcon size={15} />
+                        <LayersIcon size={15} />
                         {sheetActivityCount > 0 && (
-                            <span className="topbar-mobile-sheet-count tabular-nums">
-                                {sheetActivityCount > 99 ? "99+" : sheetActivityCount}
-                            </span>
+                            <span>{sheetActivityCount > 99 ? "99+" : sheetActivityCount}</span>
                         )}
                     </button>
-                    <div ref={mobileMenuRef} className="topbar-mobile-more-wrap">
-                        <button
-                            type="button"
-                            className={`topbar-mobile-more-btn${mobileMenuOpen ? " topbar-mobile-more-btn--open" : ""}`}
+
+                    <details ref={mobileDetailsRef} style={{ position: "relative" }}>
+                        <summary
+                            className={`h-btn h-btn-ghost h-icon-btn ${shellStyles.topbarMobileMoreBtn}`}
+                            style={{ listStyle: "none", position: "relative" }}
                             data-testid="mobile-header-more-btn"
-                            aria-label={t("More options")}
-                            aria-expanded={mobileMenuOpen}
-                            aria-haspopup="menu"
-                            onClick={() => setMobileMenuOpen((prev) => !prev)}
+                            aria-label={t("Details")}
                         >
-                            <Ic.MoreVerticalIcon size={16} />
+                            <MoreVerticalIcon size={16} />
                             {hasInboxAttention && (
                                 <span
-                                    className={`topbar-mobile-attention-dot${inboxPendingCount > 0 ? " topbar-mobile-attention-dot--pending" : ""}`}
+                                    className={`${shellStyles.topbarMobileAttentionDot}${totalPending > 0 ? ` ${shellStyles.topbarMobileAttentionDotPending}` : ""}`}
                                     aria-hidden="true"
                                 />
                             )}
-                        </button>
-                        {mobileMenuOpen && (
-                            <div
-                                className="topbar-mobile-menu"
-                                role="menu"
-                                aria-label={t("More options")}
-                                data-testid="mobile-header-menu"
-                            >
-                                {menuItem(
-                                    <Ic.ShieldAlertIcon size={14} />,
-                                    t("Inbox"),
-                                    () => onInboxChange(!inboxOpen),
-                                    {
-                                        badge: inboxPendingCount,
-                                    },
-                                )}
-                                {menuItem(
-                                    <Ic.ListDetailsIcon size={14} />,
-                                    t("Thread details"),
-                                    toggleDetails,
-                                    {
-                                        active: p.detailsOpen,
-                                    },
-                                )}
-                                {menuItem(
-                                    <Ic.PanelBottomIcon size={14} />,
-                                    t("Terminal drawer"),
-                                    p.onToggleTerminal,
-                                    {
-                                        active: p.terminalOpen,
-                                    },
-                                )}
-                                {menuItem(
-                                    <Ic.CommandIcon size={14} />,
-                                    t("Command palette"),
-                                    p.onOpenCommandPalette,
-                                )}
-                                <div className="topbar-mobile-menu-divider" />
-                                {menuItem(
-                                    copiedPath ? (
-                                        <Ic.CheckIcon size={14} />
-                                    ) : (
-                                        <Ic.CopyIcon size={14} />
-                                    ),
-                                    t(copiedPath ? "Copied" : "Copy Path"),
-                                    doCopyPath,
-                                )}
-                                {activeProject &&
-                                    menuItem(
-                                        <Ic.SettingsIcon size={14} />,
+                        </summary>
+                        <div
+                            role="menu"
+                            aria-label={t("Details")}
+                            data-testid="mobile-header-menu"
+                            className={`h-popover ${shellStyles.topbarMobileMenu}`}
+                            style={{ position: "absolute", top: "calc(100% + 6px)", right: 0 }}
+                        >
+                            {mobileMenuItem(
+                                "inbox",
+                                <ShieldAlertIcon size={14} />,
+                                t("Inbox"),
+                                () => client.setOverlay(inboxOpen ? "none" : "inbox"),
+                                { badge: totalPending },
+                            )}
+                            {mobileMenuItem(
+                                "details",
+                                <ListDetailsIcon size={14} />,
+                                t("Thread details"),
+                                toggleDetails,
+                                { active: detailsOpen },
+                            )}
+                            {mobileMenuItem(
+                                "terminal",
+                                <PanelBottomIcon size={14} />,
+                                t("Terminal drawer"),
+                                toggleTerminal,
+                                { active: terminalOpen },
+                            )}
+                            {mobileMenuItem(
+                                "palette",
+                                <CommandIcon size={14} />,
+                                t("Command palette"),
+                                () => client.setOverlay("palette"),
+                            )}
+                            {project && (
+                                <>
+                                    <div className={shellStyles.topbarMobileMenuDivider} />
+                                    {mobileMenuItem(
+                                        "proj",
+                                        <SettingsIcon size={14} />,
                                         t("Project Settings"),
-                                        () => p.onOpenProjectSettings(activeProject.id, "general"),
+                                        openProjSettings,
                                     )}
-                                {isRunning && (
-                                    <>
-                                        <div className="topbar-mobile-menu-divider" />
-                                        {menuItem(
-                                            <Ic.StopIcon size={13} />,
-                                            t("Stop run"),
-                                            () => onAbortThread(activeThread.id),
-                                            { danger: true },
-                                        )}
-                                    </>
-                                )}
-                            </div>
-                        )}
-                    </div>
+                                </>
+                            )}
+                        </div>
+                    </details>
                 </div>
             </div>
         </header>

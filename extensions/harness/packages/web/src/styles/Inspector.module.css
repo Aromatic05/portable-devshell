@@ -1,0 +1,742 @@
+/* ─── Multi-Tab Keep-Alive WorkspaceSheet ─────────────────────────────────── */
+.sheet,
+.sheetBody,
+.panelHost,
+.flexColFill,
+.subagentsViewer,
+.subagentsDrawer {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+}
+.sheet {
+    height: 100%;
+    width: 100%;
+    background: var(--bg-panel);
+}
+.sheetBody {
+    position: relative;
+}
+.panelHidden {
+    display: none;
+}
+.sheetHeader {
+    height: var(--topbar-height);
+    padding: 0 8px;
+    border-bottom: 1px solid var(--border-hairline);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-shrink: 0;
+}
+.tabStrip {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    overflow-x: auto;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+.tabBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 8px;
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+.tabBtn:hover,
+.tabClose:hover,
+.fileRowWrap:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+.tabBtnActive {
+    background: var(--bg-active);
+    color: var(--text-primary);
+    font-weight: 500;
+}
+.tabClose {
+    width: 16px;
+    height: 16px;
+    border-radius: var(--radius-xs);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
+}
+.sheetHeaderActions,
+.inlineActions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+/* Launcher List */
+.launcherWrap {
+    padding: 18px 16px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.launcherTitle {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-muted);
+}
+.launcherList {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.launcherItem {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    padding: 9px 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    font-size: 12.5px;
+    text-align: left;
+    transition:
+        border-color 120ms ease,
+        background 120ms ease;
+}
+.launcherItem:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+}
+.launcherItemLeft {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+.launcherKbd {
+    padding: 1px 5px;
+    border-radius: 4px;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-surface);
+    font: 10.5px/1.3 var(--font-mono);
+    color: var(--text-secondary);
+    flex-shrink: 0;
+}
+
+/* ─── Shared Inspector Primitives ─────────────────────────────────────────── */
+.flex1 {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+}
+.colFlex1 {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-width: 0;
+}
+.colGap4 {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.rowBetween {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+}
+.rowLeft,
+.rowGap6 {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+.panelHead,
+.toolbar,
+.diffTabs,
+.fileViewerHeader {
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--border-hairline);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+}
+.panelHead,
+.fileViewerHeader {
+    background: var(--bg-surface);
+}
+.toolbar {
+    justify-content: flex-start;
+    gap: 6px;
+}
+.scrollArea {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 8px 10px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.title12 {
+    font-size: 12px;
+    font-weight: 600;
+}
+.text115 {
+    font-size: 11.5px;
+}
+.muted11 {
+    font-size: 11px;
+    color: var(--text-muted);
+}
+.muted105 {
+    font-size: 10.5px;
+    color: var(--text-muted);
+}
+.textRose {
+    color: var(--accent-rose-text);
+}
+.mono {
+    font-family: var(--font-mono);
+}
+.tabularNums {
+    font-variant-numeric: tabular-nums;
+}
+.ellipsis,
+.diffFilePath {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+}
+.metaLine {
+    font-size: 11px;
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+.sectionSubhead {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+    padding: 4px 2px;
+}
+.emptyPanelState {
+    padding: 28px 16px;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 12.5px;
+}
+.spinner {
+    width: 13px;
+    height: 13px;
+    border-radius: var(--radius-full);
+    border: 2px solid var(--border-subtle);
+    border-top-color: var(--accent-blue);
+    animation: inspSpin 720ms linear infinite;
+    display: inline-block;
+    flex-shrink: 0;
+}
+@keyframes inspSpin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+.codeSurface {
+    background: var(--bg-code);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-sm);
+    font: 12px/1.5 var(--font-mono);
+    padding: 8px 10px;
+    overflow: auto;
+}
+
+/* ─── DiffPanel & WorkspaceFilesTab ───────────────────────────────────────── */
+.diffCommitBar {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border-hairline);
+    background: var(--bg-surface);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex-shrink: 0;
+}
+.diffCard {
+    flex-shrink: 0;
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-sm);
+    background: var(--bg-card);
+    overflow: hidden;
+}
+.diffFileHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 32px;
+    padding: 5px 10px;
+    background: var(--bg-surface);
+    font: 12px var(--font-mono);
+    flex-shrink: 0;
+}
+.diffFileHeaderOpen {
+    border-bottom: 1px solid var(--border-hairline);
+}
+.diffFilePath {
+    flex: 1 1 auto;
+}
+.diffStatAdd {
+    color: var(--diff-add-text);
+    font: 11px var(--font-mono);
+}
+.diffStatDel {
+    color: var(--diff-del-text);
+    font: 11px var(--font-mono);
+}
+.diffLines {
+    font: 11.5px/1.48 var(--font-mono);
+    overflow-x: auto;
+    background: var(--bg-code);
+    flex-shrink: 0;
+}
+.diffLine {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 1px 8px;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+.diffGutter,
+.diffSplitNum {
+    width: 34px;
+    text-align: right;
+    color: var(--text-muted);
+    user-select: none;
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
+}
+.diffAdd {
+    background: var(--diff-add-bg);
+    color: var(--diff-add-text);
+}
+.diffDel {
+    background: var(--diff-del-bg);
+    color: var(--diff-del-text);
+}
+.diffHunk {
+    color: var(--accent-blue-text);
+    background: var(--accent-blue-soft);
+}
+.diffSplitTable {
+    width: 100%;
+    border-collapse: collapse;
+    font: 11.5px var(--font-mono);
+    background: var(--bg-code);
+    table-layout: fixed;
+}
+.diffSplitTable td {
+    padding: 1px 6px;
+    vertical-align: top;
+    white-space: pre-wrap;
+    word-break: break-word;
+    border-right: 1px solid var(--border-hairline);
+}
+.commentBox {
+    margin: 6px 10px;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    font-size: 12.5px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.filesHead {
+    flex-wrap: nowrap;
+}
+.filesBreadcrumbs {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: 1 1 0;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+.filesBreadcrumbs::-webkit-scrollbar {
+    display: none;
+}
+.filesCrumb {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+.filesCrumbBtn {
+    padding: 2px 4px;
+    border-radius: var(--radius-xs);
+    color: var(--text-secondary);
+    white-space: nowrap;
+    flex-shrink: 0;
+    text-align: left;
+}
+.filesCrumbBtn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+.filesCrumbCurrent {
+    color: var(--text-primary);
+    font-weight: 500;
+}
+.fileList {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+.fileRowWrap {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    border-radius: var(--radius-xs);
+    min-width: 0;
+    padding-right: 2px;
+}
+.fileRow {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 6px;
+    border-radius: var(--radius-xs);
+    font-size: 12px;
+    color: var(--text-secondary);
+    text-align: left;
+    min-width: 0;
+}
+.fileRowWrap:hover .fileRow {
+    color: var(--text-primary);
+}
+.fileRowAction {
+    display: inline-flex;
+    flex-shrink: 0;
+    opacity: 0;
+    transition: opacity 110ms ease;
+}
+.fileRowWrap:hover .fileRowAction,
+.fileRowWrap:focus-within .fileRowAction {
+    opacity: 1;
+}
+.sidechatChipActive,
+.subagentRowActive {
+    background: var(--accent-blue-soft);
+    border-color: var(--accent-blue-border);
+    color: var(--accent-blue-text);
+}
+.fileViewerHeader {
+    font: 12px var(--font-mono);
+    flex-wrap: nowrap;
+}
+.fileEditor {
+    flex: 1 1 auto;
+    width: 100%;
+    min-height: 0;
+    border: none;
+    outline: none;
+    resize: none;
+    padding: 10px 12px;
+    background: var(--bg-code);
+    color: var(--text-primary);
+    font: 12px/1.55 var(--font-mono);
+    tab-size: 4;
+}
+
+/* ─── SubagentsPanel, EdgeTerminalTab, Browser & Devices ──────────────────── */
+.subagentsChipBar,
+.terminalScriptsBar {
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border-hairline);
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    overflow-x: auto;
+    flex-shrink: 0;
+}
+.terminalScriptsBar {
+    background: var(--bg-surface);
+}
+.sidechatHead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 12px 6px;
+    flex-shrink: 0;
+}
+.sidechatTitle {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+.sidechatStatusBar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 12px 8px;
+    font-size: 12px;
+    color: var(--text-muted);
+    flex-shrink: 0;
+}
+.sidechatEmpty {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 24px 16px;
+    text-align: center;
+    font-size: 12.5px;
+    color: var(--text-muted);
+}
+.sidechatChip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 8px;
+    border-radius: var(--radius-full);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-surface);
+    font-size: 11.5px;
+    white-space: nowrap;
+}
+.subagentsCardList {
+    padding: 8px 10px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+.subagentRow,
+.deviceRow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 7px 9px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-card);
+}
+.subagentBtn {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex: 1 1 auto;
+    min-width: 0;
+    text-align: left;
+}
+.subagentsDivider {
+    height: 5px;
+    cursor: row-resize;
+    border-top: 1px solid var(--border-hairline);
+    border-bottom: 1px solid var(--border-hairline);
+    background: var(--bg-surface);
+    flex-shrink: 0;
+}
+
+.terminalDrawer {
+    position: relative;
+    flex: 0 0 auto;
+    min-height: 130px;
+    border-top: 1px solid var(--border-strong);
+    background: var(--bg-code);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+.terminalResizeHandle {
+    position: absolute;
+    top: -3px;
+    left: 0;
+    right: 0;
+    height: 7px;
+    cursor: row-resize;
+    z-index: var(--z-sticky);
+    touch-action: none;
+}
+.terminalResizeHandle:hover {
+    background: var(--accent-blue-soft);
+}
+.terminalPane {
+    background: var(--bg-code);
+}
+.terminalHead {
+    flex-wrap: nowrap;
+}
+.terminalHeadLeft {
+    flex: 1 1 0;
+    overflow: hidden;
+}
+.terminalHeadLeft > :not(.ellipsis) {
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+.terminalHost {
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+    padding: 4px 6px;
+    background: var(--bg-code);
+    overflow: hidden;
+}
+.terminalNotice {
+    padding: 10px 12px;
+    font-size: 12.5px;
+    color: var(--accent-amber-text);
+    background: var(--accent-amber-soft);
+    border-bottom: 1px solid var(--accent-amber-border);
+}
+.terminalScriptsLabel {
+    font-size: 11px;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+.terminalScriptOutput {
+    border-top: 1px solid var(--border-hairline);
+    background: var(--bg-card);
+    padding: 8px 10px;
+    max-height: 200px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex-shrink: 0;
+}
+.terminalScriptPre {
+    margin: 0;
+    overflow: auto;
+    font: 11.5px var(--font-mono);
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+.browserFrame {
+    flex: 1 1 auto;
+    width: 100%;
+    min-height: 0;
+    border: none;
+    background: #fff;
+}
+.fileTabBar,
+.termTabBar {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px 6px;
+    border-bottom: 1px solid var(--border-hairline);
+    background: var(--bg-surface);
+    overflow-x: auto;
+    flex-shrink: 0;
+}
+.fileTab,
+.termTab {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    padding: 0 7px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 11.5px;
+    white-space: nowrap;
+    cursor: pointer;
+}
+.fileTab:hover,
+.termTab:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+.fileTabActive,
+.termTabActive {
+    background: var(--bg-card);
+    border-color: var(--border-hairline);
+    color: var(--text-primary);
+    font-weight: 500;
+}
+.fileTabClose {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    border: none;
+    border-radius: 3px;
+    background: transparent;
+    color: inherit;
+    opacity: 0.65;
+    cursor: pointer;
+    padding: 0;
+}
+.fileTabClose:hover {
+    opacity: 1;
+    background: var(--bg-hover);
+}
+.fileDirtyDot {
+    color: var(--accent-amber-text);
+    font-size: 9px;
+    line-height: 1;
+}
+.fileCodeWrap {
+    position: relative;
+    flex: 1 1 0;
+    min-height: 0;
+    overflow: auto;
+}
+.fileLineHighlight {
+    position: absolute;
+    left: 0;
+    right: 0;
+    background: var(--accent-amber-soft);
+    border-left: 2px solid var(--accent-amber-text);
+    pointer-events: none;
+}
+.fileSearchSnippet {
+    display: block;
+    font-size: 11px;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}

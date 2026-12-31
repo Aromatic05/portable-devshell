@@ -1,103 +1,116 @@
-import type { JsonObject } from "@portable-devshell/harness-contracts";
+import { Errors } from "@portable-devshell/shared";
+
+export { isAbortError } from "@portable-devshell/harness-contracts";
 
 export class ControlOfflineError extends Error {
     readonly code = "control.offline";
     readonly retryable = true;
 
-    constructor(
-        message = "DevShell Control is offline or unreachable; harness-daemon can continue in standalone mode.",
-        options?: { cause?: unknown },
-    ) {
+    constructor(message = "DevShell Control is offline or unreachable.", options?: ErrorOptions) {
         super(message, options);
         this.name = "ControlOfflineError";
     }
 }
 
-export class InstanceAccessDeniedError extends Error {
-    readonly code = "bridge.instanceAccessDenied";
-    constructor(message = "Unknown or unavailable instance.") {
-        super(message);
-        this.name = "InstanceAccessDeniedError";
-    }
-}
-
 export class ToolUnavailableError extends Error {
     readonly code = "bridge.toolUnavailable";
+
     constructor(toolName: string) {
-        super(`Unknown or unavailable bridge tool: ${toolName}`);
+        super(`DevShell tool "${toolName}" is not available in this session.`);
         this.name = "ToolUnavailableError";
     }
 }
 
+export class InstanceAccessDeniedError extends Error {
+    readonly code = "bridge.instanceAccessDenied";
+
+    constructor(instance?: string) {
+        super(
+            instance
+                ? `Access to DevShell instance "${instance}" is not allowed in this session.`
+                : "Access to the requested DevShell instance is not allowed in this session.",
+        );
+        this.name = "InstanceAccessDeniedError";
+    }
+}
+
 const OFFLINE_ERROR_CODES = new Set([
-    "ENOENT",
-    "ECONNREFUSED",
-    "EPIPE",
-    "ECONNRESET",
-    "EHOSTUNREACH",
-    "ENETUNREACH",
     "control.notRunning",
     "control.offline",
+    "ENOENT",
+    "ECONNREFUSED",
+    "ECONNRESET",
+    "EPIPE",
+    "ETIMEDOUT",
+    "ENETUNREACH",
+    "EHOSTUNREACH",
 ]);
 
 export function isControlOfflineError(error: unknown): boolean {
     if (error instanceof ControlOfflineError) return true;
-    let cur: unknown = error;
-    for (let i = 0; i < 5 && typeof cur === "object" && cur !== null; i += 1) {
-        const code = "code" in cur ? String((cur as { code?: unknown }).code) : undefined;
-        if (code !== undefined && OFFLINE_ERROR_CODES.has(code)) return true;
-        cur = "cause" in cur ? (cur as { cause?: unknown }).cause : undefined;
+    if (typeof error !== "object" || error === null) return false;
+    const candidate = error as { code?: unknown; message?: unknown; cause?: unknown };
+    if (typeof candidate.code === "string" && OFFLINE_ERROR_CODES.has(candidate.code)) {
+        return true;
+    }
+    if (
+        typeof candidate.message === "string" &&
+        /(Control server is not running|Endpoint closed|transport closed|WebSocket connection failed|ECONNREFUSED|ENOENT)/iu.test(
+            candidate.message,
+        )
+    ) {
+        return true;
+    }
+    if (candidate.cause !== undefined && candidate.cause !== error) {
+        return isControlOfflineError(candidate.cause);
     }
     return false;
 }
 
-export const isAbortError = (error: unknown, signal?: AbortSignal): boolean =>
-    Boolean(signal?.aborted) ||
-    (error instanceof Error && (error.name === "AbortError" || error.message === "Aborted"));
-
-export function isInstanceNotReadyError(error: unknown): boolean {
-    if (typeof error !== "object" || error === null) return false;
-    const code = "code" in error ? (error as { code?: unknown }).code : undefined;
-    return code === "core.instanceNotReady" || code === "mcp.instanceNotReady";
-}
-
-export const isJsonObject = (value: unknown): value is JsonObject =>
-    typeof value === "object" && value !== null && !Array.isArray(value);
-
-export function compactProps<T extends Record<string, unknown>>(obj: T): Partial<T> {
-    const out: Partial<T> = {};
-    for (const key of Object.keys(obj) as Array<keyof T>) {
-        if (obj[key] !== undefined) out[key] = obj[key];
-    }
-    return out;
-}
-
-export async function waitForValueOrAbort<T>(
-    promise: Promise<T>,
-    signal?: AbortSignal,
-): Promise<T> {
-    if (!signal) return await promise;
+export async function waitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (!signal) return promise;
     signal.throwIfAborted();
-    let onAbort: (() => void) | undefined;
-    const abortPromise = new Promise<never>((_, reject) => {
-        onAbort = () => reject(signal.reason ?? new Error("Aborted"));
+    return await new Promise<T>((resolve, reject) => {
+        let settled = false;
+        const onAbort = () => {
+            if (settled) return;
+            settled = true;
+            reject(Errors.abort(signal, "Operation aborted."));
+        };
         signal.addEventListener("abort", onAbort, { once: true });
+        promise.then(
+            (value) => {
+                if (settled) return;
+                settled = true;
+                signal.removeEventListener("abort", onAbort);
+                resolve(value);
+            },
+            (err) => {
+                if (settled) return;
+                settled = true;
+                signal.removeEventListener("abort", onAbort);
+                reject(err);
+            },
+        );
     });
-    try {
-        return await Promise.race([promise, abortPromise]);
-    } finally {
-        if (onAbort) signal.removeEventListener("abort", onAbort);
-    }
 }
 
-export async function waitWithTimeout(promise: Promise<unknown>, timeoutMs: number): Promise<void> {
+export async function waitWithTimeout<T>(
+    promise: Promise<T>,
+    timeoutMs: number,
+): Promise<T | undefined> {
+    if (timeoutMs <= 0) return promise;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeoutPromise = new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, timeoutMs);
-        timer.unref?.();
-    });
     try {
-        await Promise.race([promise.catch(() => undefined), timeoutPromise]);
+        return await Promise.race([
+            promise,
+            new Promise<undefined>((resolve) => {
+                timer = setTimeout(() => resolve(undefined), timeoutMs);
+                timer.unref?.();
+            }),
+        ]);
+    } catch {
+        return undefined;
     } finally {
         if (timer !== undefined) clearTimeout(timer);
     }

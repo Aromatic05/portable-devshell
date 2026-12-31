@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <symbol id="StarIcon" viewBox="0 0 24 24"><path d="M12 3.2L14.7 8.7L20.8 9.6L16.4 13.9L17.4 20L12 17.1L6.6 20L7.6 13.9L3.2 9.6L9.3 8.7L12 3.2Z"/></symbol>
+  <symbol id="StarFilledIcon" viewBox="0 0 24 24"><path d="M12 3.2L14.7 8.7L20.8 9.6L16.4 13.9L17.4 20L12 17.1L6.6 20L7.6 13.9L3.2 9.6L9.3 8.7L12 3.2Z" fill="currentColor"/></symbol>
+  <symbol id="SettingsIcon" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="SearchIcon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7.2"/><path d="M20 20L16.2 16.2"/></symbol>
+  <symbol id="PlusIcon" viewBox="0 0 24 24"><path d="M12 5V19M5 12H19"/></symbol>
+  <symbol id="SunIcon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5V4.5M12 19.5V21.5M4.93 4.93L6.34 6.34M17.66 17.66L19.07 19.07M2.5 12H4.5M19.5 12H21.5M4.93 19.07L6.34 17.66M17.66 6.34L19.07 4.93"/></symbol>
+  <symbol id="MoonIcon" viewBox="0 0 24 24"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z"/></symbol>
+  <symbol id="ChevronLeftIcon" viewBox="0 0 24 24"><path d="M15 6L9 12L15 18"/></symbol>
+  <symbol id="ChevronRightIcon" viewBox="0 0 24 24"><path d="M9 6L15 12L9 18"/></symbol>
+  <symbol id="ChevronDownIcon" viewBox="0 0 24 24"><path d="M6 9L12 15L18 9"/></symbol>
+  <symbol id="ChevronUpIcon" viewBox="0 0 24 24"><path d="M6 15L12 9L18 15"/></symbol>
+  <symbol id="GitBranchIcon" viewBox="0 0 24 24"><circle cx="6" cy="5.5" r="2.5"/><circle cx="6" cy="18.5" r="2.5"/><circle cx="18" cy="8.5" r="2.5"/><path d="M6 8V16M18 11C18 14.5 14.5 15.5 6 15.5"/></symbol>
+  <symbol id="TerminalIcon" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="2.5"/><path d="M6.5 9.5L10 12.5L6.5 15.5M12.5 15.5H17.5"/></symbol>
+  <symbol id="CheckIcon" viewBox="0 0 24 24"><path d="M4.5 12.5L9.5 17.5L19.5 6.5"/></symbol>
+  <symbol id="XIcon" viewBox="0 0 24 24"><path d="M6 6L18 18M18 6L6 18"/></symbol>
+  <symbol id="ShieldIcon" viewBox="0 0 24 24"><path d="M12 2.8L19.5 5.6V11.6C19.5 16.4 16.3 19.8 12 21.3C7.7 19.8 4.5 16.4 4.5 11.6V5.6L12 2.8Z"/></symbol>
+  <symbol id="ShieldAlertIcon" viewBox="0 0 24 24"><path d="M12 2.8L19.5 5.6V11.6C19.5 16.4 16.3 19.8 12 21.3C7.7 19.8 4.5 16.4 4.5 11.6V5.6L12 2.8ZM12 8.2V12.8M12 16.1V16.3"/></symbol>
+  <symbol id="SparklesIcon" viewBox="0 0 24 24"><path d="M12 3L14.1 9.1L20.2 11.2L14.1 13.3L12 19.4L9.9 13.3L3.8 11.2L9.9 9.1L12 3ZM19 3.5V6.5M17.5 5H20.5"/></symbol>
+  <symbol id="SendIcon" viewBox="0 0 24 24"><path d="M21 3L11 13M21 3L14.5 21L11 13L3 9.5L21 3Z"/></symbol>
+  <symbol id="ArrowLeftIcon" viewBox="0 0 24 24"><path d="M19 12H5M11 6L5 12L11 18"/></symbol>
+  <symbol id="ArrowLeftRightIcon" viewBox="0 0 24 24"><path d="M20 8H4M16 4L20 8L16 12M4 16H20M8 12L4 16L8 20"/></symbol>
+  <symbol id="ArrowUpIcon" viewBox="0 0 24 24"><path d="M12 19V5M6 11L12 5L18 11"/></symbol>
+  <symbol id="ArrowDownIcon" viewBox="0 0 24 24"><path d="M12 5V19M6 13L12 19L18 13"/></symbol>
+  <symbol id="StopIcon" viewBox="0 0 24 24"><rect x="5.5" y="5.5" width="13" height="13" rx="2" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="PlayIcon" viewBox="0 0 24 24"><path d="M6.5 4.8L19 12L6.5 19.2V4.8Z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="PanelLeftIcon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4V20"/></symbol>
+  <symbol id="PanelRightIcon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M15 4V20"/></symbol>
+  <symbol id="PanelBottomIcon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 15H21"/></symbol>
+  <symbol id="ListDetailsIcon" viewBox="0 0 24 24"><path d="M4 6.5H20M4 12H16M4 17.5H12"/></symbol>
+  <symbol id="MaximizeIcon" viewBox="0 0 24 24"><path d="M15 4H20V9M9 20H4V15M20 4L14 10M4 20L10 14"/></symbol>
+  <symbol id="EditSquareIcon" viewBox="0 0 24 24"><path d="M13 4H6C4.9 4 4 4.9 4 6V18C4 19.1 4.9 20 6 20H18C19.1 20 20 19.1 20 18V11M17.5 3.5L20.5 6.5L12 15H9V12L17.5 3.5Z"/></symbol>
+  <symbol id="FilterIcon" viewBox="0 0 24 24"><path d="M3.5 5H20.5L14 12.5V18.5L10 20.5V12.5L3.5 5Z"/></symbol>
+  <symbol id="GlobeIcon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.5 12H20.5M12 3C14.8 5.8 14.8 18.2 12 21M12 3C9.2 5.8 9.2 18.2 12 21"/></symbol>
+  <symbol id="SmartphoneIcon" viewBox="0 0 24 24"><rect x="6" y="2.8" width="12" height="18.4" rx="2.4"/><path d="M11 18H13"/></symbol>
+  <symbol id="MoreHorizontalIcon" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.4" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="MoreVerticalIcon" viewBox="0 0 24 24"><circle cx="12" cy="5.5" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="18.5" r="1.4" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="LayersIcon" viewBox="0 0 24 24"><path d="M12 3L3 8L12 13L21 8L12 3Z"/><path d="M3 13L12 18L21 13"/><path d="M3 17.5L12 22.5L21 17.5"/></symbol>
+  <symbol id="PinIcon" viewBox="0 0 24 24"><path d="M8.5 3.5H15.5L14.2 9.5L17 12.5V14H12.5V20.5H11.5V14H7V12.5L9.8 9.5L8.5 3.5Z"/></symbol>
+  <symbol id="PaperclipIcon" viewBox="0 0 24 24"><path d="M21 11.5L11.8 20.7A5.5 5.5 0 0 1 4 12.9L13.2 3.7A3.6 3.6 0 0 1 18.3 8.8L9.1 18A1.8 1.8 0 0 1 6.5 15.5L15 7"/></symbol>
+  <symbol id="CommandIcon" viewBox="0 0 24 24"><path d="M9 9H6.5A2.5 2.5 0 1 1 9 6.5V17.5A2.5 2.5 0 1 1 6.5 15H17.5A2.5 2.5 0 1 1 15 17.5V6.5A2.5 2.5 0 1 1 17.5 9H9Z"/></symbol>
+  <symbol id="MonitorIcon" viewBox="0 0 24 24"><rect x="2.8" y="3.8" width="18.4" height="12.2" rx="2"/><path d="M8.5 20.2H15.5M12 16V20.2"/></symbol>
+  <symbol id="LockIcon" viewBox="0 0 24 24"><rect x="4.8" y="10.5" width="14.4" height="9.8" rx="2.2"/><path d="M8 10.5V7.8a4 4 0 0 1 8 0v2.7"/></symbol>
+  <symbol id="RotateCcwIcon" viewBox="0 0 24 24"><path d="M4 12A8 8 0 1 0 6.5 6.2M4 4V8H8"/></symbol>
+  <symbol id="BotIcon" viewBox="0 0 24 24"><rect x="3.5" y="7" width="17" height="12.5" rx="3"/><path d="M12 3V7M8.5 12.5V12.8M15.5 12.5V12.8M9 16H15"/></symbol>
+  <symbol id="FolderIcon" viewBox="0 0 24 24"><path d="M3 6.5C3 5.4 3.9 4.5 5 4.5H9.2L11.2 6.8H19C20.1 6.8 21 7.7 21 8.8V17.5C21 18.6 20.1 19.5 19 19.5H5C3.9 19.5 3 18.6 3 17.5V6.5Z"/></symbol>
+  <symbol id="FolderPlusIcon" viewBox="0 0 24 24"><path d="M3 6.5C3 5.4 3.9 4.5 5 4.5H9.2L11.2 6.8H19C20.1 6.8 21 7.7 21 8.8V17.5C21 18.6 20.1 19.5 19 19.5H5C3.9 19.5 3 18.6 3 17.5V6.5ZM12 10.5V16M9.25 13.25H14.75"/></symbol>
+  <symbol id="ZapIcon" viewBox="0 0 24 24"><path d="M13 2.5L4.5 13.5H11.5L10.5 21.5L19.5 10.5H12.5L13 2.5Z"/></symbol>
+  <symbol id="LinkIcon" viewBox="0 0 24 24"><path d="M10 13.5a4.5 4.5 0 0 0 6.4 0l2.6-2.6a4.5 4.5 0 0 0-6.4-6.4l-1.5 1.5M14 10.5a4.5 4.5 0 0 0-6.4 0l-2.6 2.6a4.5 4.5 0 0 0 6.4 6.4l1.5-1.5"/></symbol>
+  <symbol id="FileIcon" viewBox="0 0 24 24"><path d="M6 3H14L19 8V20C19 20.6 18.6 21 18 21H6C5.4 21 5 20.6 5 20V4C5 3.4 5.4 3 6 3ZM14 3V8H19"/></symbol>
+  <symbol id="FileDiffIcon" viewBox="0 0 24 24"><path d="M6 3H14L19 8V20C19 20.6 18.6 21 18 21H6C5.4 21 5 20.6 5 20V4C5 3.4 5.4 3 6 3ZM12 10V14.5M9.75 12.25H14.25M9.75 17.25H14.25"/></symbol>
+  <symbol id="UsersIcon" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M3 19.5C3 16.2 5.7 14 9 14C12.3 14 15 16.2 15 19.5"/><circle cx="16.8" cy="9" r="2.3"/><path d="M16.8 14C19.3 14 21 15.6 21 18.5"/></symbol>
+  <symbol id="BrainIcon" viewBox="0 0 24 24"><path d="M9.5 4.2A3.2 3.2 0 0 0 5 7.4A3.1 3.1 0 0 0 4 13.2A3.4 3.4 0 0 0 8.2 18.8H12V4.2A2.6 2.6 0 0 0 9.5 4.2ZM14.5 4.2A3.2 3.2 0 0 1 19 7.4A3.1 3.1 0 0 1 20 13.2A3.4 3.4 0 0 1 15.8 18.8H12V4.2A2.6 2.6 0 0 1 14.5 4.2Z"/></symbol>
+  <symbol id="CopyIcon" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2"/><path d="M15.5 8.5V5.5C15.5 4.7 14.8 4 14 4H5.5C4.7 4 4 4.7 4 5.5V14C4 14.8 4.7 15.5 5.5 15.5H8.5"/></symbol>
+  <symbol id="MessageSquareIcon" viewBox="0 0 24 24"><path d="M4 5.5C4 4.4 4.9 3.5 6 3.5H18C19.1 3.5 20 4.4 20 5.5V15C20 16.1 19.1 17 18 17H9L4.5 20.5V17H6C4.9 17 4 16.1 4 15V5.5Z"/></symbol>
+  <symbol id="TrashIcon" viewBox="0 0 24 24"><path d="M4 6.5H20M9 4H15M6.8 6.5L7.8 19.2C7.9 20 8.5 20.5 9.3 20.5H14.7C15.5 20.5 16.1 20 16.2 19.2L17.2 6.5"/></symbol>
+  <symbol id="RefreshIcon" viewBox="0 0 24 24"><path d="M20 12A8 8 0 1 1 17.5 6.2M20 4V8H16"/></symbol>
+  <symbol id="ArrowUpRightIcon" viewBox="0 0 24 24"><path d="M7 17L17 7M9 7H17V15"/></symbol>
+  <symbol id="MenuIcon" viewBox="0 0 24 24"><path d="M4 7H20M4 12H20M4 17H20"/></symbol>
+  <symbol id="PencilIcon" viewBox="0 0 24 24"><path d="M16.5 3.5L20.5 7.5L8 20H4V16L16.5 3.5Z"/></symbol>
+  <symbol id="ArchiveIcon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4.5" rx="1.2"/><path d="M5 8.5V18.5C5 19.3 5.7 20 6.5 20H17.5C18.3 20 19 19.3 19 18.5V8.5M10 13H14"/></symbol>
+  <symbol id="ClockIcon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12L15 14"/></symbol>
+  <symbol id="WrenchIcon" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></symbol>
+  <symbol id="ListChecksIcon" viewBox="0 0 24 24"><path d="M3.5 6.5L5 8L8 4.5M3.5 12.5L5 14L8 10.5M3.5 18.5L5 20L8 16.5M11 6.5H20.5M11 12.5H20.5M11 18.5H20.5"/></symbol>
+  <symbol id="BellIcon" viewBox="0 0 24 24"><path d="M6.5 9.5a5.5 5.5 0 0 1 11 0c0 4.5 1.8 6.2 2.5 7H4c.7-.8 2.5-2.5 2.5-7Z"/><path d="M9.8 19a2.4 2.4 0 0 0 4.4 0"/></symbol>
+  <symbol id="WrapTextIcon" viewBox="0 0 24 24"><path d="M3 6H21M3 12H18A3 3 0 0 1 18 18H13M15 15L12 18L15 21M3 18H9"/></symbol>
+  <symbol id="QuoteIcon" viewBox="0 0 24 24"><path d="M9 11H5C3.9 11 3 10.1 3 9V7C3 5.9 3.9 5 5 5H9V13C9 15.2 7.2 17 5 17M19 11H15C13.9 11 13 10.1 13 9V7C13 5.9 13.9 5 15 5H19V13C19 15.2 17.2 17 15 17"/></symbol>
+  <symbol id="DownloadIcon" viewBox="0 0 24 24"><path d="M12 3.5V15M12 15L7.8 10.8M12 15L16.2 10.8M4 19.5H20"/></symbol>
+</svg>

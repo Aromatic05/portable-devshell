@@ -18,72 +18,24 @@ const STARTUP_TIMEOUT_MS = 30_000;
 const STOP_GRACE_MS = 5_000;
 const STDERR_TAIL_LIMIT = 4096;
 const PROBE_INTERVAL_MS = 150;
-
-const VAULT_SECRET_KEYS = [
-    "OPENAI_API_KEY",
-    "OPENAI_BASE_URL",
-    "ANTHROPIC_API_KEY",
-    "ANTHROPIC_BASE_URL",
-    "GEMINI_API_KEY",
-] as const;
-
 const POSIX_ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/u;
-const RESERVED_VAULT_SECRET_PREFIX_RE = /^(?:LD|DYLD)_/u;
 
-const RESERVED_VAULT_SECRET_KEYS = new Set<string>([
-    "PATH",
-    "HOME",
-    "USER",
-    "LOGNAME",
-    "SHELL",
-    "NODE_OPTIONS",
-    "NODE_PATH",
-    "NODE_TLS_REJECT_UNAUTHORIZED",
-    "NODE_EXTRA_CA_CERTS",
-    "BASH_ENV",
-    "ENV",
-    "GIT_SSH_COMMAND",
-    "DEVSHELL_CONTROL_URL",
-    "DEVSHELL_CONTROL_TOKEN",
-    "PORTABLE_DEVSHELL_HOME",
-    "LD_PRELOAD",
-    "LD_LIBRARY_PATH",
-    "DYLD_INSERT_LIBRARIES",
-    "DYLD_LIBRARY_PATH",
-    "TSX_TSCONFIG_PATH",
+const VAULT_SECRET_KEYS =
+    "OPENAI_API_KEY OPENAI_BASE_URL ANTHROPIC_API_KEY ANTHROPIC_BASE_URL GEMINI_API_KEY".split(" ");
+const RESERVED_SECRET_KEYS = new Set([
+    ..."PATH HOME USER LOGNAME SHELL NODE_OPTIONS NODE_PATH NODE_TLS_REJECT_UNAUTHORIZED NODE_EXTRA_CA_CERTS BASH_ENV ENV GIT_SSH_COMMAND DEVSHELL_CONTROL_URL DEVSHELL_CONTROL_TOKEN PORTABLE_DEVSHELL_CONTROL_URL PORTABLE_DEVSHELL_CONTROL_TOKEN PORTABLE_DEVSHELL_HOME TSX_TSCONFIG_PATH HARNESS_TOKEN".split(
+        " ",
+    ),
     DAEMON_ENTRY_ENV,
     WEB_DIST_ENV,
     GATEWAY_TOKEN_ENV,
 ]);
-
 const INHERITED_ENV_KEYS = [
-    "PORTABLE_DEVSHELL_HOME",
-    "XDG_RUNTIME_DIR",
-    "XDG_CONFIG_HOME",
-    "XDG_DATA_HOME",
-    "TMPDIR",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "NO_PROXY",
-    "SSH_AUTH_SOCK",
+    ..."PORTABLE_DEVSHELL_HOME PORTABLE_DEVSHELL_CONTROL_URL PORTABLE_DEVSHELL_CONTROL_TOKEN DEVSHELL_CONTROL_URL DEVSHELL_CONTROL_TOKEN XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME TMPDIR HTTP_PROXY HTTPS_PROXY NO_PROXY SSH_AUTH_SOCK CLAUDE_CONFIG_DIR CODEX_HOME GH_TOKEN GITHUB_TOKEN GIT_SSH_COMMAND SHELL USER LOGNAME TERM LANG LC_ALL LC_CTYPE PATH HOME".split(
+        " ",
+    ),
     ...VAULT_SECRET_KEYS,
-    "CLAUDE_CONFIG_DIR",
-    "CODEX_HOME",
-    "GH_TOKEN",
-    "GITHUB_TOKEN",
-    "GIT_SSH_COMMAND",
-    "DEVSHELL_CONTROL_URL",
-    "DEVSHELL_CONTROL_TOKEN",
-    "SHELL",
-    "USER",
-    "LOGNAME",
-    "TERM",
-    "LANG",
-    "LC_ALL",
-    "LC_CTYPE",
-    "PATH",
-    "HOME",
-] as const;
+];
 
 export type HarnessDaemonState = "stopped" | "starting" | "running" | "failed";
 
@@ -120,6 +72,14 @@ interface ManagedDaemonInstance {
     readonly proc: HarnessManagedProcess;
     readonly startedAt: string;
     readonly upstream: URL;
+}
+
+interface StartupProbeState {
+    readonly abortSignal: AbortSignal;
+    readonly closed: Promise<HarnessProcessExit>;
+    readonly deadline: number;
+    readonly getExit: () => HarnessProcessExit | undefined;
+    readonly readStderr: () => string;
 }
 
 export class HarnessDaemonSupervisor {
@@ -167,9 +127,8 @@ export class HarnessDaemonSupervisor {
     }
 
     async ensureUpstream(): Promise<URL> {
-        if (this.#instance?.alive && this.#pendingStart === undefined) {
+        if (this.#instance?.alive && this.#pendingStart === undefined)
             return this.#instance.upstream;
-        }
         if (this.#pendingStart !== undefined) return await this.#pendingStart;
         const pending = this.#enqueue(async () =>
             this.#instance?.alive ? this.#instance.upstream : (await this.#startDaemon()).upstream,
@@ -182,6 +141,21 @@ export class HarnessDaemonSupervisor {
         }
     }
 
+    async reloadWebDist(): Promise<boolean> {
+        const active = this.#instance?.alive ? this.#instance : undefined;
+        if (!active) return false;
+        const res = await fetch(`http://127.0.0.1:${active.port}/api/admin/reload-web-dist`, {
+            method: "POST",
+            headers: {
+                "content-type": "application/json",
+                "x-devshell-gateway-token": active.gatewayToken,
+            },
+            body: JSON.stringify({ webDistDir: this.#resolveWebDistDir() }),
+            signal: AbortSignal.timeout(5_000),
+        });
+        return res.ok;
+    }
+
     async restart(): Promise<URL> {
         this.#startAbort?.abort(new Error("Harness daemon restart requested."));
         return await this.#enqueue(async () => {
@@ -192,11 +166,11 @@ export class HarnessDaemonSupervisor {
 
     async stop(): Promise<void> {
         this.#startAbort?.abort(new Error("Harness daemon stop requested."));
-        await this.#enqueue(async () => await this.#stopCurrent());
+        await this.#enqueue(() => this.#stopCurrent());
     }
 
-    #enqueue<T>(operation: () => Promise<T>): Promise<T> {
-        const next = this.#transition.then(operation, operation);
+    #enqueue<T>(op: () => Promise<T>): Promise<T> {
+        const next = this.#transition.then(op, op);
         this.#transition = next.then(
             () => undefined,
             () => undefined,
@@ -214,119 +188,105 @@ export class HarnessDaemonSupervisor {
         return [...new Set(roots)];
     }
 
-    #resolveDaemonEntrypoint(): string {
-        const explicit =
-            this.#options.daemonEntrypoint?.trim() || this.#env[DAEMON_ENTRY_ENV]?.trim();
-        if (explicit) return resolve(explicit);
+    #resolveCandidatePath(
+        explicit: string | undefined,
+        candidates: readonly (readonly string[])[],
+    ): string {
+        if (explicit?.trim()) return resolve(explicit.trim());
         const roots = this.#candidateRoots();
-        for (const rel of [
-            ["packages", "daemon", "dist", "Cli.js"],
-            ["packages", "daemon", "src", "Cli.ts"],
-        ] as const) {
+        for (const rel of candidates) {
             for (const root of roots) {
-                const candidate = join(root, ...rel);
-                if (existsSync(candidate)) return candidate;
+                const full = join(root, ...rel);
+                if (existsSync(full)) return full;
             }
         }
-        return join(roots[0]!, "packages", "daemon", "dist", "Cli.js");
+        return join(roots[0]!, ...candidates[0]!);
     }
 
-    #resolveWebDistDir(): string {
-        const explicit = this.#options.webDistDir?.trim() || this.#env[WEB_DIST_ENV]?.trim();
-        if (explicit) return resolve(explicit);
-        const roots = this.#candidateRoots();
-        for (const root of roots) {
-            const candidate = join(root, "packages", "web", "dist");
-            if (existsSync(candidate)) return candidate;
-        }
-        return join(roots[0]!, "packages", "web", "dist");
-    }
+    #resolveDaemonEntrypoint = (): string =>
+        this.#resolveCandidatePath(this.#options.daemonEntrypoint || this.#env[DAEMON_ENTRY_ENV], [
+            ["packages", "daemon", "dist", "Cli.js"],
+            ["packages", "daemon", "src", "Cli.ts"],
+        ]);
+
+    #resolveWebDistDir = (): string =>
+        this.#resolveCandidatePath(
+            this.#options.webDistDir || this.#env[WEB_DIST_ENV] || this.#env.HARNESS_WEB_DIST,
+            [["packages", "web", "dist"]],
+        );
 
     async #readVaultSecrets(): Promise<Record<string, string>> {
         if (!this.#options.secrets) return {};
-        const candidateKeys = new Set<string>(VAULT_SECRET_KEYS);
+        const keys = new Set<string>(VAULT_SECRET_KEYS);
         try {
-            if (typeof this.#options.secrets.list === "function") {
-                const listed = await this.#options.secrets.list();
-                if (Array.isArray(listed)) {
-                    for (const entry of listed) {
-                        const rawKey =
-                            typeof entry === "string"
-                                ? entry
-                                : typeof entry === "object" && entry !== null && "key" in entry
-                                  ? (entry as { key?: unknown }).key
-                                  : undefined;
-                        if (typeof rawKey === "string") {
-                            const trimmed = rawKey.trim();
-                            if (trimmed) candidateKeys.add(trimmed);
-                        }
-                    }
+            const listed = await this.#options.secrets.list?.();
+            if (Array.isArray(listed)) {
+                for (const entry of listed) {
+                    const k = typeof entry === "string" ? entry : (entry as { key?: unknown })?.key;
+                    if (typeof k === "string" && k.trim()) keys.add(k.trim());
                 }
             }
         } catch {
-            // Older or mock hosts may not support secrets.list()
+            // Optional host support
         }
         const resolved: Record<string, string> = {};
-        for (const key of candidateKeys) {
-            if (!isSafeVaultSecretKey(key)) continue;
+        for (const key of keys) {
+            if (
+                !POSIX_ENV_KEY_RE.test(key) ||
+                /^(?:LD|DYLD)_/u.test(key) ||
+                RESERVED_SECRET_KEYS.has(key)
+            ) {
+                continue;
+            }
             try {
-                const record = await this.#options.secrets.get(key);
-                let value: string | undefined;
-                if (typeof record === "string") {
-                    value = record;
-                } else if (typeof record === "object" && record !== null) {
-                    const obj = record as { utf8?: unknown; base64?: unknown; value?: unknown };
-                    if (typeof obj.utf8 === "string") value = obj.utf8;
-                    else if (typeof obj.value === "string") value = obj.value;
-                    else if (typeof obj.base64 === "string" && obj.base64.length > 0) {
-                        value = Buffer.from(obj.base64, "base64").toString("utf8");
-                    }
-                }
-                if (value?.trim()) resolved[key] = value.trim();
+                const rec = await this.#options.secrets.get(key);
+                const val =
+                    typeof rec === "string"
+                        ? rec
+                        : typeof rec === "object" && rec !== null
+                          ? readSecretRecord(
+                                rec as { utf8?: unknown; base64?: unknown; value?: unknown },
+                            )
+                          : undefined;
+                if (val?.trim()) resolved[key] = val.trim();
             } catch {
-                // Optional secret slot not configured
+                // Optional secret not configured
             }
         }
         return resolved;
     }
 
-    #buildChildEnvironment(
+    #buildChildEnv(
         useTsx: boolean,
-        gatewayToken: string,
-        vaultSecrets: Readonly<Record<string, string>>,
+        token: string,
+        secrets: Readonly<Record<string, string>>,
     ): Record<string, string> {
-        const environment: Record<string, string> = {};
-        for (const key of INHERITED_ENV_KEYS) {
-            const value = this.#env[key];
-            if (value) environment[key] = value;
+        const env: Record<string, string> = {};
+        for (const k of INHERITED_ENV_KEYS) {
+            if (this.#env[k]) env[k] = this.#env[k]!;
         }
-        for (const [key, value] of Object.entries(vaultSecrets)) {
-            if (value) environment[key] = value;
+        for (const [k, v] of Object.entries(secrets)) {
+            if (v) env[k] = v;
         }
-        environment[GATEWAY_TOKEN_ENV] = gatewayToken;
+        env[GATEWAY_TOKEN_ENV] = token;
+        env.HARNESS_TOKEN = token;
         if (useTsx) {
-            const explicitTsconfig = this.#env.TSX_TSCONFIG_PATH?.trim();
-            if (explicitTsconfig) {
-                environment.TSX_TSCONFIG_PATH = explicitTsconfig;
-            } else {
-                const defaultTsconfig = resolve(
-                    this.#candidateRoots()[0]!,
-                    "../../tsconfig.test.json",
-                );
-                if (existsSync(defaultTsconfig)) environment.TSX_TSCONFIG_PATH = defaultTsconfig;
-            }
+            const cfg =
+                this.#env.TSX_TSCONFIG_PATH?.trim() ||
+                resolve(this.#candidateRoots()[0]!, "../../tsconfig.test.json");
+            if (existsSync(cfg)) env.TSX_TSCONFIG_PATH = cfg;
         }
-        return environment;
+        return env;
     }
 
     async #startDaemon(): Promise<ManagedDaemonInstance> {
-        const daemonEntrypoint = this.#resolveDaemonEntrypoint();
+        const entry = this.#resolveDaemonEntrypoint();
         const webDistDir = this.#resolveWebDistDir();
         const gatewayToken = randomBytes(32).toString("hex");
-        const useTsx = /\.(?:mts|ts)$/u.test(daemonEntrypoint);
+        const useTsx = /\.(?:mts|ts)$/u.test(entry);
         const args = [
             ...(useTsx ? ["--import", "tsx"] : []),
-            daemonEntrypoint,
+            entry,
             "--host",
             "127.0.0.1",
             "--port",
@@ -335,124 +295,101 @@ export class HarnessDaemonSupervisor {
             this.#options.stateDirectory,
             "--web-dist",
             webDistDir,
+            "--parent-pid",
+            String(process.pid),
             "--json",
         ];
-        const abortController = new AbortController();
-        this.#startAbort = abortController;
+
+        const abort = new AbortController();
+        this.#startAbort = abort;
         this.#state = "starting";
         this.#lastError = undefined;
 
-        let vaultSecrets: Record<string, string>;
-        try {
-            vaultSecrets = await this.#readVaultSecrets();
-            if (abortController.signal.aborted) {
-                throw new Error("Harness daemon startup cancelled.");
-            }
-        } catch (error) {
-            if (this.#startAbort === abortController) this.#startAbort = undefined;
-            this.#state = abortController.signal.aborted ? "stopped" : "failed";
-            this.#lastError = formatErrorMessage(error);
-            throw error;
-        }
-
         let proc: HarnessManagedProcess;
         try {
+            const secrets = await this.#readVaultSecrets();
+            if (abort.signal.aborted) throw new Error("Harness daemon startup cancelled.");
             proc = await this.#options.processes.start({
                 args,
                 command: process.execPath,
-                cwd: dirname(daemonEntrypoint),
-                environment: this.#buildChildEnvironment(useTsx, gatewayToken, vaultSecrets),
+                cwd: dirname(entry),
+                environment: this.#buildChildEnv(useTsx, gatewayToken, secrets),
             });
         } catch (error) {
-            this.#startAbort = undefined;
-            this.#state = "failed";
-            this.#lastError = formatErrorMessage(error);
+            if (this.#startAbort === abort) this.#startAbort = undefined;
+            this.#state = abort.signal.aborted ? "stopped" : "failed";
+            this.#lastError = formatError(error);
             throw error;
         }
 
         let stderrTail = "";
-        const unsubscribeStderr = proc.onStderr((chunk) => {
-            stderrTail = (stderrTail + chunk).slice(-STDERR_TAIL_LIMIT);
-        });
-
-        let stdoutBuffer = "";
+        let stdoutBuf = "";
+        let exit: HarnessProcessExit | undefined;
         let resolvePort!: (port: number) => void;
         let portResolved = false;
-        const readyPortPromise = new Promise<number>((res) => {
-            resolvePort = (boundPort) => {
-                if (portResolved) return;
-                portResolved = true;
-                res(boundPort);
+        const readyPort = new Promise<number>((r) => {
+            resolvePort = (p) => {
+                if (!portResolved) {
+                    portResolved = true;
+                    r(p);
+                }
             };
         });
-
-        const unsubscribeStdout = proc.onStdout((chunk) => {
+        const unsubErr = proc.onStderr((c) => {
+            stderrTail = (stderrTail + c).slice(-STDERR_TAIL_LIMIT);
+        });
+        const unsubOut = proc.onStdout((c) => {
             if (portResolved) return;
-            stdoutBuffer += chunk;
-            const lines = stdoutBuffer.split(/\r?\n/u);
-            stdoutBuffer = lines.pop() ?? "";
-            for (const line of [...lines, stdoutBuffer]) {
-                const parsedPort = parseReadinessPort(line);
-                if (parsedPort !== undefined) {
-                    resolvePort(parsedPort);
-                    return;
-                }
+            stdoutBuf += c;
+            const lines = stdoutBuf.split(/\r?\n/u);
+            stdoutBuf = lines.pop() ?? "";
+            for (const line of [...lines, stdoutBuf]) {
+                const p = parseReadinessPort(line);
+                if (p !== undefined) return resolvePort(p);
             }
         });
-
-        let exit: HarnessProcessExit | undefined;
         const closed = proc.closed.then(
-            (result) => {
-                exit = result;
-                unsubscribeStderr();
-                unsubscribeStdout();
-                return result;
+            (r) => {
+                exit = r;
+                unsubErr();
+                unsubOut();
+                return r;
             },
             () => {
                 exit = {};
-                unsubscribeStderr();
-                unsubscribeStdout();
+                unsubErr();
+                unsubOut();
                 return {} as HarnessProcessExit;
             },
         );
 
-        const deadline = Date.now() + this.#startupTimeoutMs;
+        const probe: StartupProbeState = {
+            abortSignal: abort.signal,
+            closed,
+            deadline: Date.now() + this.#startupTimeoutMs,
+            getExit: () => exit,
+            readStderr: () => stderrTail,
+        };
         let port: number;
         try {
-            port = await waitForReadyPort({
-                abortSignal: abortController.signal,
-                closed,
-                deadline,
-                getExit: () => exit,
-                readStderr: () => stderrTail,
-                readyPortPromise,
-                timeoutMs: this.#startupTimeoutMs,
-            });
-            unsubscribeStdout();
-
-            await waitForHealth({
-                abortSignal: abortController.signal,
-                closed,
-                deadline,
+            port = await this.#waitForReadyPort(probe, readyPort);
+            unsubOut();
+            await this.#waitForHealth(
+                probe,
+                new URL(`http://127.0.0.1:${port}/api/health`),
                 gatewayToken,
-                getExit: () => exit,
-                probeUrl: new URL(`http://127.0.0.1:${port}/api/health`),
-                readStderr: () => stderrTail,
-                timeoutMs: this.#startupTimeoutMs,
-            });
+            );
         } catch (error) {
             await terminateProcess(proc, closed, this.#stopGraceMs).catch(() => undefined);
-            unsubscribeStderr();
-            unsubscribeStdout();
+            unsubErr();
+            unsubOut();
             this.#startAbort = undefined;
             this.#lastExit = exit;
-            this.#lastError = formatErrorMessage(error);
-            this.#state = abortController.signal.aborted ? "stopped" : "failed";
+            this.#lastError = formatError(error);
+            this.#state = abort.signal.aborted ? "stopped" : "failed";
             throw error;
         }
 
-        const upstream = new URL(`http://devshell:${gatewayToken}@127.0.0.1:${port}/`);
-        this.#startAbort = undefined;
         const instance: ManagedDaemonInstance = {
             alive: exit === undefined,
             closed,
@@ -460,8 +397,9 @@ export class HarnessDaemonSupervisor {
             port,
             proc,
             startedAt: new Date().toISOString(),
-            upstream,
+            upstream: new URL(`http://devshell:${gatewayToken}@127.0.0.1:${port}/`),
         };
+        this.#startAbort = undefined;
         this.#instance = instance;
         this.#lastExit = undefined;
         this.#state = "running";
@@ -480,90 +418,117 @@ export class HarnessDaemonSupervisor {
                 this.#options.logger?.warn(this.#lastError);
             }
         });
-
         return instance;
     }
 
+    async #waitForReadyPort(probe: StartupProbeState, readyPort: Promise<number>): Promise<number> {
+        this.#assertStartupRunning(probe);
+        const res = await raceDeadline<{ port: number } | { exit: HarnessProcessExit }>(
+            [readyPort.then((port) => ({ port })), probe.closed.then((exit) => ({ exit }))],
+            probe.deadline - Date.now(),
+            probe.abortSignal,
+        );
+        if (res.kind === "abort") throw new Error("Harness daemon startup cancelled.");
+        if (res.kind === "value") {
+            if ("port" in res.value) return res.value.port;
+            throw new Error(formatEarlyExit(res.value.exit, probe.readStderr()));
+        }
+        throw this.#startupTimeoutError(probe, "did not emit readiness JSON");
+    }
+
+    async #waitForHealth(probe: StartupProbeState, probeUrl: URL, token: string): Promise<void> {
+        while (Date.now() < probe.deadline) {
+            this.#assertStartupRunning(probe);
+            try {
+                const res = await fetch(probeUrl, {
+                    headers: { "x-devshell-gateway-token": token },
+                    signal: AbortSignal.any([
+                        probe.abortSignal,
+                        AbortSignal.timeout(
+                            Math.min(2_000, Math.max(1, probe.deadline - Date.now())),
+                        ),
+                    ]),
+                });
+                if (res.ok) return;
+            } catch {
+                if (probe.abortSignal.aborted) throw new Error("Harness daemon startup cancelled.");
+            }
+            const delay = Math.min(PROBE_INTERVAL_MS, Math.max(0, probe.deadline - Date.now()));
+            if (delay > 0) await raceDeadline([probe.closed], delay, probe.abortSignal);
+        }
+        throw this.#startupTimeoutError(probe, "did not become ready");
+    }
+
+    #assertStartupRunning(probe: StartupProbeState): void {
+        if (probe.abortSignal.aborted) throw new Error("Harness daemon startup cancelled.");
+        const exit = probe.getExit();
+        if (exit !== undefined) throw new Error(formatEarlyExit(exit, probe.readStderr()));
+    }
+
+    #startupTimeoutError(probe: StartupProbeState, detail: string): Error {
+        const err = probe.readStderr().trim();
+        return new Error(
+            `Harness daemon ${detail} within ${this.#startupTimeoutMs}ms${err ? `: ${err}` : "."}`,
+        );
+    }
+
     async #stopCurrent(): Promise<void> {
-        const current = this.#instance;
+        const instance = this.#instance;
         this.#instance = undefined;
-        if (!current) {
-            if (this.#state !== "failed") this.#state = "stopped";
+        if (!instance) {
+            this.#state = "stopped";
             return;
         }
-        try {
-            if (current.alive)
-                await terminateProcess(current.proc, current.closed, this.#stopGraceMs);
-        } finally {
-            current.alive = false;
-            this.#state = "stopped";
+        if (instance.alive) {
+            const drainMs = Math.min(2_500, this.#stopGraceMs);
+            await fetch(`http://127.0.0.1:${instance.port}/api/admin/drain`, {
+                method: "POST",
+                headers: {
+                    "content-type": "application/json",
+                    "x-devshell-gateway-token": instance.gatewayToken,
+                },
+                body: JSON.stringify({ timeoutMs: drainMs }),
+                signal: AbortSignal.timeout(drainMs + 500),
+            }).catch(() => undefined);
         }
+        instance.alive = false;
+        await terminateProcess(instance.proc, instance.closed, this.#stopGraceMs);
+        this.#state = "stopped";
     }
 }
 
-function isSafeVaultSecretKey(key: string): boolean {
-    if (!POSIX_ENV_KEY_RE.test(key)) return false;
-    const upper = key.toUpperCase();
-    if (RESERVED_VAULT_SECRET_PREFIX_RE.test(upper)) return false;
-    if (RESERVED_VAULT_SECRET_KEYS.has(upper)) return false;
-    return true;
-}
-
-function parseReadinessPort(line: string): number | undefined {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return undefined;
-    try {
-        const parsed = JSON.parse(trimmed) as unknown;
-        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
-            return undefined;
-        const record = parsed as Record<string, unknown>;
-        if (
-            record.ready === true &&
-            typeof record.port === "number" &&
-            Number.isInteger(record.port) &&
-            record.port > 0 &&
-            record.port <= 65535
-        ) {
-            return record.port;
-        }
-    } catch {
-        return undefined;
+function readSecretRecord(o: {
+    utf8?: unknown;
+    base64?: unknown;
+    value?: unknown;
+}): string | undefined {
+    if (typeof o.utf8 === "string") return o.utf8;
+    if (typeof o.value === "string") return o.value;
+    if (typeof o.base64 === "string" && o.base64) {
+        return Buffer.from(o.base64, "base64").toString("utf8");
     }
     return undefined;
 }
 
-interface StartupWaitContext {
-    abortSignal: AbortSignal;
-    closed: Promise<HarnessProcessExit>;
-    deadline: number;
-    getExit: () => HarnessProcessExit | undefined;
-    readStderr: () => string;
-    timeoutMs: number;
+function parseReadinessPort(line: string): number | undefined {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{")) return undefined;
+    try {
+        const p = JSON.parse(trimmed) as { ok?: unknown; port?: unknown };
+        return p.ok === true && typeof p.port === "number" && Number.isInteger(p.port) && p.port > 0
+            ? p.port
+            : undefined;
+    } catch {
+        return undefined;
+    }
 }
 
-function assertRunning(ctx: StartupWaitContext): void {
-    if (ctx.abortSignal.aborted) throw new Error("Harness daemon startup cancelled.");
-    const exited = ctx.getExit();
-    if (exited !== undefined) throw new Error(formatEarlyExitError(exited, ctx.readStderr()));
-}
-
-function formatTimeoutError(ctx: StartupWaitContext, detail: string): Error {
-    const exited = ctx.getExit();
-    if (exited !== undefined) return new Error(formatEarlyExitError(exited, ctx.readStderr()));
-    const stderr = ctx.readStderr().trim();
-    return new Error(
-        stderr
-            ? `Harness daemon ${detail} within ${ctx.timeoutMs}ms: ${stderr}`
-            : `Harness daemon ${detail} within ${ctx.timeoutMs}ms.`,
-    );
-}
-
-async function raceWithDeadline<T>(
+async function raceDeadline<T>(
     candidates: readonly Promise<T>[],
     timeoutMs: number,
-    abortSignal?: AbortSignal,
+    signal?: AbortSignal,
 ): Promise<{ kind: "value"; value: T } | { kind: "timeout" | "abort" }> {
-    if (abortSignal?.aborted) return { kind: "abort" };
+    if (signal?.aborted) return { kind: "abort" };
     let timer: NodeJS.Timeout | undefined;
     let onAbort: (() => void) | undefined;
     try {
@@ -572,62 +537,16 @@ async function raceWithDeadline<T>(
             new Promise<{ kind: "timeout" | "abort" }>((res) => {
                 timer = setTimeout(() => res({ kind: "timeout" }), Math.max(1, timeoutMs));
                 timer.unref();
-                if (abortSignal) {
+                if (signal) {
                     onAbort = () => res({ kind: "abort" });
-                    abortSignal.addEventListener("abort", onAbort, { once: true });
+                    signal.addEventListener("abort", onAbort, { once: true });
                 }
             }),
         ]);
     } finally {
         if (timer !== undefined) clearTimeout(timer);
-        if (abortSignal && onAbort) abortSignal.removeEventListener("abort", onAbort);
+        if (signal && onAbort) signal.removeEventListener("abort", onAbort);
     }
-}
-
-async function waitForReadyPort(
-    options: StartupWaitContext & { readyPortPromise: Promise<number> },
-): Promise<number> {
-    assertRunning(options);
-    type ReadyEvent = { port: number } | { exit: HarnessProcessExit };
-    const outcome = await raceWithDeadline<ReadyEvent>(
-        [
-            options.readyPortPromise.then((port) => ({ port })),
-            options.closed.then((exit) => ({ exit })),
-        ],
-        options.deadline - Date.now(),
-        options.abortSignal,
-    );
-    if (outcome.kind === "abort") throw new Error("Harness daemon startup cancelled.");
-    if (outcome.kind === "value") {
-        if ("port" in outcome.value) return outcome.value.port;
-        throw new Error(formatEarlyExitError(outcome.value.exit, options.readStderr()));
-    }
-    throw formatTimeoutError(options, "did not emit readiness JSON");
-}
-
-async function waitForHealth(
-    options: StartupWaitContext & { gatewayToken: string; probeUrl: URL },
-): Promise<void> {
-    while (Date.now() < options.deadline) {
-        assertRunning(options);
-        try {
-            const remaining = Math.max(1, options.deadline - Date.now());
-            const response = await fetch(options.probeUrl, {
-                headers: { "x-devshell-gateway-token": options.gatewayToken },
-                signal: AbortSignal.any([
-                    options.abortSignal,
-                    AbortSignal.timeout(Math.min(2_000, remaining)),
-                ]),
-            });
-            if (response.ok) return;
-        } catch {
-            if (options.abortSignal.aborted) throw new Error("Harness daemon startup cancelled.");
-        }
-        assertRunning(options);
-        const delay = Math.min(PROBE_INTERVAL_MS, Math.max(0, options.deadline - Date.now()));
-        if (delay > 0) await raceWithDeadline([options.closed], delay, options.abortSignal);
-    }
-    throw formatTimeoutError(options, "did not become ready");
 }
 
 async function terminateProcess(
@@ -635,29 +554,22 @@ async function terminateProcess(
     closed: Promise<HarnessProcessExit>,
     graceMs: number,
 ): Promise<void> {
-    const termRequest = proc.terminate("SIGTERM").catch(() => undefined);
-    if ((await raceWithDeadline([closed], graceMs)).kind === "value") {
-        await raceWithDeadline([termRequest], 100);
+    const term = proc.terminate("SIGTERM").catch(() => undefined);
+    if ((await raceDeadline([closed], graceMs)).kind === "value") {
+        await raceDeadline([term], 100);
         return;
     }
-    const killRequest = proc.terminate("SIGKILL").catch(() => undefined);
-    await raceWithDeadline([closed], graceMs);
-    await raceWithDeadline([killRequest], 100);
+    const kill = proc.terminate("SIGKILL").catch(() => undefined);
+    await raceDeadline([closed], graceMs);
+    await raceDeadline([kill], 100);
 }
 
-const formatExit = (exit: HarnessProcessExit): string =>
-    exit.code !== undefined
-        ? `code ${exit.code}`
-        : exit.signal !== undefined
-          ? `signal ${exit.signal}`
+const formatExit = (e: HarnessProcessExit): string =>
+    e.code !== undefined
+        ? `code ${e.code}`
+        : e.signal !== undefined
+          ? `signal ${e.signal}`
           : "unknown";
-
-function formatEarlyExitError(exit: HarnessProcessExit, stderr: string): string {
-    const trimmed = stderr.trim();
-    return trimmed
-        ? `Harness daemon exited early (${formatExit(exit)}): ${trimmed}`
-        : `Harness daemon exited early (${formatExit(exit)}).`;
-}
-
-const formatErrorMessage = (error: unknown): string =>
-    error instanceof Error ? error.message : String(error);
+const formatEarlyExit = (e: HarnessProcessExit, stderr: string): string =>
+    `Harness daemon exited early (${formatExit(e)})${stderr.trim() ? `: ${stderr.trim()}` : "."}`;
+const formatError = (e: unknown): string => (e instanceof Error ? e.message : String(e));

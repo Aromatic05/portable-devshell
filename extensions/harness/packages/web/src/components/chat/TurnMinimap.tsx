@@ -1,132 +1,77 @@
-import { memo, useEffect, useState } from "react";
-import { useI18n } from "../../lib/i18n.js";
+import { memo, useState } from "react";
+
+import { useI18n } from "../../context/HarnessContext.js";
+import styles from "../../styles/Chat.module.css";
 
 export interface TurnMinimapEntry {
-    readonly turnKey: string;
-    readonly anchorItemId: string;
+    readonly id: string;
     readonly userPrompt: string;
     readonly assistantPreview: string;
-    readonly collapsed?: boolean;
 }
 
 export interface TurnMinimapProps {
-    entries: readonly TurnMinimapEntry[];
-    activeTurnKey?: string;
-    hasOlderItems?: boolean;
-    loadingOlder?: boolean;
-    onLoadOlder?: () => void;
-    onSelectTurn: (turnKey: string, anchorItemId: string) => void;
+    readonly entries: readonly TurnMinimapEntry[];
+    readonly activeId?: string;
+    readonly onJumpToSegment: (segmentId: string) => void;
 }
 
 export const TurnMinimap = memo(function TurnMinimap({
     entries,
-    activeTurnKey,
-    hasOlderItems = false,
-    loadingOlder = false,
-    onLoadOlder,
-    onSelectTurn,
+    activeId,
+    onJumpToSegment,
 }: TurnMinimapProps) {
-    const { t } = useI18n();
-    const [hoveredKey, setHoveredKey] = useState<string | undefined>();
-    const [hoveredOlder, setHoveredOlder] = useState(false);
+    const { locale, t } = useI18n();
+    const [hovered, setHovered] = useState<string | undefined>(undefined);
 
-    useEffect(() => {
-        if (!hasOlderItems) setHoveredOlder(false);
-    }, [hasOlderItems]);
+    if (entries.length < 2) return null;
 
-    if (entries.length < 2 && !hasOlderItems) return null;
-
-    const hoveredEntry = hoveredKey ? entries.find((e) => e.turnKey === hoveredKey) : undefined;
+    const hoveredEntry = hovered ? entries.find((e) => e.id === hovered) : undefined;
 
     return (
         <nav
-            className="turn-minimap"
+            className={styles.minimap}
             aria-label={t("Turn navigation")}
             data-testid="turn-minimap"
-            onMouseLeave={() => {
-                setHoveredKey(undefined);
-                setHoveredOlder(false);
-            }}
+            onMouseLeave={() => setHovered(undefined)}
             onBlur={(e) => {
                 if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                    setHoveredKey(undefined);
-                    setHoveredOlder(false);
+                    setHovered(undefined);
                 }
             }}
         >
-            <div className="turn-minimap-rail">
-                {hasOlderItems && (
-                    <button
-                        type="button"
-                        className="turn-minimap-older"
-                        data-testid="turn-minimap-older"
-                        aria-label={loadingOlder ? t("Loading...") : t("Load earlier messages")}
-                        disabled={loadingOlder || !onLoadOlder}
-                        onMouseEnter={() => {
-                            setHoveredKey(undefined);
-                            setHoveredOlder(true);
-                        }}
-                        onFocus={() => {
-                            setHoveredKey(undefined);
-                            setHoveredOlder(true);
-                        }}
-                        onClick={() => onLoadOlder?.()}
-                    >
-                        <span className="turn-minimap-older-dots" aria-hidden="true" />
-                    </button>
-                )}
+            <div className={styles.minimapRail}>
                 {entries.map((entry, idx) => {
-                    const active = entry.turnKey === activeTurnKey;
+                    const active = entry.id === activeId;
                     const label = entry.userPrompt || t("Jump to turn {n}", { n: idx + 1 });
                     return (
                         <button
-                            key={entry.turnKey}
+                            key={entry.id}
                             type="button"
-                            className={`turn-minimap-tick${active ? " turn-minimap-tick--active" : ""}${entry.collapsed ? " turn-minimap-tick--collapsed" : ""}`}
+                            className={`${styles.minimapTick}${active ? ` ${styles.minimapTickActive}` : ""}`}
                             aria-label={label}
                             aria-current={active ? "true" : undefined}
-                            data-turn-key={entry.turnKey}
-                            onMouseEnter={() => {
-                                setHoveredOlder(false);
-                                setHoveredKey(entry.turnKey);
-                            }}
-                            onFocus={() => {
-                                setHoveredOlder(false);
-                                setHoveredKey(entry.turnKey);
-                            }}
-                            onClick={() => onSelectTurn(entry.turnKey, entry.anchorItemId)}
+                            data-turn-key={entry.id}
+                            onMouseEnter={() => setHovered(entry.id)}
+                            onFocus={() => setHovered(entry.id)}
+                            onClick={() => onJumpToSegment(entry.id)}
                         >
-                            <span className="turn-minimap-bar" aria-hidden="true" />
+                            <span className={styles.minimapBar} aria-hidden="true" />
                         </button>
                     );
                 })}
             </div>
-            {hoveredOlder && hasOlderItems ? (
-                <div className="turn-minimap-card" role="tooltip" data-testid="turn-minimap-card">
-                    <div className="turn-minimap-card-prompt">
-                        {loadingOlder ? t("Loading...") : t("Earlier turns not loaded")}
+            {hoveredEntry && (
+                <div className={styles.minimapCard} role="tooltip" data-testid="turn-minimap-card">
+                    <div className={styles.minimapCardPrompt} dir="auto">
+                        {hoveredEntry.userPrompt ||
+                            (locale === "zh" ? "较早消息" : "Earlier messages")}
                     </div>
-                    <div className="turn-minimap-card-preview">
-                        {t("Click to load earlier messages")}
-                    </div>
-                </div>
-            ) : (
-                hoveredEntry && (
-                    <div
-                        className="turn-minimap-card"
-                        role="tooltip"
-                        data-testid="turn-minimap-card"
-                    >
-                        <div className="turn-minimap-card-prompt" dir="auto">
-                            {hoveredEntry.userPrompt || t("Earlier messages")}
+                    {hoveredEntry.assistantPreview && (
+                        <div className={styles.minimapCardPreview} dir="auto">
+                            {hoveredEntry.assistantPreview}
                         </div>
-                        {hoveredEntry.assistantPreview && (
-                            <div className="turn-minimap-card-preview" dir="auto">
-                                {hoveredEntry.assistantPreview}
-                            </div>
-                        )}
-                    </div>
-                )
+                    )}
+                </div>
             )}
         </nav>
     );

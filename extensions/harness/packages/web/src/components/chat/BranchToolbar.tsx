@@ -1,162 +1,287 @@
-import type * as C from "@portable-devshell/harness-contracts";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { useI18n } from "../../lib/i18n.js";
-import "../../styles/palette-sidebar.css";
+import type { WorktreeInfo } from "@portable-devshell/harness-contracts";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+
+import { useHarness, useHarnessSelector, useI18n } from "../../context/HarnessContext.js";
+import { normalizeInstances, type InstanceInfo } from "../../lib/format.js";
+import styles from "../../styles/Chat.module.css";
 import * as Ic from "../ui/Icons.js";
-import { useDismissible, useFloatingPosition } from "../ui/Primitives.js";
+import { Popover } from "../ui/Popover.js";
+import { copyClip } from "../ui/Primitives.js";
 
 export interface BranchToolbarProps {
-    instanceName: string;
-    workspacePath?: string;
-    isWorktree?: boolean;
-    worktreeBranch?: string;
-    vcsStatus?: C.VcsStatusResponse;
-    vcsLoading?: boolean;
-    instances?: readonly C.InstanceStatusEntry[];
-    disabled?: boolean;
-    compact?: boolean;
-    popoverPlacement?: "top" | "bottom";
-    onSwitchBranch?: (branch: string, options?: { create?: boolean }) => void | Promise<void>;
-    onRefreshVcs?: () => void;
-    onChangeInstance?: (instanceName: string) => void;
-    onToggleWorktree?: (useWorktree: boolean) => void;
-    onCopyPath?: (path: string) => void;
+    readonly sessionId: string;
+    readonly threadId: string;
+    readonly compact?: boolean;
+    readonly popoverPlacement?: "top" | "bottom";
 }
 
-type BranchOpt = { kind: "branch"; branch: C.VcsBranchInfo } | { kind: "create"; name: string };
+interface BranchEntry {
+    readonly name: string;
+    readonly current: boolean;
+    readonly remote: boolean;
+    readonly worktreePath?: string;
+}
+
+type BranchOpt =
+    | { readonly kind: "branch"; readonly branch: BranchEntry }
+    | { readonly kind: "create"; readonly name: string };
+
+interface ToolbarState {
+    readonly openMenu: "env" | "branch" | null;
+    readonly q: string;
+    readonly activeIdx: number;
+    readonly switching: boolean;
+    readonly err?: string;
+    readonly isGitRepo?: boolean;
+    readonly currentBranch?: string;
+    readonly branches: readonly string[];
+    readonly worktrees: readonly WorktreeInfo[];
+    readonly loading: boolean;
+    readonly instances: readonly InstanceInfo[];
+}
+
 const INVALID_BRANCH = /[\s~^:?*[\]\\]|\.\.|\/\.|\/\/|@\{|\/$|\.$|\.lock$/u;
 const validBranch = (raw: string) => {
-    const t = raw.trim();
-    return t.length > 0 && !t.startsWith("-") && !t.startsWith("/") && !INVALID_BRANCH.test(t);
+    const trimmed = raw.trim();
+    return (
+        trimmed.length > 0 &&
+        !trimmed.startsWith("-") &&
+        !trimmed.startsWith("/") &&
+        !INVALID_BRANCH.test(trimmed)
+    );
 };
 
 export function BranchToolbar({
-    instanceName,
-    workspacePath,
-    isWorktree = false,
-    worktreeBranch,
-    vcsStatus,
-    vcsLoading = false,
-    instances,
-    disabled = false,
+    sessionId,
+    threadId,
     compact = false,
     popoverPlacement = "top",
-    onSwitchBranch,
-    onRefreshVcs,
-    onChangeInstance,
-    onToggleWorktree,
-    onCopyPath,
 }: BranchToolbarProps) {
+    const { client, notify } = useHarness();
+    const { thread, project, cachedGit } = useHarnessSelector(
+        (s) => {
+            const sess = s.server.sessions[sessionId];
+            return {
+                thread: s.server.threads[threadId],
+                project: sess ? s.server.projects[sess.projectId] : undefined,
+                cachedGit: s.ui.workspaceBySession[sessionId]?.diff?.status,
+            };
+        },
+        (a, b) => a.thread === b.thread && a.project === b.project && a.cachedGit === b.cachedGit,
+    );
     const { t } = useI18n();
-    const [openMenu, setOpenMenu] = useState<"env" | "branch" | null>(null);
-    const [q, setQ] = useState("");
-    const [activeIdx, setActiveIdx] = useState(0);
-    const [switching, setSwitching] = useState(false);
-    const [err, setErr] = useState<string | undefined>();
 
-    const rootRef = useRef<HTMLDivElement | null>(null);
     const envRef = useRef<HTMLButtonElement | null>(null);
     const brRef = useRef<HTMLButtonElement | null>(null);
-    const popRef = useRef<HTMLDivElement | null>(null);
     const searchRef = useRef<HTMLInputElement | null>(null);
     const itemRefs = useRef(new Map<number, HTMLButtonElement | null>());
 
-    const isGit = vcsStatus !== undefined ? vcsStatus.isGitRepo : worktreeBranch !== undefined;
-    const curBranch =
-        vcsStatus !== undefined
-            ? vcsStatus.isGitRepo
-                ? vcsStatus.currentBranch
-                : undefined
-            : worktreeBranch;
-    const hasEnv =
-        Boolean(onCopyPath && workspacePath) ||
-        Boolean(onChangeInstance && instances?.length) ||
-        onToggleWorktree !== undefined;
-    const canBranch =
-        !disabled &&
-        isGit &&
-        (onSwitchBranch !== undefined || (vcsStatus?.branches.length ?? 0) > 0);
-
-    useDismissible(Boolean(openMenu), () => setOpenMenu(null), {
-        ref: rootRef,
-        preventDefault: false,
+    const [tb, setTbRaw] = useState<ToolbarState>({
+        openMenu: null,
+        q: "",
+        activeIdx: 0,
+        switching: false,
+        branches: [],
+        worktrees: [],
+        loading: false,
+        instances: [],
     });
-
-    useEffect(() => {
-        if (openMenu === "branch") {
-            setQ("");
-            setActiveIdx(0);
-            setErr(undefined);
-            searchRef.current?.focus();
-        }
-    }, [openMenu]);
-
-    const { style: popStyle } = useFloatingPosition(
-        Boolean(openMenu),
-        openMenu === "env" ? envRef : brRef,
-        popRef,
-        {
-            placement: popoverPlacement,
-            align: compact ? "right" : "left",
-            width: compact ? 268 : 276,
-            estHeight: 260,
-            minFlipHeight: 180,
-            minMaxHeight: 140,
-            anchorBottom: true,
-            deps: [openMenu],
-        },
+    const setTb = useCallback(
+        (patch: Partial<ToolbarState>) => setTbRaw((prev) => ({ ...prev, ...patch })),
+        [],
     );
 
-    const sorted = useMemo(
-        () =>
-            [...(vcsStatus?.branches ?? [])].sort(
+    const projectId = project?.id;
+    const instanceName = project?.instance || "local";
+    const workspacePath = thread?.workspaceOverride?.path ?? project?.path;
+    const isWorktree = Boolean(
+        thread?.workspaceOverride?.ownedByHarness ||
+        (thread?.workspaceOverride?.path &&
+            project?.path &&
+            thread.workspaceOverride.path !== project.path),
+    );
+    const isGit = tb.isGitRepo ?? cachedGit?.isRepo ?? Boolean(thread?.workspaceOverride?.branch);
+    const curBranch =
+        tb.isGitRepo === false
+            ? undefined
+            : (tb.currentBranch ?? cachedGit?.branch ?? thread?.workspaceOverride?.branch);
+
+    const setMenu = useCallback(
+        (openMenu: "env" | "branch" | null) =>
+            setTb({
+                openMenu,
+                ...(openMenu === "branch" ? { q: "", activeIdx: 0, err: undefined } : {}),
+            }),
+        [setTb],
+    );
+
+    const refreshVcs = useCallback(
+        async (signal?: AbortSignal) => {
+            setTb({ loading: true });
+            const req = signal ? { signal } : undefined;
+            const [stRes, brRes, wtRes] = await Promise.allSettled([
+                client.workspace.gitStatus({ sessionId, threadId }, req),
+                client.workspace.gitBranches({ sessionId, threadId }, req),
+                projectId
+                    ? client.workspace.listWorktrees({ projectId }, req)
+                    : Promise.resolve([] as WorktreeInfo[]),
+            ]);
+            if (signal?.aborted) return;
+            const status = stRes.status === "fulfilled" ? stRes.value : undefined;
+            const branches = brRes.status === "fulfilled" ? brRes.value : undefined;
+            const worktrees = wtRes.status === "fulfilled" ? wtRes.value : undefined;
+            if (status && !status.isRepo) {
+                setTb({
+                    isGitRepo: false,
+                    currentBranch: undefined,
+                    branches: [],
+                    ...(worktrees !== undefined ? { worktrees } : {}),
+                    loading: false,
+                });
+                return;
+            }
+            setTb({
+                ...(status ? { isGitRepo: true, currentBranch: status.branch } : {}),
+                ...(branches !== undefined
+                    ? { branches, ...(branches.length > 0 ? { isGitRepo: true } : {}) }
+                    : {}),
+                ...(worktrees !== undefined ? { worktrees } : {}),
+                loading: false,
+            });
+        },
+        [client.workspace, projectId, sessionId, setTb, threadId],
+    );
+
+    useEffect(() => {
+        const ctrl = new AbortController();
+        void refreshVcs(ctrl.signal);
+        return () => ctrl.abort();
+    }, [refreshVcs]);
+
+    useEffect(() => {
+        if (tb.openMenu === "env") {
+            const ctrl = new AbortController();
+            void Promise.allSettled([
+                client.workspace.listInstances({ signal: ctrl.signal }),
+                projectId
+                    ? client.workspace.listWorktrees({ projectId }, { signal: ctrl.signal })
+                    : Promise.resolve([] as WorktreeInfo[]),
+            ]).then(([instRes, wtRes]) => {
+                if (ctrl.signal.aborted) return;
+                setTb({
+                    ...(instRes.status === "fulfilled"
+                        ? { instances: normalizeInstances(instRes.value) }
+                        : {}),
+                    ...(wtRes.status === "fulfilled" ? { worktrees: wtRes.value } : {}),
+                });
+            });
+            return () => ctrl.abort();
+        }
+        if (tb.openMenu === "branch") {
+            const ctrl = new AbortController();
+            void refreshVcs(ctrl.signal);
+            const raf = window.requestAnimationFrame(() => searchRef.current?.focus());
+            return () => {
+                ctrl.abort();
+                window.cancelAnimationFrame(raf);
+            };
+        }
+        return undefined;
+    }, [tb.openMenu, client.workspace, projectId, refreshVcs, setTb]);
+
+    const worktreeByBranch = useMemo(() => {
+        const map = new Map<string, string>();
+        for (const wt of tb.worktrees) {
+            if (wt.branch) map.set(wt.branch, wt.path);
+        }
+        return map;
+    }, [tb.worktrees]);
+
+    const sortedBranches = useMemo<readonly BranchEntry[]>(() => {
+        const names = new Set(tb.branches);
+        if (curBranch) names.add(curBranch);
+        return Array.from(names)
+            .map((raw) => {
+                const remote = raw.startsWith("remotes/") || raw.startsWith("origin/");
+                const name = raw.startsWith("remotes/") ? raw.slice(8) : raw;
+                const wtPath = !remote ? worktreeByBranch.get(name) : undefined;
+                return {
+                    name,
+                    current: !remote && name === curBranch,
+                    remote,
+                    ...(wtPath ? { worktreePath: wtPath } : {}),
+                };
+            })
+            .sort(
                 (a, b) =>
                     Number(b.current) - Number(a.current) ||
-                    Number(a.remote === true) - Number(b.remote === true) ||
+                    Number(a.remote) - Number(b.remote) ||
                     a.name.localeCompare(b.name),
-            ),
-        [vcsStatus?.branches],
-    );
+            );
+    }, [tb.branches, curBranch, worktreeByBranch]);
 
-    const opts = useMemo<BranchOpt[]>(() => {
-        const t = q.trim(),
-            low = t.toLowerCase();
+    const opts = useMemo<readonly BranchOpt[]>(() => {
+        const trimmed = tb.q.trim();
+        const low = trimmed.toLowerCase();
         const list: BranchOpt[] = (
-            low ? sorted.filter((b) => b.name.toLowerCase().includes(low)) : sorted
+            low ? sortedBranches.filter((b) => b.name.toLowerCase().includes(low)) : sortedBranches
         ).map((branch) => ({ kind: "branch", branch }));
         if (
-            t &&
-            !sorted.some((b) => b.name.toLowerCase() === low) &&
-            onSwitchBranch &&
-            validBranch(t)
-        )
-            list.push({ kind: "create", name: t });
+            trimmed &&
+            !sortedBranches.some((b) => b.name.toLowerCase() === low) &&
+            validBranch(trimmed)
+        ) {
+            list.push({ kind: "create", name: trimmed });
+        }
         return list;
-    }, [sorted, q, onSwitchBranch]);
+    }, [sortedBranches, tb.q]);
 
-    const clamped = opts.length ? Math.min(activeIdx, opts.length - 1) : 0;
+    const clamped = opts.length > 0 ? Math.min(tb.activeIdx, opts.length - 1) : 0;
+
     useEffect(() => {
-        if (openMenu === "branch")
+        if (tb.openMenu === "branch") {
             itemRefs.current.get(clamped)?.scrollIntoView?.({ block: "nearest" });
-    }, [clamped, openMenu]);
+        }
+    }, [clamped, tb.openMenu]);
 
-    const pick = async (opt: BranchOpt) => {
-        if (!onSwitchBranch || switching) return;
+    const pickBranch = async (opt: BranchOpt) => {
+        if (tb.switching) return;
         if (opt.kind === "branch" && opt.branch.current) {
-            setOpenMenu(null);
+            setMenu(null);
             return;
         }
-        setSwitching(true);
-        setErr(undefined);
+        setTb({ switching: true, err: undefined });
         try {
-            await onSwitchBranch(opt.kind === "create" ? opt.name : opt.branch.name, {
-                create: opt.kind === "create",
+            const target = opt.kind === "create" ? opt.name : opt.branch.name;
+            await client.workspace.gitSwitchBranch({
+                sessionId,
+                threadId,
+                branch: target,
+                ...(opt.kind === "create" ? { create: true } : {}),
             });
-            setOpenMenu(null);
-        } catch (e: unknown) {
-            setErr(e instanceof Error ? e.message : String(e));
-        } finally {
-            setSwitching(false);
+            setTb({ switching: false, err: undefined, openMenu: null });
+            void refreshVcs();
+        } catch (err) {
+            setTb({
+                switching: false,
+                err: err instanceof Error ? err.message : String(err),
+            });
+        }
+    };
+
+    const createWorktree = async () => {
+        if (!projectId || tb.switching) return;
+        setTb({ switching: true, err: undefined });
+        try {
+            const wt = await client.workspace.createWorktree({
+                projectId,
+                sessionId,
+                ...(curBranch ? { baseRef: curBranch } : {}),
+            });
+            notify(t("Worktree created."), "success");
+            setTb({ switching: false, worktrees: [...tb.worktrees, wt] });
+        } catch (err) {
+            setTb({ switching: false, err: err instanceof Error ? err.message : String(err) });
         }
     };
 
@@ -164,26 +289,28 @@ export function BranchToolbar({
         if (e.nativeEvent.isComposing || e.keyCode === 229) return;
         if (e.key === "ArrowDown" || e.key === "ArrowUp") {
             e.preventDefault();
-            if (opts.length)
-                setActiveIdx(
-                    (p) => (p + (e.key === "ArrowDown" ? 1 : -1) + opts.length) % opts.length,
-                );
+            if (opts.length > 0) {
+                setTb({
+                    activeIdx:
+                        (clamped + (e.key === "ArrowDown" ? 1 : -1) + opts.length) % opts.length,
+                });
+            }
         } else if (e.key === "Enter") {
             e.preventDefault();
-            if (opts[clamped]) void pick(opts[clamped]);
+            if (opts[clamped]) void pickBranch(opts[clamped]!);
         } else if (e.key === "Escape") {
             e.preventDefault();
             e.stopPropagation();
-            setOpenMenu(null);
+            setMenu(null);
         }
     };
 
     const indexed = opts.map((opt, idx) => ({ opt, idx }));
-    const localBr = indexed.filter((x) => x.opt.kind === "branch" && x.opt.branch.remote !== true);
-    const remoteBr = indexed.filter((x) => x.opt.kind === "branch" && x.opt.branch.remote === true);
+    const localBr = indexed.filter((x) => x.opt.kind === "branch" && !x.opt.branch.remote);
+    const remoteBr = indexed.filter((x) => x.opt.kind === "branch" && x.opt.branch.remote);
     const createOpt = indexed.find((x) => x.opt.kind === "create");
 
-    const renderList = (items: typeof localBr, remote: boolean) =>
+    const renderBranchList = (items: typeof localBr, remote: boolean) =>
         items.map(({ opt, idx }) => {
             if (opt.kind !== "branch") return null;
             const b = opt.branch;
@@ -196,189 +323,225 @@ export function BranchToolbar({
                     type="button"
                     role="option"
                     aria-selected={b.current}
-                    disabled={switching}
-                    className={`branch-popover-item${idx === clamped ? " branch-popover-item--active" : ""}${b.current ? " branch-popover-item--selected" : ""}`}
-                    onMouseEnter={() => setActiveIdx(idx)}
-                    onClick={() => void pick(opt)}
+                    disabled={tb.switching}
+                    className={`${styles.branchPopoverItem}${idx === clamped ? ` ${styles.branchPopoverItemActive}` : ""}${b.current ? ` ${styles.branchPopoverItemSelected}` : ""}`}
+                    onMouseEnter={() => setTb({ activeIdx: idx })}
+                    onClick={() => void pickBranch(opt)}
                 >
                     <Ic.GitBranchIcon size={12} />
-                    <span className="branch-popover-item-name mono" dir="ltr">
+                    <span className={`${styles.branchPopoverItemName} ${styles.mono}`} dir="ltr">
                         {b.name}
                     </span>
                     {remote ? (
-                        <span className="branch-popover-badge branch-popover-badge--remote">
+                        <span
+                            className={`${styles.branchPopoverBadge} ${styles.branchPopoverBadgeRemote}`}
+                        >
                             {t("remote")}
                         </span>
                     ) : b.current ? (
-                        <>
-                            <span className="branch-popover-badge branch-popover-badge--current">
-                                {t("current")}
-                            </span>
-                            <Ic.CheckIcon size={12} />
-                        </>
+                        <span
+                            className={`${styles.branchPopoverBadge} ${styles.branchPopoverBadgeCurrent}`}
+                        >
+                            {t("current")}
+                        </span>
                     ) : b.worktreePath ? (
-                        <span className="branch-popover-badge branch-popover-badge--worktree">
+                        <span
+                            className={`${styles.branchPopoverBadge} ${styles.branchPopoverBadgeWorktree}`}
+                        >
                             {t("worktree")}
                         </span>
                     ) : null}
+                    {!remote && b.current && <Ic.CheckIcon size={12} />}
                 </button>
             );
         });
 
+    const hasEnv = Boolean(workspacePath || instanceName);
+
     return (
         <div
-            ref={rootRef}
-            className={`branch-toolbar${compact ? " branch-toolbar--compact" : ""}`}
+            className={`${styles.branchToolbar}${compact ? ` ${styles.branchToolbarCompact}` : ""}`}
             data-testid="branch-toolbar"
         >
-            <div className="branch-toolbar-slot">
+            <div className={styles.branchToolbarSlot}>
                 <button
                     ref={envRef}
                     type="button"
-                    className={`branch-toolbar-pill${openMenu === "env" ? " branch-toolbar-pill--open" : ""}`}
-                    aria-expanded={hasEnv ? openMenu === "env" : undefined}
+                    className={`${styles.branchToolbarPill}${tb.openMenu === "env" ? ` ${styles.branchToolbarPillOpen}` : ""}`}
+                    aria-expanded={hasEnv ? tb.openMenu === "env" : undefined}
                     aria-haspopup={hasEnv ? "dialog" : undefined}
                     aria-label={t("Instance and workspace mode")}
-                    disabled={disabled || !hasEnv}
-                    title={workspacePath ? `${instanceName}:${workspacePath}` : instanceName}
+                    title={`${instanceName} · ${isWorktree ? t("Worktree") : t("Local copy")}${workspacePath ? ` · ${workspacePath}` : ""}`}
                     dir="ltr"
-                    onClick={() => hasEnv && setOpenMenu((p) => (p === "env" ? null : "env"))}
+                    onClick={() => setMenu(tb.openMenu === "env" ? null : "env")}
                 >
                     <Ic.MonitorIcon size={12} />
-                    <span className="branch-toolbar-pill-text">{instanceName}</span>
-                    <span className="branch-toolbar-sep">·</span>
-                    <Ic.FolderIcon size={12} />
-                    <span>{isWorktree ? t("Worktree") : t("Local copy")}</span>
+                    <span className={styles.branchToolbarPillText}>{instanceName}</span>
                     {hasEnv && <Ic.ChevronDownIcon size={11} />}
                 </button>
 
-                {openMenu === "env" && hasEnv && (
-                    <div
-                        ref={popRef}
-                        className={`branch-popover branch-popover--${popoverPlacement}`}
-                        style={popStyle}
-                        role="dialog"
-                        aria-label={t("Environment and workspace options")}
-                        data-testid="branch-toolbar-env-popover"
-                    >
-                        {workspacePath && (
-                            <div className="branch-popover-path-row">
+                <Popover
+                    open={tb.openMenu === "env"}
+                    anchorRef={envRef}
+                    onClose={() => setMenu(null)}
+                    placement={popoverPlacement}
+                    align={compact ? "right" : "left"}
+                    width={compact ? 268 : 276}
+                    estHeight={240}
+                    minFlipHeight={160}
+                    role="dialog"
+                    ariaLabel={t("Environment and workspace options")}
+                    testId="branch-toolbar-env-popover"
+                    className={styles.branchPopover}
+                >
+                    {workspacePath && (
+                        <>
+                            <div className={styles.branchPopoverPathRow}>
                                 <span
-                                    className="branch-popover-path-text mono"
+                                    className={`${styles.branchPopoverPathText} ${styles.mono}`}
                                     dir="ltr"
                                     title={workspacePath}
                                 >
                                     {workspacePath}
                                 </span>
-                                {onCopyPath && (
-                                    <button
-                                        type="button"
-                                        className="branch-popover-refresh"
-                                        aria-label={t("Copy workspace path")}
-                                        title={t("Copy path")}
-                                        onClick={() => {
-                                            onCopyPath(workspacePath);
-                                            setOpenMenu(null);
-                                        }}
-                                    >
-                                        <Ic.CopyIcon size={12} />
-                                    </button>
-                                )}
+                                <button
+                                    type="button"
+                                    className={styles.branchPopoverRefresh}
+                                    aria-label={t("Copy workspace path")}
+                                    title={t("Copy path")}
+                                    onClick={() => {
+                                        copyClip(workspacePath);
+                                        notify(t("Copied {path}", { path: workspacePath }), "info");
+                                        setMenu(null);
+                                    }}
+                                >
+                                    <Ic.CopyIcon size={12} />
+                                </button>
                             </div>
-                        )}
-                        {onToggleWorktree && (
-                            <>
-                                {workspacePath && <div className="branch-popover-divider" />}
-                                <div className="branch-popover-section">{t("Workspace Mode")}</div>
-                                <div className="branch-popover-list">
-                                    {(
-                                        [
-                                            [
-                                                false,
-                                                "Local copy",
-                                                <Ic.FolderIcon key="f" size={12} />,
-                                            ],
-                                            [
-                                                true,
-                                                "Isolated Worktree",
-                                                <Ic.GitBranchIcon key="g" size={12} />,
-                                            ],
-                                        ] as const
-                                    ).map(([val, label, icon]) => (
-                                        <button
-                                            key={label}
-                                            type="button"
-                                            className={`branch-popover-item${isWorktree === val ? " branch-popover-item--selected" : ""}`}
-                                            onClick={() => {
-                                                onToggleWorktree(val);
-                                                setOpenMenu(null);
-                                            }}
-                                        >
-                                            {icon}
-                                            <span className="branch-popover-item-name">
-                                                {t(label)}
-                                            </span>
-                                            {isWorktree === val && <Ic.CheckIcon size={12} />}
-                                        </button>
-                                    ))}
-                                </div>
-                            </>
-                        )}
-                        {onChangeInstance && instances && instances.length > 0 && (
-                            <>
-                                <div className="branch-popover-divider" />
-                                <div className="branch-popover-section">{t("Target Instance")}</div>
-                                <div className="branch-popover-list">
-                                    {instances.map((e) => {
-                                        const cur = e.name === instanceName;
-                                        return (
-                                            <button
-                                                key={e.name}
-                                                type="button"
-                                                disabled={!e.ready && !cur}
-                                                className={`branch-popover-item${cur ? " branch-popover-item--selected" : ""}`}
-                                                onClick={() => {
-                                                    onChangeInstance(e.name);
-                                                    setOpenMenu(null);
-                                                }}
-                                            >
-                                                <span
-                                                    className={`status-dot ${e.ready ? "status-dot--completed" : "status-dot--failed"}`}
-                                                />
-                                                <span
-                                                    className="branch-popover-item-name"
-                                                    dir="ltr"
-                                                >
-                                                    {e.name}
-                                                </span>
-                                                <span className="branch-popover-badge">
-                                                    {e.ready ? t("Ready") : t("Offline")}
-                                                </span>
-                                                {cur && <Ic.CheckIcon size={12} />}
-                                            </button>
-                                        );
-                                    })}
-                                </div>
-                            </>
+                            <div className={styles.branchPopoverDivider} />
+                        </>
+                    )}
+
+                    <div className={styles.branchPopoverSection}>{t("Workspace Mode")}</div>
+                    <div className={styles.branchPopoverList}>
+                        <div
+                            className={`${styles.branchPopoverItem} ${styles.branchPopoverItemSelected}`}
+                        >
+                            {isWorktree ? (
+                                <Ic.GitBranchIcon size={12} />
+                            ) : (
+                                <Ic.FolderIcon size={12} />
+                            )}
+                            <span className={styles.branchPopoverItemName}>
+                                {isWorktree ? t("Isolated Worktree") : t("Local copy")}
+                            </span>
+                            {isWorktree && (
+                                <span
+                                    className={`${styles.branchPopoverBadge} ${styles.branchPopoverBadgeWorktree}`}
+                                >
+                                    {t("worktree")}
+                                </span>
+                            )}
+                            <Ic.CheckIcon size={12} />
+                        </div>
+                        {isGit && projectId && (
+                            <button
+                                type="button"
+                                disabled={tb.switching}
+                                className={`${styles.branchPopoverItem} ${styles.branchPopoverCreate}`}
+                                onClick={() => void createWorktree()}
+                            >
+                                <Ic.PlusIcon size={12} />
+                                <span className={styles.branchPopoverItemName}>
+                                    {t("Create Worktree")}
+                                </span>
+                            </button>
                         )}
                     </div>
-                )}
+
+                    {tb.worktrees.length > 0 && (
+                        <>
+                            <div className={styles.branchPopoverDivider} />
+                            <div className={styles.branchPopoverSection}>{t("Worktrees")}</div>
+                            <div className={styles.branchPopoverList}>
+                                {tb.worktrees.map((wt) => (
+                                    <button
+                                        key={wt.id}
+                                        type="button"
+                                        className={styles.branchPopoverItem}
+                                        title={wt.path}
+                                        onClick={() => {
+                                            copyClip(wt.path);
+                                            notify(t("Copied {path}", { path: wt.path }), "info");
+                                        }}
+                                    >
+                                        <Ic.GitBranchIcon size={12} />
+                                        <span
+                                            className={`${styles.branchPopoverItemName} ${styles.mono}`}
+                                            dir="ltr"
+                                        >
+                                            {wt.branch || wt.path}
+                                        </span>
+                                        <span
+                                            className={`${styles.branchPopoverBadge} ${styles.branchPopoverBadgeWorktree}`}
+                                        >
+                                            {t("worktree")}
+                                        </span>
+                                    </button>
+                                ))}
+                            </div>
+                        </>
+                    )}
+
+                    {tb.instances.length > 0 && (
+                        <>
+                            <div className={styles.branchPopoverDivider} />
+                            <div className={styles.branchPopoverSection}>
+                                {t("Target Instance")}
+                            </div>
+                            <div className={styles.branchPopoverList}>
+                                {tb.instances.map((entry) => {
+                                    const cur = entry.name === instanceName;
+                                    return (
+                                        <div
+                                            key={entry.name}
+                                            className={`${styles.branchPopoverItem}${cur ? ` ${styles.branchPopoverItemSelected}` : ""}`}
+                                        >
+                                            <span
+                                                className={`${styles.statusDot} ${entry.ready ? styles.statusDotCompleted : styles.statusDotFailed}`}
+                                            />
+                                            <span
+                                                className={styles.branchPopoverItemName}
+                                                dir="ltr"
+                                            >
+                                                {entry.name}
+                                            </span>
+                                            <span className={styles.branchPopoverBadge}>
+                                                {entry.ready ? t("Ready") : t("Offline")}
+                                            </span>
+                                            {cur && <Ic.CheckIcon size={12} />}
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </>
+                    )}
+                </Popover>
             </div>
 
-            {vcsStatus !== undefined && !vcsStatus.isGitRepo ? (
-                <span className="branch-toolbar-nogit" data-testid="branch-toolbar-nogit">
+            {tb.isGitRepo === false ? (
+                <span className={styles.branchToolbarNogit} data-testid="branch-toolbar-nogit">
                     {t("No git repo")}
                 </span>
-            ) : isGit && (curBranch !== undefined || vcsLoading) ? (
-                <div className="branch-toolbar-slot">
+            ) : isGit && (curBranch !== undefined || tb.loading) ? (
+                <div className={styles.branchToolbarSlot}>
                     <button
                         ref={brRef}
                         type="button"
-                        className={`branch-toolbar-pill${openMenu === "branch" ? " branch-toolbar-pill--open" : ""}`}
-                        aria-expanded={openMenu === "branch"}
+                        className={`${styles.branchToolbarPill}${tb.openMenu === "branch" ? ` ${styles.branchToolbarPillOpen}` : ""}`}
+                        aria-expanded={tb.openMenu === "branch"}
                         aria-haspopup="listbox"
                         aria-label={t("Switch git branch")}
-                        disabled={!canBranch}
                         title={
                             curBranch
                                 ? t("Current branch: {branch}", { branch: curBranch })
@@ -386,124 +549,162 @@ export function BranchToolbar({
                         }
                         dir="ltr"
                         data-testid="branch-picker-trigger"
-                        onClick={() =>
-                            canBranch && setOpenMenu((p) => (p === "branch" ? null : "branch"))
-                        }
+                        onClick={() => setMenu(tb.openMenu === "branch" ? null : "branch")}
                     >
                         <Ic.GitBranchIcon size={12} />
-                        <span className="branch-toolbar-pill-text mono">
+                        <span className={`${styles.branchToolbarPillText} ${styles.mono}`}>
                             {curBranch ?? t("Loading...")}
                         </span>
-                        {canBranch && <Ic.ChevronDownIcon size={11} />}
+                        <Ic.ChevronDownIcon size={11} />
                     </button>
 
-                    {openMenu === "branch" && (
-                        <div
-                            ref={popRef}
-                            className={`branch-popover branch-popover--${popoverPlacement}`}
-                            style={popStyle}
-                            role="dialog"
-                            aria-label={t("Select git branch")}
-                            data-testid="branch-picker-popover"
-                        >
-                            <div className="branch-popover-search-row">
-                                <Ic.SearchIcon
-                                    size={13}
-                                    style={{ color: "var(--text-muted)", flexShrink: 0 }}
-                                />
-                                <input
-                                    ref={searchRef}
-                                    type="text"
-                                    dir="ltr"
-                                    className="branch-popover-search"
-                                    aria-label={t("Search or create branch")}
-                                    placeholder={t("Search or create branch...")}
-                                    value={q}
-                                    disabled={switching}
-                                    onChange={(e) => {
-                                        setQ(e.target.value);
-                                        setActiveIdx(0);
-                                        setErr(undefined);
-                                    }}
-                                    onKeyDown={onSearchKey}
-                                />
-                                {onRefreshVcs && (
-                                    <button
-                                        type="button"
-                                        className="branch-popover-refresh"
-                                        aria-label={t("Refresh branches")}
-                                        title={t("Refresh branches")}
-                                        onClick={onRefreshVcs}
-                                    >
-                                        <Ic.RefreshIcon size={12} />
-                                    </button>
-                                )}
-                            </div>
-                            <div className="branch-popover-list" role="listbox">
-                                {!opts.length ? (
-                                    <div className="branch-popover-empty">
-                                        {vcsLoading
-                                            ? t("Loading branches...")
-                                            : t("No branches found.")}
-                                    </div>
-                                ) : (
-                                    <>
-                                        {localBr.length > 0 && (
-                                            <>
-                                                <div className="branch-popover-section">
-                                                    {t("Local branches")}
-                                                </div>
-                                                {renderList(localBr, false)}
-                                            </>
-                                        )}
-                                        {remoteBr.length > 0 && (
-                                            <>
-                                                {localBr.length > 0 && (
-                                                    <div className="branch-popover-divider" />
-                                                )}
-                                                <div className="branch-popover-section">
-                                                    {t("Remote branches")}
-                                                </div>
-                                                {renderList(remoteBr, true)}
-                                            </>
-                                        )}
-                                        {createOpt && createOpt.opt.kind === "create" && (
-                                            <>
-                                                {(localBr.length > 0 || remoteBr.length > 0) && (
-                                                    <div className="branch-popover-divider" />
-                                                )}
+                    <Popover
+                        open={tb.openMenu === "branch"}
+                        anchorRef={brRef}
+                        onClose={() => setMenu(null)}
+                        placement={popoverPlacement}
+                        align={compact ? "right" : "left"}
+                        width={compact ? 268 : 276}
+                        estHeight={280}
+                        minFlipHeight={180}
+                        role="dialog"
+                        ariaLabel={t("Select git branch")}
+                        testId="branch-picker-popover"
+                        className={styles.branchPopover}
+                    >
+                        <div className={styles.branchPopoverSearchRow}>
+                            <Ic.SearchIcon
+                                size={13}
+                                style={{ color: "var(--text-muted)", flexShrink: 0 }}
+                            />
+                            <input
+                                ref={searchRef}
+                                type="text"
+                                dir="ltr"
+                                className={styles.branchPopoverSearch}
+                                aria-label={t("Search or create branch")}
+                                placeholder={t("Search or create branch...")}
+                                value={tb.q}
+                                disabled={tb.switching}
+                                onChange={(e) =>
+                                    setTb({ q: e.target.value, activeIdx: 0, err: undefined })
+                                }
+                                onKeyDown={onSearchKey}
+                            />
+                            <button
+                                type="button"
+                                className={styles.branchPopoverRefresh}
+                                aria-label={t("Refresh branches")}
+                                title={t("Refresh branches")}
+                                onClick={() => void refreshVcs()}
+                            >
+                                <Ic.RefreshIcon size={12} />
+                            </button>
+                        </div>
+
+                        <div className={styles.branchPopoverList} role="listbox">
+                            {opts.length === 0 ? (
+                                <div className={styles.branchPopoverEmpty}>
+                                    {tb.loading
+                                        ? t("Loading branches...")
+                                        : t("No branches found.")}
+                                </div>
+                            ) : (
+                                <>
+                                    {localBr.length > 0 && (
+                                        <>
+                                            <div className={styles.branchPopoverSection}>
+                                                {t("Local branches")}
+                                            </div>
+                                            {renderBranchList(localBr, false)}
+                                        </>
+                                    )}
+                                    {remoteBr.length > 0 && (
+                                        <>
+                                            {localBr.length > 0 && (
+                                                <div className={styles.branchPopoverDivider} />
+                                            )}
+                                            <div className={styles.branchPopoverSection}>
+                                                {t("Remote branches")}
+                                            </div>
+                                            {renderBranchList(remoteBr, true)}
+                                        </>
+                                    )}
+                                    {tb.worktrees.length > 0 && !tb.q.trim() && (
+                                        <>
+                                            <div className={styles.branchPopoverDivider} />
+                                            <div className={styles.branchPopoverSection}>
+                                                {t("Worktrees")}
+                                            </div>
+                                            {tb.worktrees.map((wt) => (
                                                 <button
-                                                    ref={(el) => {
-                                                        itemRefs.current.set(createOpt.idx, el);
-                                                    }}
+                                                    key={wt.id}
                                                     type="button"
-                                                    role="option"
-                                                    aria-selected={false}
-                                                    disabled={switching}
-                                                    className={`branch-popover-item branch-popover-create${createOpt.idx === clamped ? " branch-popover-item--active" : ""}`}
-                                                    onMouseEnter={() => setActiveIdx(createOpt.idx)}
-                                                    onClick={() => void pick(createOpt.opt)}
+                                                    className={styles.branchPopoverItem}
+                                                    title={wt.path}
+                                                    onClick={() => {
+                                                        copyClip(wt.path);
+                                                        notify(
+                                                            t("Copied {path}", { path: wt.path }),
+                                                            "info",
+                                                        );
+                                                    }}
                                                 >
-                                                    <Ic.PlusIcon size={12} />
-                                                    <span className="branch-popover-item-name">
-                                                        {t("Create new branch")}{" "}
-                                                        <span className="mono" dir="ltr">
-                                                            {createOpt.opt.name}
-                                                        </span>
+                                                    <Ic.GitBranchIcon size={12} />
+                                                    <span
+                                                        className={`${styles.branchPopoverItemName} ${styles.mono}`}
+                                                        dir="ltr"
+                                                    >
+                                                        {wt.branch || wt.path}
+                                                    </span>
+                                                    <span
+                                                        className={`${styles.branchPopoverBadge} ${styles.branchPopoverBadgeWorktree}`}
+                                                    >
+                                                        {t("worktree")}
                                                     </span>
                                                 </button>
-                                            </>
-                                        )}
-                                    </>
-                                )}
-                            </div>
-                            {err && (
-                                <div className="branch-popover-error" role="alert">
-                                    {err}
-                                </div>
+                                            ))}
+                                        </>
+                                    )}
+                                    {createOpt && createOpt.opt.kind === "create" && (
+                                        <>
+                                            {(localBr.length > 0 || remoteBr.length > 0) && (
+                                                <div className={styles.branchPopoverDivider} />
+                                            )}
+                                            <button
+                                                ref={(el) => {
+                                                    itemRefs.current.set(createOpt.idx, el);
+                                                }}
+                                                type="button"
+                                                role="option"
+                                                aria-selected={false}
+                                                disabled={tb.switching}
+                                                className={`${styles.branchPopoverItem} ${styles.branchPopoverCreate}${createOpt.idx === clamped ? ` ${styles.branchPopoverItemActive}` : ""}`}
+                                                onMouseEnter={() =>
+                                                    setTb({ activeIdx: createOpt.idx })
+                                                }
+                                                onClick={() => void pickBranch(createOpt.opt)}
+                                            >
+                                                <Ic.PlusIcon size={12} />
+                                                <span className={styles.branchPopoverItemName}>
+                                                    {t("Create new branch")}{" "}
+                                                    <span className={styles.mono} dir="ltr">
+                                                        {createOpt.opt.name}
+                                                    </span>
+                                                </span>
+                                            </button>
+                                        </>
+                                    )}
+                                </>
                             )}
                         </div>
-                    )}
+
+                        {tb.err && (
+                            <div className={styles.branchPopoverError} role="alert">
+                                {tb.err}
+                            </div>
+                        )}
+                    </Popover>
                 </div>
             ) : null}
         </div>

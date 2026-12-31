@@ -4,7 +4,7 @@
   "activation": "lazy",
   "id": "harness",
   "name": "portable-devshell Agent Harness",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "entry": "dist/index.js",
   "capabilities": ["processes", "secrets"],
   "secrets": {

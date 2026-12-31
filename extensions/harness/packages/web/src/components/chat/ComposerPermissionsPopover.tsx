@@ -1,68 +1,84 @@
 import type { ApprovalProfile, ExecutionMode } from "@portable-devshell/harness-contracts";
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { useI18n } from "../../lib/i18n.js";
-import "../../styles/panels.css";
-import * as Ic from "../ui/Icons.js";
-import { useDismissible } from "../ui/Primitives.js";
+import { useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+
+import { useHarness, useI18n } from "../../context/HarnessContext.js";
+import {
+    FileIcon,
+    FolderIcon,
+    LockIcon,
+    ShieldAlertIcon,
+    ShieldIcon,
+    SparklesIcon,
+    TerminalIcon,
+    XIcon,
+} from "../ui/Icons.js";
+import { Popover } from "../ui/Popover.js";
+import styles from "../../styles/Chat.module.css";
 
 export interface PermissionsControlsProps {
-    approvalProfile: ApprovalProfile;
-    executionMode: ExecutionMode;
-    supportsStrictMode: boolean;
-    isRemoteWorkspace?: boolean;
-    onChangeApprovalProfile: (profile: ApprovalProfile) => void;
-    onChangeExecutionMode: (mode: ExecutionMode) => void;
-    compact?: boolean;
+    readonly approvalProfile: ApprovalProfile;
+    readonly executionMode: ExecutionMode;
+    readonly supportsStrictMode: boolean;
+    readonly isRemoteWorkspace?: boolean;
+    readonly onChangeApprovalProfile: (profile: ApprovalProfile) => void;
+    readonly onChangeExecutionMode: (mode: ExecutionMode) => void;
+    readonly compact?: boolean;
 }
 
 export interface ComposerPermissionsPopoverProps extends PermissionsControlsProps {
-    open: boolean;
-    onClose: () => void;
+    readonly open: boolean;
+    readonly anchorRef: RefObject<HTMLElement | null>;
+    readonly extraRefs?: readonly RefObject<HTMLElement | null>[];
+    readonly onClose: () => void;
+    readonly projectId?: string;
 }
 
-const APPROVAL_OPTS: readonly [ApprovalProfile, string, (sz: number) => ReactNode, string][] = [
+type RadioOpt<T extends string> = readonly [T, string, (sz: number) => ReactNode, string];
+
+const APPROVAL_OPTS: readonly RadioOpt<ApprovalProfile>[] = [
     [
         "plan",
         "Plan",
-        (sz) => <Ic.FileIcon size={sz} />,
+        (sz) => <FileIcon size={sz} />,
         "Read-only exploration and planning. File writes and shell execution are blocked.",
     ],
     [
-        "supervised",
+        "ask",
         "Supervised",
-        (sz) => <Ic.ShieldIcon size={sz} />,
+        (sz) => <ShieldIcon size={sz} />,
         "Prompt for your confirmation before editing files or running shell commands.",
     ],
     [
         "workspace-auto",
         "Workspace",
-        (sz) => <Ic.FolderIcon size={sz} />,
+        (sz) => <FolderIcon size={sz} />,
         "Auto-approve edits and commands inside this workspace; ask before external actions.",
     ],
     [
-        "full-auto",
+        "auto",
         "Full Auto",
-        (sz) => <Ic.SparklesIcon size={sz} />,
+        (sz) => <SparklesIcon size={sz} />,
         "Execute all tool calls and shell commands autonomously without approval prompts.",
     ],
 ];
-const EXEC_OPTS: readonly [ExecutionMode, string, (sz: number) => ReactNode, string][] = [
+
+const EXEC_OPTS: readonly RadioOpt<ExecutionMode>[] = [
     [
         "devshell-strict",
         "Full DevShell",
-        (sz) => <Ic.LockIcon size={sz} />,
+        (sz) => <LockIcon size={sz} />,
         "Route all file and shell tools strictly through the DevShell environment bridge.",
     ],
     [
         "local-hybrid",
         "Hybrid",
-        (sz) => <Ic.TerminalIcon size={sz} />,
+        (sz) => <TerminalIcon size={sz} />,
         "Combine DevShell environment tools with the driver's native built-in tools.",
     ],
     [
-        "devshell-disabled",
+        "local-only",
         "Off",
-        (sz) => <Ic.XIcon size={sz} />,
+        (sz) => <XIcon size={sz} />,
         "Disable the DevShell tool bridge and rely only on the driver's native tools.",
     ],
 ];
@@ -97,6 +113,101 @@ function navRadio(
     return next !== undefined && !isDis(next) ? next : undefined;
 }
 
+function PermRadioGroup<T extends string>(p: {
+    readonly title: string;
+    readonly ariaLabel: string;
+    readonly cols: 3 | 4;
+    readonly options: readonly RadioOpt<T>[];
+    readonly value: T;
+    readonly compact: boolean;
+    readonly wrapItems?: boolean;
+    readonly isDisabled?: (i: number) => boolean;
+    readonly descOverride?: (shown: T) => string | undefined;
+    readonly onChange: (val: T) => void;
+    readonly footer?: ReactNode;
+}) {
+    const { t } = useI18n();
+    const refs = useRef<Array<HTMLButtonElement | null>>([]);
+    const [preview, setPreview] = useState<T | undefined>();
+    const iconSz = p.compact ? 13 : 12;
+    const isDis = p.isDisabled ?? (() => false);
+    const shown = preview ?? p.value;
+    const desc = p.descOverride?.(shown) ?? t(p.options.find(([v]) => v === shown)?.[3] ?? "");
+    const colsClass = p.cols === 4 ? styles.composerPermSegmented4 : styles.composerPermSegmented3;
+
+    const inner = (
+        <>
+            <div
+                className={
+                    p.compact ? styles.composerMobileSheetLabel : styles.composerPermSectionLabel
+                }
+            >
+                {t(p.title)}
+            </div>
+            <div
+                className={`${styles.composerPermSegmented} ${colsClass}`}
+                role="radiogroup"
+                aria-label={t(p.ariaLabel)}
+                onMouseLeave={p.compact ? undefined : () => setPreview(undefined)}
+            >
+                {p.options.map(([val, label, icon], idx) => {
+                    const sel = p.value === val;
+                    const dis = isDis(idx);
+                    const btn = (
+                        <button
+                            key={p.wrapItems && !p.compact ? undefined : val}
+                            ref={(el) => {
+                                refs.current[idx] = el;
+                            }}
+                            type="button"
+                            role="radio"
+                            aria-checked={sel}
+                            disabled={dis}
+                            tabIndex={p.compact ? undefined : sel && !dis ? 0 : -1}
+                            className={`${styles.composerPermSegBtn}${sel ? ` ${styles.composerPermSegBtnActive}` : ""}${dis ? ` ${styles.composerPermSegBtnDisabled}` : ""}`}
+                            onClick={() => {
+                                if (!dis) p.onChange(val);
+                            }}
+                            onMouseEnter={
+                                p.compact || p.wrapItems ? undefined : () => setPreview(val)
+                            }
+                            onFocus={p.compact ? undefined : () => setPreview(val)}
+                            onBlur={p.compact ? undefined : () => setPreview(undefined)}
+                            onKeyDown={(e) => {
+                                const n = navRadio(e, idx, p.options.length, isDis);
+                                if (n === undefined) return;
+                                e.preventDefault();
+                                const v = p.options[n]![0];
+                                p.onChange(v);
+                                if (!p.compact) setPreview(v);
+                                refs.current[n]?.focus();
+                            }}
+                        >
+                            <span className={styles.composerPermSegIcon}>{icon(iconSz)}</span>
+                            <span className={styles.composerPermSegLabel}>{t(label)}</span>
+                        </button>
+                    );
+                    return p.wrapItems && !p.compact ? (
+                        <span
+                            key={val}
+                            className={styles.composerPermSegWrap}
+                            onMouseEnter={() => setPreview(val)}
+                        >
+                            {btn}
+                        </span>
+                    ) : (
+                        btn
+                    );
+                })}
+            </div>
+            {!p.compact && <p className={styles.composerPermDesc}>{desc}</p>}
+            {p.footer}
+        </>
+    );
+
+    return p.compact ? inner : <div className={styles.composerPermSection}>{inner}</div>;
+}
+
 export function PermissionsControls({
     approvalProfile,
     executionMode,
@@ -107,184 +218,96 @@ export function PermissionsControls({
     compact = false,
 }: PermissionsControlsProps) {
     const { t } = useI18n();
-    const profRefs = useRef<Array<HTMLButtonElement | null>>([]);
-    const modeRefs = useRef<Array<HTMLButtonElement | null>>([]);
-    const [prevProf, setPrevProf] = useState<ApprovalProfile | undefined>();
-    const [prevMode, setPrevMode] = useState<ExecutionMode | undefined>();
-    const iconSz = compact ? 13 : 12;
-
-    const shownProf = prevProf ?? approvalProfile;
-    const shownMode = prevMode ?? executionMode;
-    const profDesc = t(APPROVAL_OPTS.find(([v]) => v === shownProf)?.[3] ?? "");
-    const modeDesc =
-        shownMode === "devshell-strict" && !supportsStrictMode
-            ? t("Unavailable for this driver — requires disabling built-in tools.")
-            : t(EXEC_OPTS.find(([v]) => v === shownMode)?.[3] ?? "");
-    const isModeDis = (i: number) => EXEC_OPTS[i]?.[0] === "devshell-strict" && !supportsStrictMode;
-
-    const labelCls = compact ? "composer-mobile-sheet-label" : "composer-perm-section-label";
-    const approvalGroup = (
-        <>
-            <div className={labelCls}>{t("Permissions")}</div>
-            <div
-                className="composer-perm-segmented composer-perm-segmented--4"
-                role="radiogroup"
-                aria-label={t("Approval profile")}
-                onMouseLeave={compact ? undefined : () => setPrevProf(undefined)}
-            >
-                {APPROVAL_OPTS.map(([val, label, icon], idx) => {
-                    const sel = approvalProfile === val;
-                    return (
-                        <button
-                            key={val}
-                            ref={(el) => {
-                                profRefs.current[idx] = el;
-                            }}
-                            type="button"
-                            role="radio"
-                            aria-checked={sel}
-                            tabIndex={compact ? undefined : sel ? 0 : -1}
-                            className={`composer-perm-seg-btn${sel ? " composer-perm-seg-btn--active" : ""}`}
-                            onClick={() => onChangeApprovalProfile(val)}
-                            onMouseEnter={compact ? undefined : () => setPrevProf(val)}
-                            onFocus={compact ? undefined : () => setPrevProf(val)}
-                            onBlur={compact ? undefined : () => setPrevProf(undefined)}
-                            onKeyDown={(e) => {
-                                const n = navRadio(e, idx, APPROVAL_OPTS.length, () => false);
-                                if (n !== undefined) {
-                                    e.preventDefault();
-                                    const v = APPROVAL_OPTS[n]![0];
-                                    onChangeApprovalProfile(v);
-                                    if (!compact) setPrevProf(v);
-                                    profRefs.current[n]?.focus();
-                                }
-                            }}
-                        >
-                            <span className="composer-perm-seg-icon">{icon(iconSz)}</span>
-                            <span className="composer-perm-seg-label">{t(label)}</span>
-                        </button>
-                    );
-                })}
-            </div>
-            {!compact && <p className="composer-perm-desc">{profDesc}</p>}
-        </>
-    );
-
-    const execGroup = (
-        <>
-            <div className={labelCls}>{t("DevShell Tools")}</div>
-            <div
-                className="composer-perm-segmented composer-perm-segmented--3"
-                role="radiogroup"
-                aria-label={t("DevShell tools mode")}
-                onMouseLeave={compact ? undefined : () => setPrevMode(undefined)}
-            >
-                {EXEC_OPTS.map(([val, label, icon], idx) => {
-                    const sel = executionMode === val;
-                    const dis = isModeDis(idx);
-                    const btn = (
-                        <button
-                            key={compact ? val : undefined}
-                            ref={(el) => {
-                                modeRefs.current[idx] = el;
-                            }}
-                            type="button"
-                            role="radio"
-                            aria-checked={sel}
-                            disabled={dis}
-                            tabIndex={compact ? undefined : sel && !dis ? 0 : -1}
-                            className={`composer-perm-seg-btn${sel ? " composer-perm-seg-btn--active" : ""}${dis ? " composer-perm-seg-btn--disabled" : ""}`}
-                            onClick={() => !dis && onChangeExecutionMode(val)}
-                            onFocus={compact ? undefined : () => setPrevMode(val)}
-                            onBlur={compact ? undefined : () => setPrevMode(undefined)}
-                            onKeyDown={(e) => {
-                                const n = navRadio(e, idx, EXEC_OPTS.length, isModeDis);
-                                if (n !== undefined) {
-                                    e.preventDefault();
-                                    const v = EXEC_OPTS[n]![0];
-                                    onChangeExecutionMode(v);
-                                    if (!compact) setPrevMode(v);
-                                    modeRefs.current[n]?.focus();
-                                }
-                            }}
-                        >
-                            <span className="composer-perm-seg-icon">{icon(iconSz)}</span>
-                            <span className="composer-perm-seg-label">{t(label)}</span>
-                        </button>
-                    );
-                    return compact ? (
-                        btn
-                    ) : (
-                        <span
-                            key={val}
-                            className="composer-perm-seg-wrap"
-                            onMouseEnter={() => setPrevMode(val)}
-                        >
-                            {btn}
-                        </span>
-                    );
-                })}
-            </div>
-            {!compact && <p className="composer-perm-desc">{modeDesc}</p>}
-            {isRemoteWorkspace && executionMode === "devshell-disabled" && (
-                <div
-                    className="composer-perm-warning"
-                    role="status"
-                    data-testid={compact ? undefined : "composer-perm-remote-warning"}
-                >
-                    <Ic.ShieldAlertIcon size={13} className="composer-perm-warning-icon" />
-                    <span>
-                        {t("Remote workspace: DevShell off disables remote file/shell access.")}
-                    </span>
-                </div>
-            )}
-        </>
-    );
-
-    if (compact) {
-        return (
-            <>
-                {approvalGroup}
-                {execGroup}
-            </>
-        );
-    }
     return (
         <>
-            <div className="composer-perm-section">{approvalGroup}</div>
-            <div className="composer-perm-divider" />
-            <div className="composer-perm-section">{execGroup}</div>
+            <PermRadioGroup
+                title="Permissions"
+                ariaLabel="Approval profile"
+                cols={4}
+                options={APPROVAL_OPTS}
+                value={approvalProfile}
+                compact={compact}
+                onChange={onChangeApprovalProfile}
+            />
+            {!compact && <div className={styles.composerPermDivider} />}
+            <PermRadioGroup
+                title="DevShell Tools"
+                ariaLabel="DevShell tools mode"
+                cols={3}
+                options={EXEC_OPTS}
+                value={executionMode}
+                compact={compact}
+                wrapItems
+                isDisabled={(i) => EXEC_OPTS[i]?.[0] === "devshell-strict" && !supportsStrictMode}
+                descOverride={(shown) =>
+                    shown === "devshell-strict" && !supportsStrictMode
+                        ? t("Unavailable for this driver — requires disabling built-in tools.")
+                        : undefined
+                }
+                onChange={onChangeExecutionMode}
+                footer={
+                    isRemoteWorkspace &&
+                    executionMode === "local-only" && (
+                        <div
+                            className={styles.composerPermWarning}
+                            role="status"
+                            data-testid={compact ? undefined : "composer-perm-remote-warning"}
+                        >
+                            <ShieldAlertIcon size={13} className={styles.composerPermWarningIcon} />
+                            <span>
+                                {t(
+                                    "Remote workspace: DevShell off disables remote file/shell access.",
+                                )}
+                            </span>
+                        </div>
+                    )
+                }
+            />
         </>
     );
 }
 
 export function ComposerPermissionsPopover({
     open,
+    anchorRef,
+    extraRefs,
     onClose,
+    projectId,
     ...controls
 }: ComposerPermissionsPopoverProps) {
+    const { openSettings } = useHarness();
     const { t } = useI18n();
-    const popRef = useRef<HTMLDivElement | null>(null);
-
-    useDismissible(open, onClose, {
-        ref: popRef,
-        ignoreSelector: '[data-perm-popover-trigger="true"]',
-        escapeCapture: true,
-    });
-    useEffect(() => {
-        /* reset preview state on close via conditional unmount */
-    }, [open]);
-
-    if (!open) return null;
     return (
-        <div
-            ref={popRef}
-            className="composer-perm-popover"
+        <Popover
+            open={open}
+            anchorRef={anchorRef}
+            extraRefs={extraRefs}
+            onClose={onClose}
+            placement="top"
+            align="right"
+            gap={8}
+            width={316}
+            estHeight={300}
+            minFlipHeight={200}
             role="dialog"
-            aria-label={t("Permissions and DevShell tools")}
-            data-testid="composer-perm-popover"
+            ariaLabel={t("Permissions and DevShell tools")}
+            testId="composer-perm-popover"
+            className={styles.composerPermPopover}
         >
             <PermissionsControls {...controls} />
-        </div>
+            <div className={styles.composerPermDivider} />
+            <div className="h-between" style={{ padding: "2px 4px" }}>
+                <button
+                    type="button"
+                    className="h-btn h-btn-ghost h-btn-xs"
+                    onClick={() => {
+                        onClose();
+                        openSettings(projectId ? "projects" : "general", projectId);
+                    }}
+                >
+                    {t("Manage permission rules →")}
+                </button>
+            </div>
+        </Popover>
     );
 }

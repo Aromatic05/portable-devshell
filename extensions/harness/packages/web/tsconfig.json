@@ -8,8 +8,8 @@
         "lib": ["ES2022", "DOM", "DOM.Iterable"],
         "types": ["node"],
         "paths": {
-            "@portable-devshell/harness-contracts": ["../contracts/dist/index.d.ts"],
-            "@portable-devshell/harness-client-runtime": ["../client-runtime/dist/index.d.ts"],
+            "@portable-devshell/harness-contracts": ["../contracts/src/index.ts"],
+            "@portable-devshell/harness-client-runtime": ["../client-runtime/src/index.ts"],
             "react": [
                 "./node_modules/@types/react/index.d.ts",
                 "../../../../packages/web/node_modules/@types/react/index.d.ts"
