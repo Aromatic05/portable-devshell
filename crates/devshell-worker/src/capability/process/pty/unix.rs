@@ -224,6 +224,19 @@ fn spawn_with(
         .map_err(|error| RpcError::new("terminal.spawnFailed", error.to_string()))?;
     drop(opened.slave);
     let pid = Pid::from_raw(process.id() as i32);
+    #[cfg(target_os = "linux")]
+    let cgroup = {
+        let cg = devshell_worker_core::platform::TaskCgroup::create(&format!(
+            "pty-{}",
+            process.id()
+        ));
+        if let Some(ref cg) = cg {
+            let _ = cg.attach_pid(process.id());
+        }
+        cg
+    };
+    #[cfg(target_os = "linux")]
+    let waiter_cgroup = cgroup.clone();
     let exit = Arc::new(ExitLatch::default());
     let waiter_exit = Arc::clone(&exit);
     std::thread::spawn(move || {
@@ -232,8 +245,16 @@ fn spawn_with(
             // A managed command owns its process group, including descendants
             // that would otherwise retain the terminal after the shell exits.
             let cleanup = if observed.is_ok() && managed {
+                #[cfg(target_os = "linux")]
+                if let Some(ref cg) = waiter_cgroup {
+                    cg.kill_and_remove();
+                }
                 crate::daemon::process::platform::terminate_process_group(pid.as_raw(), true)
             } else {
+                #[cfg(target_os = "linux")]
+                if let Some(ref cg) = waiter_cgroup {
+                    cg.kill_and_remove();
+                }
                 Ok(())
             };
             let status = reap(&mut process);
@@ -247,6 +268,8 @@ fn spawn_with(
             exit,
             master: opened.master,
             pid,
+            #[cfg(target_os = "linux")]
+            cgroup,
         }),
         reader: Box::new(File::from(reader)),
         writer: Box::new(File::from(writer)),
@@ -317,16 +340,23 @@ struct UnixTerminalChild {
     exit: Arc<ExitLatch>,
     master: OwnedFd,
     pid: Pid,
+    #[cfg(target_os = "linux")]
+    cgroup: Option<devshell_worker_core::platform::TaskCgroup>,
 }
 
 impl TerminalChild for UnixTerminalChild {
     fn kill(&self) -> Result<(), String> {
-        self.exit
-            .while_running(|| match killpg(self.pid, Signal::SIGKILL) {
+        self.exit.while_running(|| {
+            #[cfg(target_os = "linux")]
+            if let Some(ref cg) = self.cgroup {
+                cg.kill_and_remove();
+            }
+            match killpg(self.pid, Signal::SIGKILL) {
                 Ok(()) => Ok(()),
                 Err(nix::errno::Errno::ESRCH) => Ok(()),
                 Err(error) => Err(error.to_string()),
-            })
+            }
+        })
     }
 
     fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
