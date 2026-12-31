@@ -319,6 +319,7 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
                     snapshot?: { data?: string };
                     frame?: { data?: string };
                     data?: string;
+                    error?: unknown;
                 };
                 if (msg.kind === "seed") {
                     if (msg.session?.terminalId) {
@@ -336,7 +337,9 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
                 } else if (msg.kind === "output" && msg.frame?.data) term.write(msg.frame.data);
                 else if (typeof msg.data === "string") term.write(msg.data);
                 else if (msg.kind === "closed" || msg.kind === "exit") {
-                    intentionalCloseRef.current = true;
+                    if (!(msg.kind === "closed" && msg.error && terminalIdentityRef.current)) {
+                        intentionalCloseRef.current = true;
+                    }
                     terminalIdentityRef.current = null;
                     syncConnUi("closed");
                 }

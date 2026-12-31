@@ -114,9 +114,11 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
             : [],
     );
     const [activePath, setActivePath] = useState<string | null>(filesUi.openFile?.path ?? null);
-    const [lineBand, setLineBand] = useState<{ readonly top: number; readonly height: number } | null>(
-        null,
-    );
+    const [lineBand, setLineBand] = useState<{
+        readonly top: number;
+        readonly height: number;
+        readonly width: number;
+    } | null>(null);
     const [pendingDiscard, setPendingDiscard] = useState<{
         readonly path: string;
         readonly onConfirm: () => void;
@@ -363,7 +365,7 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
         const lh = parseFloat(cs.lineHeight) || 18;
         const padTop = parseFloat(cs.paddingTop) || 0;
         const top = padTop + (line - 1) * lh;
-        setLineBand({ top, height: lh });
+        setLineBand({ top, height: lh, width: pre.scrollWidth });
         wrap.scrollTop = Math.max(0, top - lh * 4);
     }, [activeTab?.editing, activeTab?.line, activeTab?.path, html]);
 
@@ -542,7 +544,12 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
                         {lineBand && (
                             <div
                                 className={s.fileLineHighlight}
-                                style={{ top: lineBand.top, height: lineBand.height }}
+                                style={{
+                                    top: lineBand.top,
+                                    height: lineBand.height,
+                                    minWidth: "100%",
+                                    width: lineBand.width,
+                                }}
                             />
                         )}
                         <pre

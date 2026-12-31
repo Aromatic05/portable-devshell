@@ -218,7 +218,10 @@ export class WorkspaceTaskManager {
         return { task: this.#snapshot(managed), output };
     }
 
-    stop(taskId: string): { readonly stopped: boolean; readonly task?: WorkspaceTaskRecord } {
+    stop(
+        taskId: string,
+        options?: { readonly force?: boolean },
+    ): { readonly stopped: boolean; readonly task?: WorkspaceTaskRecord } {
         const managed = this.#tasks.get(taskId);
         if (!managed) return { stopped: false };
         if (managed.record.status === "running") {
@@ -240,12 +243,16 @@ export class WorkspaceTaskManager {
                         }
                     }
                 };
-                killTarget("SIGTERM");
-                managed.killTimer = setTimeout(() => {
-                    managed.killTimer = undefined;
+                if (options?.force) {
                     killTarget("SIGKILL");
-                }, STOP_KILL_GRACE_MS);
-                managed.killTimer.unref();
+                } else {
+                    killTarget("SIGTERM");
+                    managed.killTimer = setTimeout(() => {
+                        managed.killTimer = undefined;
+                        killTarget("SIGKILL");
+                    }, STOP_KILL_GRACE_MS);
+                    managed.killTimer.unref();
+                }
             }
             managed.child = undefined;
         }
@@ -266,7 +273,7 @@ export class WorkspaceTaskManager {
     }
 
     dispose(): void {
-        for (const id of this.#tasks.keys()) this.stop(id);
+        for (const id of this.#tasks.keys()) this.stop(id, { force: true });
     }
 
     #evictCompleted(): void {
