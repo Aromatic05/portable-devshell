@@ -18,6 +18,8 @@ import type {
     MemoryEntry,
     MemoryScope,
     PermissionRule,
+    ProviderAuthFlowSnapshot,
+    ProviderAuthMethod,
     ProviderProbeResult,
     SessionInboxState,
     SessionPersona,
@@ -314,7 +316,10 @@ export interface RpcMethods {
         Did &
             NullPatch<
                 Omit<DriverInstanceConfig, MetaFields | "kind" | "models" | "modelsUpdatedAt">
-            > & { readonly models?: readonly DriverModelInfo[] },
+            > & {
+                readonly models?: readonly DriverModelInfo[];
+                readonly preserveSecretEnvKeys?: readonly string[];
+            },
         DriverInstanceConfig
     >;
     "providers.delete": RpcReq<Did, DelRes>;
@@ -336,6 +341,17 @@ export interface RpcMethods {
         DriverQuotaSnapshot | null
     >;
     "providers.probe": RpcOpt<Partial<Did>, readonly ProviderProbeResult[]>;
+    "providers.authStart": RpcReq<
+        Did & { readonly method?: ProviderAuthMethod; readonly apiKey?: string },
+        ProviderAuthFlowSnapshot
+    >;
+    "providers.authStatus": RpcReq<{ readonly flowId: string }, ProviderAuthFlowSnapshot>;
+    "providers.authSubmit": RpcReq<
+        { readonly flowId: string; readonly input: string },
+        ProviderAuthFlowSnapshot
+    >;
+    "providers.authCancel": RpcReq<{ readonly flowId: string }, { readonly cancelled: boolean }>;
+    "providers.authLogout": RpcReq<Did, { readonly ok: boolean; readonly detail?: string }>;
     // workspace
     "workspace.listDirs": RpcOpt<
         { readonly instance?: string; readonly path?: string; readonly includeHidden?: boolean },

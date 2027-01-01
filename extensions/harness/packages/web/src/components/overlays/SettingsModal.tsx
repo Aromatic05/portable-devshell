@@ -599,7 +599,9 @@ export function SettingsModal({
                         </div>
                     )}
 
-                    <div className={styles.settingsContent}>
+                    <div
+                        className={`${styles.settingsContent}${!scopedProject && activeTab === "providers" ? ` ${styles.settingsContentFlush}` : ""}`}
+                    >
                         {scopedProject ? (
                             <ProjectSettingsEditor
                                 ui={ui.project}
