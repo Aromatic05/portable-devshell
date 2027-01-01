@@ -382,20 +382,19 @@ class WorkerTerminalProcess implements TerminalProcess {
     }
 
     async write(data: string): Promise<void> {
-        await this.#serialize(async () => {
-            const result = await this.#worker.write({
-                ...this.#identity(),
-                data: Buffer.from(data, "utf8").toString("base64"),
-            });
-            if (!result.accepted) throw new Error("Remote terminal input was not accepted.");
-            this.#acceptOperationIdentity(result);
-            if (result.version >= this.#descriptor.version) {
-                this.#descriptor = {
-                    ...this.#descriptor,
-                    version: result.version,
-                };
-            }
+        await this.#operationTail;
+        const result = await this.#worker.write({
+            ...this.#identity(),
+            data: Buffer.from(data, "utf8").toString("base64"),
         });
+        if (!result.accepted) throw new Error("Remote terminal input was not accepted.");
+        this.#acceptOperationIdentity(result);
+        if (result.version >= this.#descriptor.version) {
+            this.#descriptor = {
+                ...this.#descriptor,
+                version: result.version,
+            };
+        }
     }
 
     #identity(): WorkerTerminalIdentity {

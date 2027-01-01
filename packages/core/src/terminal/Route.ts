@@ -5,10 +5,12 @@ import {
     Input,
     type JsonValue,
     type ControlPortDefinition,
+    type ControlPortStreamHandler,
     type ControlStreamMessage,
     type TerminalAttachInput,
     type TerminalOpenInput,
     type TerminalOutputFrame,
+    type TerminalSessionDescriptor,
     controlErrorCodes,
     runtimeErrorCodes,
 } from "@portable-devshell/shared";
@@ -54,6 +56,296 @@ export function createTerminalRouteModule(
             throw invalidInput("Pipe tasks are read-only and do not support takeover.");
         }
         return { input, session };
+    };
+    const runAttachStream = async (
+        stream: Parameters<ControlPortStreamHandler>[0],
+        context: Parameters<ControlPortStreamHandler>[2],
+        current: TerminalSessionDescriptor,
+        input: TerminalAttachInput,
+    ) => {
+        let sendTail = Promise.resolve();
+        let terminal = false;
+        let endedFlag = false;
+        let pendingBytes = 0;
+        // A takeover snapshot can prune output before its in-flight ACKs arrive.
+        let minAckSeq = input.fromSeq;
+        let lastAckedSeq = input.fromSeq;
+        const pendingFrames = new Map<number, number>();
+        const prunePendingThrough = (seq: number) => {
+            for (const [frameSeq, bytes] of pendingFrames) {
+                if (frameSeq <= seq) {
+                    pendingFrames.delete(frameSeq);
+                    pendingBytes -= bytes;
+                }
+            }
+        };
+        const sendSerialized = (message: ControlStreamMessage): Promise<void> => {
+            if (terminal || endedFlag) return Promise.resolve();
+            const queued = sendTail.then(async () => {
+                if (endedFlag) return;
+                await stream.send(message);
+            });
+            sendTail = queued.catch(() => undefined);
+            return queued;
+        };
+        // Registered stream callbacks can close before attach completes.
+        // Keep this binding unset until a durable attachment exists.
+        // eslint-disable-next-line prefer-const
+        let attachment: TerminalAttachment | undefined;
+        let seeded = false;
+        let beforeSeedBytes = 0;
+        let seedOverflow = false;
+        const beforeSeed: TerminalOutputFrame[] = [];
+        let beforeSeedExit: { exitCode: number; signal: number } | undefined;
+
+        const offData = stream.onData(async (message) => {
+            const event = message as ControlStreamMessage;
+            const payload = readRecord(event.payload);
+            if (event.name === "ack") {
+                const identity = readAckIdentity(payload);
+                if (identity.terminalId !== current.terminalId)
+                    throw invalidInput("Terminal stream identity does not match the attachment.");
+                const acknowledged = options.sessions.get(identity.terminalId);
+                assertGeneration(acknowledged.generation, identity.generation, identity.terminalId);
+                if (identity.throughSeq < minAckSeq || identity.throughSeq > acknowledged.latestSeq)
+                    throw invalidInput("Terminal acknowledgement sequence is invalid.");
+                minAckSeq = identity.throughSeq;
+                if (minAckSeq <= lastAckedSeq) return;
+                lastAckedSeq = minAckSeq;
+                prunePendingThrough(lastAckedSeq);
+                return;
+            }
+
+            if (attachment === undefined) throw invalidInput("Terminal attachment is not ready.");
+            const identity = readStreamIdentity(payload);
+            if (identity.terminalId !== current.terminalId)
+                throw invalidInput("Terminal stream identity does not match the attachment.");
+            if (event.name === "control") {
+                const target = options.sessions.get(identity.terminalId);
+                assertGeneration(target.generation, identity.generation, identity.terminalId);
+                const takeover = payload.takeover === true;
+                try {
+                    const snapshot = takeover
+                        ? await attachment.takeControl()
+                        : (await attachment.releaseControl(), undefined);
+                    if (snapshot !== undefined) {
+                        lastAckedSeq = Math.max(lastAckedSeq, snapshot.seq);
+                        prunePendingThrough(lastAckedSeq);
+                    }
+                    await sendSerialized({
+                        name: "controlChanged",
+                        payload: {
+                            clientSeq: identity.clientSeq,
+                            humanControl: takeover,
+                            session: options.sessions.get(identity.terminalId),
+                            ...(snapshot === undefined ? {} : { snapshot }),
+                        } as unknown as JsonValue,
+                    });
+                } catch (error) {
+                    const currentSession = options.sessions.get(identity.terminalId);
+                    await sendSerialized({
+                        name: "controlChanged",
+                        payload: {
+                            clientSeq: identity.clientSeq,
+                            error: error instanceof Error ? error.message : String(error),
+                            humanControl: takeover ? false : currentSession.humanControl === true,
+                            session: currentSession,
+                        } as unknown as JsonValue,
+                    });
+                }
+                return;
+            }
+            options.sessions.assertVersion(
+                identity.terminalId,
+                identity.generation,
+                identity.version,
+            );
+            const noReply = payload.noReply === true;
+            if (event.name === "input") {
+                await attachment.write(readString(payload.data, "data"));
+                if (!noReply) {
+                    await stream.send({
+                        name: "inputAccepted",
+                        payload: {
+                            clientSeq: identity.clientSeq,
+                            generation: identity.generation,
+                            requestId: context.requestId,
+                            terminalId: identity.terminalId,
+                            version: identity.version,
+                        },
+                    });
+                }
+                return;
+            }
+            if (event.name === "resize") {
+                await attachment.resize(
+                    readIntegerField(payload, "cols"),
+                    readIntegerField(payload, "rows"),
+                );
+                if (!noReply) {
+                    const resized = options.sessions.get(identity.terminalId);
+                    await stream.send({
+                        name: "resized",
+                        payload: {
+                            clientSeq: identity.clientSeq,
+                            generation: identity.generation,
+                            requestId: context.requestId,
+                            terminalId: identity.terminalId,
+                            version: resized.version,
+                        },
+                    });
+                }
+                return;
+            }
+            throw invalidInput(`Unsupported terminal stream event: ${event.name}`);
+        });
+
+        let resolveEnded!: () => void;
+        const ended = new Promise<void>((resolve) => {
+            resolveEnded = resolve;
+        });
+        const end = () => {
+            if (endedFlag) return;
+            endedFlag = true;
+            attachment?.detach();
+            resolveEnded();
+        };
+        const offClose = stream.onClose(end);
+        const offCancel = stream.onCancel(end);
+        const enqueueOutput = (frame: TerminalOutputFrame) => {
+            if (!seeded) {
+                beforeSeedBytes += Buffer.byteLength(frame.data, "utf8");
+                if (beforeSeedBytes > maxUnackedBytes) seedOverflow = true;
+                if (!seedOverflow) beforeSeed.push(frame);
+                return;
+            }
+            if (terminal || frame.seq <= lastAckedSeq) return;
+            const bytes = Buffer.byteLength(frame.data, "utf8");
+            if (pendingBytes + bytes > maxUnackedBytes) {
+                terminal = true;
+                const error = createRemoteError({
+                    code: STREAM_GAP_CODE,
+                    details: {
+                        lastAckedSeq,
+                        maxUnackedBytes,
+                        terminalId: current.terminalId,
+                    },
+                    message: "Terminal attachment exceeded its unacknowledged output window.",
+                    retryable: true,
+                }).toBody();
+                sendTail = sendTail.then(async () => {
+                    await stream.cancel(error);
+                    end();
+                });
+                return;
+            }
+            pendingBytes += bytes;
+            pendingFrames.set(frame.seq, bytes);
+            sendTail = sendTail.then(() =>
+                stream.send({
+                    name: "output",
+                    payload: frame as unknown as JsonValue,
+                    seq: frame.seq,
+                }),
+            );
+        };
+        const enqueueExit = (exit: { exitCode: number; signal: number }) => {
+            if (!seeded) {
+                beforeSeedExit = exit;
+                return;
+            }
+            if (terminal) return;
+            terminal = true;
+            const completed = options.sessions.get(input.terminalId);
+            sendTail = sendTail.then(async () => {
+                await stream.send({
+                    name: "exit",
+                    payload: exit as unknown as JsonValue,
+                });
+                await stream.close(completed as unknown as JsonValue);
+                end();
+            });
+        };
+
+        attachment = options.sessions.attach({
+            fromSeq: input.fromSeq,
+            takeover: input.takeover,
+            generation: input.generation,
+            onExit: enqueueExit,
+            onOutput: enqueueOutput,
+            terminalId: input.terminalId,
+        });
+        let resolveRetiring!: () => void;
+        const retiring = new Promise<void>((resolve) => {
+            resolveRetiring = resolve;
+        });
+        const offRetiring = options.onRetiring?.(() => {
+            // Detach only this stream: the remote PTY and its durable
+            // session must remain alive for reconnect/replay. Releasing
+            // the wait here lets the Instance drain its stream lease.
+            end();
+            resolveRetiring();
+            void sendTail.then(() => stream.close()).catch(() => undefined);
+        });
+        try {
+            const needsObserveSnapshot =
+                current.pty !== false &&
+                !input.takeover &&
+                input.fromSeq === 0 &&
+                current.latestSeq > 0 &&
+                (attachment.replay.length === 0 || attachment.replay[0]!.seq > 1);
+            const snapshot = input.takeover
+                ? await attachment.takeControl()
+                : needsObserveSnapshot
+                  ? await attachment.restoreSnapshot()
+                  : undefined;
+            if (endedFlag) {
+                attachment.detach();
+                return;
+            }
+            if (seedOverflow)
+                throw createRemoteError({
+                    code: STREAM_GAP_CODE,
+                    message: "Terminal output exceeded the attach buffer while restoring state.",
+                    retryable: true,
+                });
+            if (snapshot !== undefined) {
+                lastAckedSeq = Math.max(lastAckedSeq, snapshot.seq);
+                // No output has been sent before the initial seed.
+                minAckSeq = lastAckedSeq;
+            }
+            await stream.send({
+                name: "seed",
+                payload: {
+                    session: options.sessions.get(input.terminalId),
+                    ...(snapshot === undefined ? {} : { snapshot }),
+                } as unknown as JsonValue,
+            });
+            if (seedOverflow)
+                throw createRemoteError({
+                    code: STREAM_GAP_CODE,
+                    message:
+                        "Terminal output exceeded the attach buffer while sending the state seed.",
+                    retryable: true,
+                });
+            seeded = true;
+            for (const frame of attachment.replay) enqueueOutput(frame);
+            for (const frame of beforeSeed) enqueueOutput(frame);
+            if (beforeSeedExit !== undefined) enqueueExit(beforeSeedExit);
+            if (attachment.exit !== undefined) enqueueExit(attachment.exit);
+            // A client can indefinitely backpressure a send. Retiring
+            // an Instance must still detach and release the stream
+            // lease rather than waiting on that client's network IO.
+            await Promise.race([sendTail, retiring]);
+            if (!endedFlag) await ended;
+            await Promise.race([sendTail, retiring]);
+        } finally {
+            offRetiring?.();
+            end();
+            offData();
+            offClose();
+            offCancel();
+        }
     };
     return routeModule(
         "terminal",
@@ -137,304 +429,24 @@ export function createTerminalRouteModule(
             attach: async (stream, request, context) => {
                 await ensureRecovered();
                 const { input, session: current } = resolveAttach(request.payload);
-                let sendTail = Promise.resolve();
-                let terminal = false;
-                let endedFlag = false;
-                let pendingBytes = 0;
-                // A takeover snapshot can prune output before its in-flight ACKs arrive.
-                let minAckSeq = input.fromSeq;
-                let lastAckedSeq = input.fromSeq;
-                const pendingFrames = new Map<number, number>();
-                const prunePendingThrough = (seq: number) => {
-                    for (const [frameSeq, bytes] of pendingFrames) {
-                        if (frameSeq <= seq) {
-                            pendingFrames.delete(frameSeq);
-                            pendingBytes -= bytes;
-                        }
-                    }
-                };
-                const sendSerialized = (message: ControlStreamMessage): Promise<void> => {
-                    if (terminal || endedFlag) return Promise.resolve();
-                    const queued = sendTail.then(async () => {
-                        if (endedFlag) return;
-                        await stream.send(message);
-                    });
-                    sendTail = queued.catch(() => undefined);
-                    return queued;
-                };
-                // Registered stream callbacks can close before attach completes.
-                // Keep this binding unset until a durable attachment exists.
-                // eslint-disable-next-line prefer-const
-                let attachment: TerminalAttachment | undefined;
-                let seeded = false;
-                let beforeSeedBytes = 0;
-                let seedOverflow = false;
-                const beforeSeed: TerminalOutputFrame[] = [];
-                let beforeSeedExit: { exitCode: number; signal: number } | undefined;
-
-                const offData = stream.onData(async (message) => {
-                    const event = message as ControlStreamMessage;
-                    const payload = readRecord(event.payload);
-                    if (event.name === "ack") {
-                        const identity = readAckIdentity(payload);
-                        if (identity.terminalId !== current.terminalId)
-                            throw invalidInput(
-                                "Terminal stream identity does not match the attachment.",
-                            );
-                        const acknowledged = options.sessions.get(identity.terminalId);
-                        assertGeneration(
-                            acknowledged.generation,
-                            identity.generation,
-                            identity.terminalId,
-                        );
-                        if (
-                            identity.throughSeq < minAckSeq ||
-                            identity.throughSeq > acknowledged.latestSeq
-                        )
-                            throw invalidInput("Terminal acknowledgement sequence is invalid.");
-                        minAckSeq = identity.throughSeq;
-                        if (minAckSeq <= lastAckedSeq) return;
-                        lastAckedSeq = minAckSeq;
-                        prunePendingThrough(lastAckedSeq);
-                        return;
-                    }
-
-                    if (attachment === undefined)
-                        throw invalidInput("Terminal attachment is not ready.");
-                    const identity = readStreamIdentity(payload);
-                    if (identity.terminalId !== current.terminalId)
-                        throw invalidInput(
-                            "Terminal stream identity does not match the attachment.",
-                        );
-                    if (event.name === "control") {
-                        const target = options.sessions.get(identity.terminalId);
-                        assertGeneration(
-                            target.generation,
-                            identity.generation,
-                            identity.terminalId,
-                        );
-                        const takeover = payload.takeover === true;
-                        try {
-                            const snapshot = takeover
-                                ? await attachment.takeControl()
-                                : (await attachment.releaseControl(), undefined);
-                            if (snapshot !== undefined) {
-                                lastAckedSeq = Math.max(lastAckedSeq, snapshot.seq);
-                                prunePendingThrough(lastAckedSeq);
-                            }
-                            await sendSerialized({
-                                name: "controlChanged",
-                                payload: {
-                                    clientSeq: identity.clientSeq,
-                                    humanControl: takeover,
-                                    session: options.sessions.get(identity.terminalId),
-                                    ...(snapshot === undefined ? {} : { snapshot }),
-                                } as unknown as JsonValue,
-                            });
-                        } catch (error) {
-                            const currentSession = options.sessions.get(identity.terminalId);
-                            await sendSerialized({
-                                name: "controlChanged",
-                                payload: {
-                                    clientSeq: identity.clientSeq,
-                                    error: error instanceof Error ? error.message : String(error),
-                                    humanControl: takeover
-                                        ? false
-                                        : currentSession.humanControl === true,
-                                    session: currentSession,
-                                } as unknown as JsonValue,
-                            });
-                        }
-                        return;
-                    }
-                    options.sessions.assertVersion(
-                        identity.terminalId,
-                        identity.generation,
-                        identity.version,
-                    );
-                    if (event.name === "input") {
-                        await attachment.write(readString(payload.data, "data"));
-                        await stream.send({
-                            name: "inputAccepted",
-                            payload: {
-                                clientSeq: identity.clientSeq,
-                                generation: identity.generation,
-                                requestId: context.requestId,
-                                terminalId: identity.terminalId,
-                                version: identity.version,
-                            },
-                        });
-                        return;
-                    }
-                    if (event.name === "resize") {
-                        await attachment.resize(
-                            readIntegerField(payload, "cols"),
-                            readIntegerField(payload, "rows"),
-                        );
-                        const resized = options.sessions.get(identity.terminalId);
-                        await stream.send({
-                            name: "resized",
-                            payload: {
-                                clientSeq: identity.clientSeq,
-                                generation: identity.generation,
-                                requestId: context.requestId,
-                                terminalId: identity.terminalId,
-                                version: resized.version,
-                            },
-                        });
-                        return;
-                    }
-                    throw invalidInput(`Unsupported terminal stream event: ${event.name}`);
+                await runAttachStream(stream, context, current, input);
+            },
+            openAttach: async (stream, request, context) => {
+                await ensureRecovered();
+                const payload = readRecord(request.payload);
+                const openInput = readOpenInput(payload);
+                const takeover = payload.takeover === true;
+                const opened = await options.sessions.open({
+                    backend: options.backend,
+                    ...openInput,
+                    instance: options.instance,
                 });
-
-                let resolveEnded!: () => void;
-                const ended = new Promise<void>((resolve) => {
-                    resolveEnded = resolve;
+                await runAttachStream(stream, context, opened, {
+                    fromSeq: 0,
+                    generation: opened.generation,
+                    ...(takeover ? { takeover: true } : {}),
+                    terminalId: opened.terminalId,
                 });
-                const end = () => {
-                    if (endedFlag) return;
-                    endedFlag = true;
-                    attachment?.detach();
-                    resolveEnded();
-                };
-                const offClose = stream.onClose(end);
-                const offCancel = stream.onCancel(end);
-                const enqueueOutput = (frame: TerminalOutputFrame) => {
-                    if (!seeded) {
-                        beforeSeedBytes += Buffer.byteLength(frame.data, "utf8");
-                        if (beforeSeedBytes > maxUnackedBytes) seedOverflow = true;
-                        if (!seedOverflow) beforeSeed.push(frame);
-                        return;
-                    }
-                    if (terminal || frame.seq <= lastAckedSeq) return;
-                    const bytes = Buffer.byteLength(frame.data, "utf8");
-                    if (pendingBytes + bytes > maxUnackedBytes) {
-                        terminal = true;
-                        const error = createRemoteError({
-                            code: STREAM_GAP_CODE,
-                            details: {
-                                lastAckedSeq,
-                                maxUnackedBytes,
-                                terminalId: current.terminalId,
-                            },
-                            message:
-                                "Terminal attachment exceeded its unacknowledged output window.",
-                            retryable: true,
-                        }).toBody();
-                        sendTail = sendTail.then(async () => {
-                            await stream.cancel(error);
-                            end();
-                        });
-                        return;
-                    }
-                    pendingBytes += bytes;
-                    pendingFrames.set(frame.seq, bytes);
-                    sendTail = sendTail.then(() =>
-                        stream.send({
-                            name: "output",
-                            payload: frame as unknown as JsonValue,
-                            seq: frame.seq,
-                        }),
-                    );
-                };
-                const enqueueExit = (exit: { exitCode: number; signal: number }) => {
-                    if (!seeded) {
-                        beforeSeedExit = exit;
-                        return;
-                    }
-                    if (terminal) return;
-                    terminal = true;
-                    const completed = options.sessions.get(input.terminalId);
-                    sendTail = sendTail.then(async () => {
-                        await stream.send({
-                            name: "exit",
-                            payload: exit as unknown as JsonValue,
-                        });
-                        await stream.close(completed as unknown as JsonValue);
-                        end();
-                    });
-                };
-
-                attachment = options.sessions.attach({
-                    fromSeq: input.fromSeq,
-                    takeover: input.takeover,
-                    generation: input.generation,
-                    onExit: enqueueExit,
-                    onOutput: enqueueOutput,
-                    terminalId: input.terminalId,
-                });
-                let resolveRetiring!: () => void;
-                const retiring = new Promise<void>((resolve) => {
-                    resolveRetiring = resolve;
-                });
-                const offRetiring = options.onRetiring?.(() => {
-                    // Detach only this stream: the remote PTY and its durable
-                    // session must remain alive for reconnect/replay. Releasing
-                    // the wait here lets the Instance drain its stream lease.
-                    end();
-                    resolveRetiring();
-                    void sendTail.then(() => stream.close()).catch(() => undefined);
-                });
-                try {
-                    const needsObserveSnapshot =
-                        current.pty !== false &&
-                        !input.takeover &&
-                        input.fromSeq === 0 &&
-                        current.latestSeq > 0 &&
-                        (attachment.replay.length === 0 || attachment.replay[0]!.seq > 1);
-                    const snapshot = input.takeover
-                        ? await attachment.takeControl()
-                        : needsObserveSnapshot
-                          ? await attachment.restoreSnapshot()
-                          : undefined;
-                    if (endedFlag) {
-                        attachment.detach();
-                        return;
-                    }
-                    if (seedOverflow)
-                        throw createRemoteError({
-                            code: STREAM_GAP_CODE,
-                            message:
-                                "Terminal output exceeded the attach buffer while restoring state.",
-                            retryable: true,
-                        });
-                    if (snapshot !== undefined) {
-                        lastAckedSeq = Math.max(lastAckedSeq, snapshot.seq);
-                        // No output has been sent before the initial seed.
-                        minAckSeq = lastAckedSeq;
-                    }
-                    await stream.send({
-                        name: "seed",
-                        payload: {
-                            session: options.sessions.get(input.terminalId),
-                            ...(snapshot === undefined ? {} : { snapshot }),
-                        } as unknown as JsonValue,
-                    });
-                    if (seedOverflow)
-                        throw createRemoteError({
-                            code: STREAM_GAP_CODE,
-                            message:
-                                "Terminal output exceeded the attach buffer while sending the state seed.",
-                            retryable: true,
-                        });
-                    seeded = true;
-                    for (const frame of attachment.replay) enqueueOutput(frame);
-                    for (const frame of beforeSeed) enqueueOutput(frame);
-                    if (beforeSeedExit !== undefined) enqueueExit(beforeSeedExit);
-                    if (attachment.exit !== undefined) enqueueExit(attachment.exit);
-                    // A client can indefinitely backpressure a send. Retiring
-                    // an Instance must still detach and release the stream
-                    // lease rather than waiting on that client's network IO.
-                    await Promise.race([sendTail, retiring]);
-                    if (!endedFlag) await ended;
-                    await Promise.race([sendTail, retiring]);
-                } finally {
-                    offRetiring?.();
-                    end();
-                    offData();
-                    offClose();
-                    offCancel();
-                }
             },
         },
     );
