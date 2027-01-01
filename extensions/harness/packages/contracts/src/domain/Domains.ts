@@ -30,17 +30,54 @@ export interface DriverPromptConfig {
     readonly disabledSections?: readonly string[];
 }
 
+export type ProfileIsolationMode = "default" | "managed" | "custom";
+
+export type ProviderAuthMethod = "oauth_browser" | "device_code" | "api_key" | "terminal";
+
+export type ProviderAuthFlowStatus =
+    "starting" | "awaiting_user" | "completing" | "completed" | "failed" | "cancelled";
+
+export interface DriverAuthIdentity {
+    readonly authenticated: boolean;
+    readonly accountKey?: string;
+    readonly authMethod?: string;
+    readonly plan?: string;
+    readonly credentialStore?: "file" | "keyring" | "env" | "unknown";
+    readonly verifiedAt: string;
+}
+
+export interface ProviderAuthFlowSnapshot {
+    readonly flowId: string;
+    readonly driverInstanceId: string;
+    readonly method: ProviderAuthMethod;
+    readonly status: ProviderAuthFlowStatus;
+    readonly authUrl?: string;
+    readonly verificationUri?: string;
+    readonly userCode?: string;
+    readonly instructions?: string;
+    readonly needsCodeInput?: boolean;
+    readonly supportsRedirectPaste?: boolean;
+    readonly outputTail?: string;
+    readonly error?: string;
+    readonly startedAt: string;
+    readonly updatedAt: string;
+}
+
 export interface DriverInstanceConfig {
     readonly id: string;
     readonly name: string;
     readonly kind: DriverKind;
     readonly enabled: boolean;
     readonly accountTag?: string;
+    readonly profileMode?: ProfileIsolationMode;
+    readonly profilePath?: string;
     readonly command?: string;
     readonly args?: readonly string[];
     readonly env?: Record<string, string>;
+    readonly secretEnvKeys?: readonly string[];
     readonly apiBaseUrl?: string;
     readonly apiKey?: string;
+    readonly hasApiKey?: boolean;
     readonly protocol?: "openai-responses" | "openai-chat" | "anthropic" | "google-gemini";
     readonly defaultModel?: string;
     readonly defaultExecutionMode?: ExecutionMode;
@@ -53,6 +90,7 @@ export interface DriverInstanceConfig {
     readonly version?: string;
     readonly available?: boolean;
     readonly authStatus?: string;
+    readonly authIdentity?: DriverAuthIdentity;
     readonly capabilities?: readonly string[];
     readonly createdAt: string;
     readonly updatedAt: string;
