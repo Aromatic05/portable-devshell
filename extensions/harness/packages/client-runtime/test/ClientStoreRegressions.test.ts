@@ -40,7 +40,7 @@ function makeThread(id: string, sessionId: string, overrides: Partial<Thread> = 
         status: "idle",
         backing: { kind: "owned", executionMode: "local-only" },
         driverInstanceId: "drv_1",
-        driverKind: "acp",
+        driverKind: "agy",
         model: "m1",
         elapsedMs: 0,
         revision: 1,

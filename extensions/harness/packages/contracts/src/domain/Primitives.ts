@@ -3,7 +3,7 @@ export type JsonValue =
     JsonPrimitive | readonly JsonValue[] | { readonly [key: string]: JsonValue };
 export type JsonObject = { readonly [key: string]: JsonValue };
 
-export type DriverKind = "acp" | "codex" | "claude" | "native";
+export type DriverKind = "agy" | "opencode" | "pi" | "codex" | "claude" | "native";
 
 export type ExecutionMode = "devshell-strict" | "local-hybrid" | "local-only";
 

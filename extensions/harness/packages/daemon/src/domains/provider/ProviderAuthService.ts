@@ -12,8 +12,7 @@ import {
     runCliCapture,
     spawnProcessGroup,
 } from "@portable-devshell/harness-driver-core";
-
-import { isAgyCliCommand } from "./ProfileIsolation.js";
+import { buildOpenCodeCliArgs } from "@portable-devshell/harness-driver-opencode";
 
 const AUTH_FLOW_TIMEOUT_MS = 5 * 60_000;
 const MAX_OUTPUT_TAIL = 2_000;
@@ -140,16 +139,21 @@ export class ProviderAuthService {
         if (instance.kind === "native") {
             throw new Error("Native providers authenticate via API key updates.");
         }
+        if (instance.kind === "pi") {
+            throw new Error(
+                "Pi supports multiple upstream providers. Configure provider API keys in Environment Variables or run `pi auth login <provider>` in a terminal.",
+            );
+        }
 
         const command =
             instance.command?.trim() ||
-            (instance.kind === "codex" ? "codex" : instance.kind === "claude" ? "claude" : "agy");
-
-        if (instance.kind === "acp" && !isAgyCliCommand(command)) {
-            throw new Error(
-                `In-app login is not supported for custom ACP command "${command}". Authenticate via CLI or environment variables.`,
-            );
-        }
+            (instance.kind === "codex"
+                ? "codex"
+                : instance.kind === "claude"
+                  ? "claude"
+                  : instance.kind === "opencode"
+                    ? "opencode"
+                    : "agy");
 
         const method: ProviderAuthMethod = input.method ?? "oauth_browser";
 
@@ -187,7 +191,9 @@ export class ProviderAuthService {
                     : ["login"]
                 : instance.kind === "claude"
                   ? ["auth", "login"]
-                  : ["auth", "login"];
+                  : instance.kind === "agy"
+                    ? ["login", "--no-browser"]
+                    : buildOpenCodeCliArgs(["auth", "login"], undefined, runtimeEnv);
 
         const isDeviceCode = instance.kind === "codex" && method === "device_code";
         const instructions = isDeviceCode
@@ -352,16 +358,27 @@ export class ProviderAuthService {
         if (instance.kind === "native") {
             return { ok: true, detail: "Cleared native API key." };
         }
-        const command =
-            instance.command?.trim() ||
-            (instance.kind === "codex" ? "codex" : instance.kind === "claude" ? "claude" : "agy");
-        if (instance.kind === "acp" && !isAgyCliCommand(command)) {
+        if (instance.kind === "pi") {
             return {
                 ok: false,
-                detail: `Logout is not supported for custom ACP command "${command}".`,
+                detail: "Run `pi auth logout <provider>` in a terminal or clear provider API keys from Environment Variables.",
             };
         }
-        const args = instance.kind === "codex" ? ["logout"] : ["auth", "logout"];
+        const command =
+            instance.command?.trim() ||
+            (instance.kind === "codex"
+                ? "codex"
+                : instance.kind === "claude"
+                  ? "claude"
+                  : instance.kind === "opencode"
+                    ? "opencode"
+                    : "agy");
+        const args =
+            instance.kind === "codex" || instance.kind === "agy"
+                ? ["logout"]
+                : instance.kind === "opencode"
+                  ? buildOpenCodeCliArgs(["auth", "logout"], undefined, runtimeEnv)
+                  : ["auth", "logout"];
         const cap = await runCliCapture(command, args, {
             env: runtimeEnv,
             timeoutMs: 20_000,

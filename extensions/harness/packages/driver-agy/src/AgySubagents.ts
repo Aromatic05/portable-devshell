@@ -8,12 +8,11 @@ import type { JsonValue, StepItem } from "@portable-devshell/harness-contracts";
 import {
     asNumber,
     asString,
+    collectCliFlagValues,
     isRecord,
     toJsonValue,
     type NativeSubagentSnapshot,
 } from "@portable-devshell/harness-driver-core";
-
-import { collectCliFlagValues } from "./AcpProtocol.js";
 
 const SAFE_ID_RE = /^[A-Za-z0-9._-]{4,128}$/u;
 const ACTIVE_STEP_STATUS = new Set(["RUNNING", "PENDING", "IN_PROGRESS", "EXECUTING"]);

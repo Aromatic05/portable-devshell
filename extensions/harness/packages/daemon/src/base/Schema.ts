@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export const V2_SCHEMA_SQL = `
 PRAGMA foreign_keys = ON;
@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS threads (
     external_id TEXT,
     handoff_json TEXT,
     driver_instance_id TEXT NOT NULL,
-    driver_kind TEXT NOT NULL CHECK (driver_kind IN ('acp', 'codex', 'claude', 'native')),
+    driver_kind TEXT NOT NULL CHECK (driver_kind IN ('agy', 'opencode', 'pi', 'codex', 'claude', 'native')),
     model TEXT,
     reasoning_effort TEXT,
     workspace_override_json TEXT,
@@ -165,7 +165,7 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
 CREATE TABLE IF NOT EXISTS drivers (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('acp', 'codex', 'claude', 'native')),
+    kind TEXT NOT NULL CHECK (kind IN ('agy', 'opencode', 'pi', 'codex', 'claude', 'native')),
     enabled INTEGER NOT NULL DEFAULT 1,
     command TEXT,
     args_json TEXT,

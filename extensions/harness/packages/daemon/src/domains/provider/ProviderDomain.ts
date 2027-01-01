@@ -320,8 +320,12 @@ function defaultCliCommandForKind(kind: DriverKind): string {
             return "claude";
         case "codex":
             return "codex";
-        case "acp":
+        case "agy":
             return "agy";
+        case "opencode":
+            return "opencode";
+        case "pi":
+            return "pi";
         default:
             return "";
     }
@@ -424,7 +428,7 @@ class KeyedProbeTracker {
 /**
  * Provider foundation domain:
  * - Owns `drivers` and `favorite_models` tables in Store
- * - Holds registry of HarnessDrivers (`acp`, `claude`, `codex`, `native`)
+ * - Holds registry of HarnessDrivers (`agy`, `opencode`, `pi`, `claude`, `codex`, `native`)
  * - Authoritative model refresh with favorite pruning (R16)
  * - Immediate abort of in-flight model, status, & quota probes on delete (R16)
  * - Owns QuotaCache (R22) and stateless TextGenService

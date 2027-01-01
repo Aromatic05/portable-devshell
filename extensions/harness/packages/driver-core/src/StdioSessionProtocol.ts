@@ -1,21 +1,15 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
-
 import type {
     ApprovalProfile,
     AttachmentRef,
     DriverModelInfo,
-    DriverQuotaSnapshot,
-    DriverQuotaWindow,
     JsonObject,
     QuestionOption,
     QuestionPrompt,
     ReasoningEffort,
     TokenUsage,
 } from "@portable-devshell/harness-contracts";
+
 import {
-    asNumber,
     asString,
     isRecord,
     loadImageBase64,
@@ -23,15 +17,12 @@ import {
     pickRecord,
     pickString,
     toJsonValue,
-} from "@portable-devshell/harness-driver-core";
+} from "./Helpers.js";
 
-export const ACP_PROTOCOL_VERSION = 1;
-export const AGY_BRAIN_URI_RE =
-    /\/brain\/([A-Za-z0-9._-]{4,128})\/\.system_generated\/logs\/transcript\.jsonl/u;
+export const STDIO_SESSION_PROTOCOL_VERSION = 1;
 
 const EFFORT_ORDER: readonly ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
 const EFFORT_SUFFIX_RE = /^(.+?)-(low|medium|high|xhigh|max)$/iu;
-const ANSI_CSI_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-?]*[ -/]*[@-~]`, "gu");
 const RAW_HANDOFF_RE =
     /^(?:Portable Handoff\b|\[Context Handoff\]|\[Prior Conversation Context\])/u;
 const TAG_RE =
@@ -44,40 +35,40 @@ const PROFILE_MODE_CANDIDATES: Readonly<Record<ApprovalProfile, readonly string[
     auto: ["auto", "yolo", "bypass-permissions", "bypassPermissions"],
 };
 
-export interface AcpChoice {
+export interface SessionChoice {
     readonly id: string;
     readonly name?: string;
     readonly contextWindow?: number;
 }
 
-export interface AcpConfigOption {
+export interface SessionConfigOption {
     readonly id: string;
     readonly category?: string;
     readonly currentValue?: string;
-    readonly options: readonly AcpChoice[];
+    readonly options: readonly SessionChoice[];
 }
 
-export interface AcpSessionState {
-    readonly availableModels: readonly AcpChoice[];
+export interface StdioSessionState {
+    readonly availableModels: readonly SessionChoice[];
     readonly hasModelsField: boolean;
     readonly currentModeId?: string;
     readonly availableModes: readonly string[];
-    readonly configOptions: readonly AcpConfigOption[];
+    readonly configOptions: readonly SessionConfigOption[];
 }
 
-export interface AcpPermOption {
+export interface SessionPermOption {
     readonly optionId: string;
     readonly name?: string;
     readonly kind?: string;
 }
 
-export interface AcpToolIdentity {
+export interface SessionToolIdentity {
     readonly toolName: string;
     readonly isBridge: boolean;
     readonly summary: string;
 }
 
-export interface ParsedAcpUsage {
+export interface ParsedSessionUsage {
     readonly inputTokens?: number;
     readonly outputTokens?: number;
     readonly cachedTokens?: number;
@@ -86,7 +77,7 @@ export interface ParsedAcpUsage {
     readonly contextWindow?: number;
 }
 
-export const EMPTY_SESSION_STATE: AcpSessionState = {
+export const EMPTY_STDIO_SESSION_STATE: StdioSessionState = {
     availableModels: [],
     hasModelsField: false,
     availableModes: [],
@@ -94,28 +85,6 @@ export const EMPTY_SESSION_STATE: AcpSessionState = {
 };
 
 export const CANCEL_PERM_OUTCOME = { outcome: { outcome: "cancelled" } } as const;
-
-export const isAgyCommand = (cmd: string): boolean =>
-    basename(cmd)
-        .replace(/\.(exe|cmd|bat)$/iu, "")
-        .toLowerCase() === "agy";
-
-export const cmpVer = (a: readonly number[], b: readonly number[]): number =>
-    (a[0] ?? 0) - (b[0] ?? 0) || (a[1] ?? 0) - (b[1] ?? 0) || (a[2] ?? 0) - (b[2] ?? 0);
-
-export function parseAntigravityVersion(
-    v: string | null | undefined,
-): readonly [number, number, number] | undefined {
-    const m = /^(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)/u.exec(v?.trim() ?? "");
-    return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : undefined;
-}
-
-export function getAgyPromptAppendFlag(caps: Record<string, unknown>): boolean | undefined {
-    const meta = pickRecord(caps, "_meta");
-    const agy = meta ? pickRecord(meta, "antigravity") : undefined;
-    const sp = agy ? pickRecord(agy, "systemPrompt") : undefined;
-    return typeof sp?.append === "boolean" ? sp.append : undefined;
-}
 
 export function collectCliFlagValues(
     args: readonly string[] | undefined,
@@ -199,25 +168,19 @@ export function resolveConcreteModel(
     );
 }
 
-export const findConfigOption = (
-    options: readonly AcpConfigOption[],
+export const findSessionConfigOption = (
+    options: readonly SessionConfigOption[],
     ...names: string[]
-): AcpConfigOption | undefined =>
+): SessionConfigOption | undefined =>
     options.find(
         (o) => (o.category !== undefined && names.includes(o.category)) || names.includes(o.id),
     );
 
-export function resolveAcpMode(
+export function resolveDefaultSessionMode(
     profile: ApprovalProfile,
     availableModes: readonly string[],
-    isAgy: boolean,
 ): string | undefined {
     if (availableModes.length === 0) return undefined;
-    if (isAgy) {
-        if (profile === "plan") return availableModes.includes("plan") ? "plan" : "default";
-        if (profile === "auto") return availableModes.includes("auto") ? "auto" : "default";
-        return availableModes.includes("default") ? "default" : availableModes[0];
-    }
     const candidates = PROFILE_MODE_CANDIDATES[profile];
     return (
         candidates.find((c) => availableModes.includes(c)) ??
@@ -227,9 +190,9 @@ export function resolveAcpMode(
     );
 }
 
-function parseChoices(rawList: unknown, idKeys: readonly string[]): AcpChoice[] {
+function parseChoices(rawList: unknown, idKeys: readonly string[]): SessionChoice[] {
     if (!Array.isArray(rawList)) return [];
-    const out: AcpChoice[] = [];
+    const out: SessionChoice[] = [];
     const cwKeys = ["contextWindow", "context_window", "maxContextTokens", "max_context_tokens"];
     for (const e of rawList) {
         if (typeof e === "string" && e) {
@@ -257,12 +220,12 @@ function parseChoices(rawList: unknown, idKeys: readonly string[]): AcpChoice[] 
     return out;
 }
 
-export function parseSessionState(raw: unknown): AcpSessionState {
-    if (!isRecord(raw)) return EMPTY_SESSION_STATE;
+export function parseStdioSessionState(raw: unknown): StdioSessionState {
+    if (!isRecord(raw)) return EMPTY_STDIO_SESSION_STATE;
     const mObj = pickRecord(raw, "models");
     const mdObj = pickRecord(raw, "modes");
     const rawOpts = raw.configOptions ?? raw.config_options;
-    const configOptions: AcpConfigOption[] = [];
+    const configOptions: SessionConfigOption[] = [];
     for (const e of Array.isArray(rawOpts) ? rawOpts : []) {
         const id = isRecord(e) ? asString(e.id) : undefined;
         if (!isRecord(e) || !id) continue;
@@ -292,12 +255,12 @@ export function parseSessionState(raw: unknown): AcpSessionState {
     };
 }
 
-export function extractText(content: unknown): string {
+export function extractSessionText(content: unknown): string {
     if (typeof content === "string") return content;
-    if (Array.isArray(content)) return content.map(extractText).filter(Boolean).join("\n");
+    if (Array.isArray(content)) return content.map(extractSessionText).filter(Boolean).join("\n");
     if (!isRecord(content)) return "";
     if (content.type === "text" && typeof content.text === "string") return content.text;
-    if (isRecord(content.content)) return extractText(content.content);
+    if (isRecord(content.content)) return extractSessionText(content.content);
     return typeof content.text === "string"
         ? content.text
         : typeof content.output === "string"
@@ -305,61 +268,19 @@ export function extractText(content: unknown): string {
           : "";
 }
 
-const CONV_KEYS = [
-    "conversationId",
-    "conversation_id",
-    "subagentConversationId",
-    "subagent_conversation_id",
-    "childConversationId",
-    "child_conversation_id",
-    "agentId",
-    "agent_id",
-    "subagentId",
-    "subagent_id",
-] as const;
-
-export function collectConvIds(v: unknown, depth = 0, out = new Set<string>()): Set<string> {
-    if (v == null || depth > 4) return out;
-    if (typeof v === "string") {
-        const uriMatch = AGY_BRAIN_URI_RE.exec(v)?.[1];
-        if (uriMatch) out.add(uriMatch);
-        if (v.startsWith("{") || v.startsWith("[")) {
-            try {
-                collectConvIds(JSON.parse(v), depth + 1, out);
-            } catch {
-                // ignore malformed json
-            }
-        }
-    } else if (Array.isArray(v)) {
-        for (const item of v) collectConvIds(item, depth + 1, out);
-    } else if (isRecord(v)) {
-        for (const k of CONV_KEYS) {
-            const id = asString(v[k])?.trim();
-            if (id) out.add(id);
-        }
-        const logUri = asString(v.logAbsoluteUri ?? v.log_absolute_uri);
-        const uriMatch = logUri ? AGY_BRAIN_URI_RE.exec(logUri)?.[1] : undefined;
-        if (uriMatch) out.add(uriMatch);
-        for (const val of Object.values(v)) {
-            if (typeof val === "object" && val !== null) collectConvIds(val, depth + 1, out);
-        }
-    }
-    return out;
-}
-
-export function formatAcpToolOutput(
+export function formatSessionToolOutput(
     rawOutput: unknown,
     content: unknown,
-    meta?: unknown,
+    extraIds?: ReadonlySet<string>,
 ): string | undefined {
-    const ids = collectConvIds(meta, 0, collectConvIds(rawOutput));
     const withIds = (base: string) => {
-        const miss = [...ids].filter((id) => !base.includes(id));
+        if (!extraIds || extraIds.size === 0) return base;
+        const miss = [...extraIds].filter((id) => !base.includes(id));
         return miss.length
             ? `${base}\n${miss.map((id) => `conversationId: ${id}`).join("\n")}`
             : base;
     };
-    const text = extractText(content);
+    const text = extractSessionText(content);
     if (text) return withIds(text);
     if (rawOutput != null) {
         return withIds(
@@ -368,21 +289,23 @@ export function formatAcpToolOutput(
                 : JSON.stringify(toJsonValue(rawOutput) ?? null),
         );
     }
-    return ids.size ? [...ids].map((id) => `conversationId: ${id}`).join("\n") : undefined;
+    return extraIds?.size
+        ? [...extraIds].map((id) => `conversationId: ${id}`).join("\n")
+        : undefined;
 }
 
-export function extractAcpToolIdentity(
+export function extractSessionToolIdentity(
     toolCall: Record<string, unknown>,
     mcpServerName = "devshell-harness",
     fallbackName = "tool_call",
-): AcpToolIdentity {
+): SessionToolIdentity {
     const title = asString(toolCall.title)?.trim();
     const kind = asString(toolCall.kind)?.trim();
     const rawIn = pickRecord(toolCall, "rawInput");
     const meta = pickRecord(toolCall, "_meta");
     const isShell = typeof rawIn?.CommandLine === "string";
 
-    const make = (toolName: string, fb: string, forcedBridge?: boolean): AcpToolIdentity => {
+    const make = (toolName: string, fb: string, forcedBridge?: boolean): SessionToolIdentity => {
         let summary = fb;
         if (toolName === "invoke_subagent" && rawIn) {
             const lbl = pickString(rawIn, "Role", "role", "TypeName", "typeName");
@@ -443,7 +366,7 @@ export function extractAcpToolIdentity(
 
 export function selectPermOutcome(
     decision: "allow" | "deny" | "allow_session" | "allow_project",
-    opts: readonly AcpPermOption[],
+    opts: readonly SessionPermOption[],
 ): Record<string, unknown> {
     const pick = (kinds: readonly string[]) =>
         kinds.map((k) => opts.find((o) => o.kind === k)).find(Boolean);
@@ -460,7 +383,10 @@ export function selectPermOutcome(
         : CANCEL_PERM_OUTCOME;
 }
 
-export function parseAcpUsage(raw: unknown, allowShorthand = false): ParsedAcpUsage | undefined {
+export function parseSessionUsage(
+    raw: unknown,
+    allowShorthand = false,
+): ParsedSessionUsage | undefined {
     if (!isRecord(raw)) return undefined;
     const nested = pickRecord(raw, "usage", "tokenUsage", "token_usage");
     const u = nested ?? raw;
@@ -480,14 +406,14 @@ export function parseAcpUsage(raw: unknown, allowShorthand = false): ParsedAcpUs
         "completionTokens",
         "completion_tokens",
     ]);
-    const acpCachedRead = pickInt([
+    const cachedRead = pickInt([
         "cachedReadTokens",
         "cached_read_tokens",
         "cacheReadInputTokens",
         "cache_read_input_tokens",
     ]);
     const cachedTokens =
-        acpCachedRead ??
+        cachedRead ??
         pickInt(["cachedTokens", "cached_tokens", "cachedInputTokens", "cached_input_tokens"]);
     const cachedWriteTokens = pickInt([
         "cachedWriteTokens",
@@ -521,14 +447,14 @@ export function parseAcpUsage(raw: unknown, allowShorthand = false): ParsedAcpUs
         ...(outputTokens !== undefined ? { outputTokens } : {}),
         ...(cachedTokens !== undefined ? { cachedTokens } : {}),
         ...(cachedWriteTokens !== undefined ? { cachedWriteTokens } : {}),
-        ...(acpCachedRead !== undefined || cachedWriteTokens !== undefined
+        ...(cachedRead !== undefined || cachedWriteTokens !== undefined
             ? { cachedExclusive: true }
             : {}),
         ...(contextWindow !== undefined ? { contextWindow } : {}),
     };
 }
 
-export function normalizeUsage(u: ParsedAcpUsage, fallbackIn = 0): TokenUsage {
+export function normalizeSessionUsage(u: ParsedSessionUsage, fallbackIn = 0): TokenUsage {
     const raw = u.inputTokens ?? fallbackIn;
     const cr = u.cachedTokens;
     const inputTokens = u.cachedExclusive
@@ -552,131 +478,6 @@ export function sanitizeCompactSummary(raw: string | undefined, max = 4_000): st
         .trim();
     if (!t || RAW_HANDOFF_RE.test(t)) return undefined;
     return t.length > max ? `${t.slice(0, max - 3).trimEnd()}...` : t;
-}
-
-const stripTerm = (line: string): string =>
-    (line.includes("\r") ? line.slice(line.lastIndexOf("\r") + 1) : line)
-        .replace(ANSI_CSI_RE, "")
-        .trim();
-
-const splitCols = (line: string) =>
-    (line.includes("\t") ? line.split("\t") : line.split(/\s{2,}/u)).map((p) => p.trim());
-
-export function parseAgyModelsOutput(stdout: string): DriverModelInfo[] {
-    const entries: Array<{ id: string; name?: string }> = [];
-    const seen = new Set<string>();
-    for (const rawLine of stdout.split("\n")) {
-        const line = stripTerm(rawLine)
-            .replace(/^\*\s+/u, "")
-            .replace(/\s*(?:\(default\)|\[default\])/giu, "")
-            .trim();
-        if (!line || line.toLowerCase().startsWith("fetching ")) continue;
-        const parts = splitCols(line).filter(Boolean);
-        const id = parts.length >= 2 ? parts[0]! : !line.includes(" ") ? line : "";
-        if (!id || !/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/u.test(id) || seen.has(id)) continue;
-        seen.add(id);
-        entries.push({ id, ...(parts.length >= 2 ? { name: parts.slice(1).join(" ") } : {}) });
-    }
-    return foldEffortModels(entries);
-}
-
-const clampPct = (v: number): number => Math.max(0, Math.min(100, Math.round(v * 10) / 10));
-
-export function parseAgyUsageJsonOutput(
-    stdout: string,
-    driverInstanceId: string,
-    updatedAt = new Date().toISOString(),
-): DriverQuotaSnapshot | undefined {
-    const trimmed = stdout.trim();
-    if (!trimmed.startsWith("{")) return undefined;
-    let raw: unknown;
-    try {
-        raw = JSON.parse(trimmed);
-    } catch {
-        return undefined;
-    }
-    if (!isRecord(raw)) return undefined;
-    const cmd = pickRecord(raw, "command");
-    const data = cmd ? pickRecord(cmd, "data") : undefined;
-    const groups = data && Array.isArray(data.groups) ? data.groups : undefined;
-    if (raw.status !== "SUCCESS" || cmd?.name !== "usage" || !data || !groups) return undefined;
-    const acct = pickRecord(raw, "account") ?? pickRecord(data, "account");
-    const email = [
-        pickString(data, "email", "accountEmail", "account_email", "id_token_email"),
-        asString(acct?.email),
-        pickString(raw, "email", "accountEmail", "account_email"),
-    ].find((c) => c?.includes("@"));
-    const windows: DriverQuotaWindow[] = [];
-    for (const g of groups.filter(isRecord)) {
-        const gName = asString(g.name)?.replace(/^(gemini|claude and gpt)\s+models$/iu, "$1");
-        for (const b of Array.isArray(g.buckets) ? g.buckets : []) {
-            if (!isRecord(b)) continue;
-            const id = asString(b.id);
-            const frac = asNumber(b.remaining_fraction);
-            const reset = asString(b.reset_time);
-            if (!id || frac === undefined) continue;
-            if (reset && Number.isFinite(Date.parse(reset)) && Date.parse(reset) <= 0) continue;
-            const w = asString(b.window) ?? "";
-            const winLabel =
-                w === "5h"
-                    ? "Session"
-                    : w === "weekly"
-                      ? "Weekly"
-                      : w === "monthly"
-                        ? "Monthly"
-                        : asString(b.name) || "Quota";
-            const fam =
-                gName ||
-                (id.startsWith("gemini-")
-                    ? "Gemini"
-                    : id.startsWith("3p-")
-                      ? "Claude and GPT"
-                      : "Antigravity");
-            windows.push({
-                label: fam.toLowerCase() === "gemini" ? winLabel : `${fam} ${winLabel}`,
-                usedPct: clampPct((1 - frac) * 100),
-                ...(reset ? { resetsAt: reset } : {}),
-            });
-        }
-    }
-    return {
-        driverInstanceId,
-        accountKey: email ?? "agy-default",
-        authenticated: true,
-        windows,
-        updatedAt,
-    };
-}
-
-export function parseAgyUsageTextOutput(
-    stdout: string,
-    driverInstanceId: string,
-    updatedAt = new Date().toISOString(),
-): DriverQuotaSnapshot {
-    const windows: DriverQuotaWindow[] = [];
-    for (const rawLine of stdout.split("\n")) {
-        const line = stripTerm(rawLine);
-        if (!line || line.toLowerCase().startsWith("fetching ")) continue;
-        const cols = splitCols(line);
-        if (cols.length < 3 || cols.some((c) => c.toLowerCase() === "disabled")) continue;
-        const [group, metric, valRaw, resRaw] = cols;
-        const pct = group && metric && valRaw ? /^(\d+(?:\.\d+)?)%$/u.exec(valRaw)?.[1] : undefined;
-        if (!pct) continue;
-        const resetsAt =
-            resRaw && resRaw !== "-" && resRaw.toLowerCase() !== "n/a" ? resRaw : undefined;
-        windows.push({
-            label: `${group} — ${metric}`,
-            usedPct: clampPct(100 - clampPct(Number.parseFloat(pct))),
-            ...(resetsAt ? { resetsAt } : {}),
-        });
-    }
-    return {
-        driverInstanceId,
-        accountKey: "agy-default",
-        authenticated: windows.length > 0,
-        windows,
-        updatedAt,
-    };
 }
 
 export function buildPromptBlocks(
@@ -741,36 +542,4 @@ export function parseElicitationQuestions(params: unknown): {
         questions.push({ id: "answer", question: msg, allowFreeText: true });
     }
     return { title: msg, questions };
-}
-
-export async function ensureManagedAgyStrictAgent(
-    keepWebSearch: boolean,
-    homeDir?: string,
-): Promise<string> {
-    const name = keepWebSearch ? "devshell-strict" : "devshell-strict-noweb";
-    const target = join(homeDir?.trim() || homedir(), ".gemini", "config", "agents", `${name}.md`);
-    const content = `---
-name: ${name}
-description: Managed strict DevShell agent (disables local filesystem and shell builtins)
-mainAgent: true
-excludeDefaultComponents: true
-tools:
-  - ask_question
-  - update_steps
-  - update_focus${keepWebSearch ? "\n  - search_web" : ""}
----
-You are running inside Portable DevShell Harness in strict DevShell mode.
-Local filesystem and shell built-in tools are intentionally disabled.
-DevShell MCP tools are attached directly via MCP server \`devshell-harness\`.
-`;
-    try {
-        if ((await readFile(target, "utf8")) === content) return name;
-    } catch (e) {
-        if (!isRecord(e) || e.code !== "ENOENT") throw e;
-    }
-    await mkdir(dirname(target), { recursive: true });
-    const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
-    await writeFile(tmp, content, { encoding: "utf8", mode: 0o600 });
-    await rename(tmp, target);
-    return name;
 }

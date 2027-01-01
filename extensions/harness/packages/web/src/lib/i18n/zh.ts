@@ -755,7 +755,7 @@ export const ZH: Record<string, string> = {
     "Add Provider": "添加提供方",
     "Add Account": "添加账号",
     "Profile Isolation": "配置目录隔离",
-    "Default (~/.claude / ~/.codex)": "默认目录 (~/.claude / ~/.codex)",
+    "Default (CLI home directory)": "默认目录（CLI 主目录）",
     "Managed Isolated Profile": "托管隔离目录",
     "Custom Directory": "自定义目录",
     "Custom Profile Directory": "自定义配置目录",
@@ -785,8 +785,8 @@ export const ZH: Record<string, string> = {
     "Create & Sign In": "创建并登录",
     "Saved — enter new key to replace": "已保存——输入新密钥以替换",
     "Click to show or hide account": "点击显示或隐藏账号",
-    "Custom ACP CLIs authenticate via terminal or environment variables.":
-        "自定义 ACP CLI 请通过终端或环境变量完成认证。",
+    "Configure provider API keys in Environment Variables or run `pi auth login <provider>` in a terminal.":
+        "请在环境变量中配置模型提供商 API Key，或在终端运行 `pi auth login <provider>`。",
     "Sets ANTHROPIC_BASE_URL + ANTHROPIC_AUTH_TOKEN and clears ANTHROPIC_API_KEY.":
         "将设置 ANTHROPIC_BASE_URL 与 ANTHROPIC_AUTH_TOKEN，并清空 ANTHROPIC_API_KEY。",
     "Sets ANTHROPIC_API_KEY on this account.": "将为该账号设置 ANTHROPIC_API_KEY。",
@@ -1295,7 +1295,8 @@ export const ZH: Record<string, string> = {
     "Search workspace files and open in Files panel": "搜索工作区文件并在文件面板中打开",
     "Summarize and shrink active conversation context": "总结并压缩当前对话上下文",
     "Browse and manage saved memories": "浏览和管理已保存的记忆",
-    "Configure Native, Claude, Codex, and ACP drivers": "配置 Native、Claude、Codex 与 ACP 驱动",
+    "Configure Native, Claude, Codex, Antigravity, OpenCode, and Pi drivers":
+        "配置 Native、Claude、Codex、Antigravity、OpenCode 与 Pi 驱动",
     "Manage bot personas and mounted chat channels": "管理机器人人设与外部消息通道",
     "Appearance, projects, shortcuts, and environments": "外观、项目、快捷键与运行环境",
     "Switch between Dark and Light mode": "在深色与浅色外观之间切换",

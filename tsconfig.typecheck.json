@@ -79,8 +79,14 @@
             "@portable-devshell/harness-driver-codex": [
                 "./extensions/harness/packages/driver-codex/src/index.ts"
             ],
-            "@portable-devshell/harness-driver-acp": [
-                "./extensions/harness/packages/driver-acp/src/index.ts"
+            "@portable-devshell/harness-driver-agy": [
+                "./extensions/harness/packages/driver-agy/src/index.ts"
+            ],
+            "@portable-devshell/harness-driver-opencode": [
+                "./extensions/harness/packages/driver-opencode/src/index.ts"
+            ],
+            "@portable-devshell/harness-driver-pi": [
+                "./extensions/harness/packages/driver-pi/src/index.ts"
             ],
             "@portable-devshell/harness-daemon": [
                 "./extensions/harness/packages/daemon/src/index.ts"

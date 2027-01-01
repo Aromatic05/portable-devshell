@@ -57,24 +57,33 @@ const CAPABILITY_DEFS: readonly (readonly [
 ])[] = [
     ["streaming", "Streaming", (d) => !d.capabilities || d.capabilities.includes("streaming")],
     ["thinking", "Thinking", (d) => !d.capabilities || d.capabilities.includes("thinking")],
-    ["resume", "Resume", (d) => d.kind !== "acp" || Boolean(d.capabilities?.includes("resume"))],
+    ["resume", "Resume", () => true],
     ["steer", "Steer", (d) => !d.capabilities || d.capabilities.includes("steer")],
-    ["fork", "Fork", (d) => d.kind !== "acp"],
+    ["fork", "Fork", (d) => d.kind !== "opencode"],
     ["rollback", "Rollback", (d) => d.kind === "native" || d.kind === "codex"],
     ["approvals", "Approvals", () => true],
     ["mcpInjection", "MCP Injection", () => true],
-    ["strictSandbox", "Strict Sandbox", (d) => d.kind !== "acp"],
+    ["strictSandbox", "Strict Sandbox", (d) => d.kind !== "opencode"],
 ];
 
-const SEEDED = new Set(["native-default", "codex-cli", "claude-cli", "agy-acp", "acp-generic"]);
+const SEEDED = new Set([
+    "native-default",
+    "codex-cli",
+    "claude-cli",
+    "agy-acp",
+    "opencode-cli",
+    "pi-cli",
+]);
 const ENV_PRESETS_BY_KIND: Record<DriverKind, readonly string[]> = {
     claude: ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"],
     codex: ["OPENAI_BASE_URL", "OPENAI_API_KEY"],
-    acp: ["HTTP_PROXY", "HTTPS_PROXY"],
+    agy: ["HTTP_PROXY", "HTTPS_PROXY"],
+    opencode: ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "OPENCODE_API_KEY"],
+    pi: ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "GEMINI_API_KEY"],
     native: ["HTTP_PROXY", "HTTPS_PROXY"],
 };
 const PROFILE_MODES: readonly { readonly value: ProfileIsolationMode; readonly label: string }[] = [
-    { value: "default", label: "Default (~/.claude / ~/.codex)" },
+    { value: "default", label: "Default (CLI home directory)" },
     { value: "managed", label: "Managed Isolated Profile" },
     { value: "custom", label: "Custom Directory" },
 ];
@@ -149,17 +158,12 @@ const EMPTY_DRAFT: ProviderDraft = {
     customModels: [],
 };
 
-function isAgyCommand(command?: string): boolean {
-    const base = (command?.trim() || "agy").split(/[/\\]/u).pop()?.toLowerCase() ?? "";
-    return (
-        base === "agy" || base === "agy.exe" || base === "antigravity" || base === "antigravity.exe"
-    );
+function supportsProfileIsolation(kind: DriverKind): boolean {
+    return kind === "claude" || kind === "codex" || kind === "opencode" || kind === "pi";
 }
 
-function supportsInAppAuth(kind: DriverKind, command?: string): boolean {
-    if (kind === "codex" || kind === "claude") return true;
-    if (kind === "acp") return isAgyCommand(command);
-    return false;
+function supportsInAppAuth(kind: DriverKind): boolean {
+    return kind === "codex" || kind === "claude" || kind === "agy" || kind === "opencode";
 }
 
 function resolveAuthBadge(
@@ -345,13 +349,22 @@ export function ProviderEditor({
 
     const startAddAccount = (base: DriverInstanceConfig) => {
         const sameKindCount = drivers.filter((d) => d.kind === base.kind).length + 1;
-        const prefix = base.kind === "claude" ? "C" : base.kind === "codex" ? "X" : "A";
+        const prefix =
+            base.kind === "claude"
+                ? "C"
+                : base.kind === "codex"
+                  ? "X"
+                  : base.kind === "opencode"
+                    ? "O"
+                    : base.kind === "pi"
+                      ? "P"
+                      : "A";
         const nextDraft: ProviderDraft = {
             ...EMPTY_DRAFT,
             kind: base.kind,
             name: `${formatDriverLabel(base.kind)} #${sameKindCount}`,
             accountTag: `${prefix}${sameKindCount}`.slice(0, 2),
-            profileMode: "managed",
+            profileMode: supportsProfileIsolation(base.kind) ? "managed" : "",
             command: base.command ?? "",
             argsText: (base.args ?? []).join(", "),
         };
@@ -690,7 +703,8 @@ export function ProviderEditor({
     }, [active, draft.customModels]);
     const activeBadge = !ui.creating && active ? resolveAuthBadge(active, t) : null;
     const envPresets = ENV_PRESETS_BY_KIND[draft.kind];
-    const canSignIn = supportsInAppAuth(draft.kind, draft.command);
+    const canSignIn = supportsInAppAuth(draft.kind);
+    const canIsolateProfile = supportsProfileIsolation(draft.kind);
 
     return (
         <div className={styles.providersSplit}>
@@ -844,15 +858,17 @@ export function ProviderEditor({
                                 )}
                             </div>
                             <div className={styles.row} style={{ flexWrap: "wrap" }}>
-                                {!ui.creating && active && active.kind !== "native" && (
-                                    <Btn
-                                        size="xs"
-                                        icon={<PlusIcon size={12} />}
-                                        onClick={() => startAddAccount(active)}
-                                    >
-                                        {t("Add Account")}
-                                    </Btn>
-                                )}
+                                {!ui.creating &&
+                                    active &&
+                                    supportsProfileIsolation(active.kind) && (
+                                        <Btn
+                                            size="xs"
+                                            icon={<PlusIcon size={12} />}
+                                            onClick={() => startAddAccount(active)}
+                                        >
+                                            {t("Add Account")}
+                                        </Btn>
+                                    )}
                                 {!ui.creating && active && (
                                     <Btn
                                         size="xs"
@@ -926,7 +942,14 @@ export function ProviderEditor({
                                         value={draft.kind}
                                         ariaLabel={t("Driver Type")}
                                         options={(
-                                            ["native", "codex", "claude", "acp"] as const
+                                            [
+                                                "native",
+                                                "codex",
+                                                "claude",
+                                                "agy",
+                                                "opencode",
+                                                "pi",
+                                            ] as const
                                         ).map((k) => ({
                                             value: k,
                                             label: formatDriverLabel(k),
@@ -934,7 +957,9 @@ export function ProviderEditor({
                                         onChange={(kind) =>
                                             patchDraft({
                                                 kind,
-                                                profileMode: kind === "native" ? "" : "managed",
+                                                profileMode: supportsProfileIsolation(kind)
+                                                    ? "managed"
+                                                    : "",
                                             })
                                         }
                                     />
@@ -1018,7 +1043,7 @@ export function ProviderEditor({
                                     </div>
                                 </Field>
                             </div>
-                        ) : (
+                        ) : canIsolateProfile ? (
                             <div className={styles.settingsGrid2}>
                                 <Field label={t("Profile Isolation")}>
                                     <SelectMenu
@@ -1078,7 +1103,7 @@ export function ProviderEditor({
                                     </Field>
                                 ) : null}
                             </div>
-                        )}
+                        ) : null}
 
                         {draft.kind !== "native" && (
                             <div className={styles.providerSection}>
@@ -1115,7 +1140,7 @@ export function ProviderEditor({
                                                 {canSignIn
                                                     ? t("No verified account identity yet.")
                                                     : t(
-                                                          "Custom ACP CLIs authenticate via terminal or environment variables.",
+                                                          "Configure provider API keys in Environment Variables or run `pi auth login <provider>` in a terminal.",
                                                       )}
                                             </span>
                                         )}

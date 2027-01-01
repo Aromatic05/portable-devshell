@@ -1,67 +1,102 @@
 import type {
     ApprovalProfile,
+    DriverKind,
     ReasoningEffort,
     StepItem,
     TokenUsage,
 } from "@portable-devshell/harness-contracts";
+
+import { DriverError, normalizeDriverError } from "./Errors.js";
+import type {
+    DriverEventSink,
+    DriverOpenOptions,
+    HarnessHandle,
+    NativeSubagentSnapshot,
+    TurnDispatchInput,
+    TurnOutcome,
+} from "./HarnessHandle.js";
 import {
     asString,
     attachStderrTail,
-    DriverError,
     isRecord,
-    normalizeDriverError,
-    normalizePlanSteps,
     pickRecord,
     pickString,
     raceInteraction,
-    spawnProcessGroup,
-    StdioJsonRpcClient,
     toJsonValue,
-    truncateOutputHeadTail,
     TurnTimingTracker,
-    type DriverEventSink,
-    type DriverOpenOptions,
-    type HarnessHandle,
-    type NativeSubagentSnapshot,
-    type TurnDispatchInput,
-    type TurnOutcome,
-} from "@portable-devshell/harness-driver-core";
-
+} from "./Helpers.js";
+import { normalizePlanSteps } from "./PlanNormalizer.js";
+import { spawnProcessGroup, StdioJsonRpcClient, truncateOutputHeadTail } from "./ProcessGroup.js";
 import {
-    ACP_PROTOCOL_VERSION,
     buildPromptBlocks,
     CANCEL_PERM_OUTCOME,
-    cmpVer,
-    collectConvIds,
-    EMPTY_SESSION_STATE,
-    ensureManagedAgyStrictAgent,
-    extractAcpToolIdentity,
-    extractText,
-    findConfigOption,
-    formatAcpToolOutput,
-    getAgyPromptAppendFlag,
-    isAgyCommand,
-    normalizeUsage,
-    parseAcpUsage,
-    parseAntigravityVersion,
+    EMPTY_STDIO_SESSION_STATE,
+    extractSessionText,
+    extractSessionToolIdentity,
+    findSessionConfigOption,
+    formatSessionToolOutput,
+    normalizeSessionUsage,
     parseElicitationQuestions,
-    parseSessionState,
-    resolveAcpMode,
+    parseSessionUsage,
+    parseStdioSessionState,
     resolveConcreteModel,
+    resolveDefaultSessionMode,
     sanitizeCompactSummary,
     selectPermOutcome,
-    type AcpPermOption,
-    type AcpSessionState,
-} from "./AcpProtocol.js";
-import {
-    queryAgySubagentsFromDb,
-    readAgySessionContextWindow,
-    readAgySubagentTranscript,
-} from "./AgySubagents.js";
+    STDIO_SESSION_PROTOCOL_VERSION,
+    type SessionPermOption,
+    type StdioSessionState,
+} from "./StdioSessionProtocol.js";
 
 const MCP_SERVER_NAME = "devshell-harness";
 const CANCEL_SETTLE_TIMEOUT_MS = 2_000;
 const STRICT_HELPERS = new Set(["ask_question", "update_steps", "update_focus", "search_web"]);
+
+export interface StdioSessionAuthMethod {
+    readonly id: string;
+    readonly type?: string;
+}
+
+export interface StdioSessionInitContext {
+    readonly agentInfo?: Record<string, unknown>;
+    readonly agentCapabilities: Record<string, unknown>;
+    readonly mcpServers: readonly Record<string, unknown>[];
+    readonly systemInstructions?: string;
+}
+
+export interface StdioSessionHooks {
+    canSteer?(agentInfo?: Record<string, unknown>): boolean;
+    preferResumeMethod?: boolean;
+    selectAuthMethod?(methods: readonly StdioSessionAuthMethod[]): string | undefined;
+    eagerAuthenticate?: boolean;
+    buildSessionMeta?(ctx: StdioSessionInitContext): {
+        readonly meta?: Record<string, unknown>;
+        readonly systemPromptSentViaMeta?: boolean;
+    };
+    resolveMode?(profile: ApprovalProfile, availableModes: readonly string[]): string | undefined;
+    readContextWindow?(sessionId?: string): number | undefined;
+    collectToolOutputIds?(rawOutput: unknown, meta?: unknown): ReadonlySet<string> | undefined;
+    onToolCall?(callId: string, toolName: string, rawInput: unknown): void;
+    onToolResult?(callId: string, rawOutput: unknown, content: unknown): void;
+    onTurnEnd?(): void;
+    watchNativeSubagents?(
+        getSessionId: () => string | undefined,
+        onSnapshot: (nodes: readonly NativeSubagentSnapshot[]) => void,
+    ): { stop(): void };
+    readNativeSubagentTranscript?(
+        externalId: string,
+        opts: { readonly limit?: number; readonly signal?: AbortSignal },
+    ): Promise<readonly StepItem[]>;
+}
+
+export interface StdioSessionSpawnOptions {
+    readonly driverKind: DriverKind;
+    readonly command: string;
+    readonly args: readonly string[];
+    readonly env: Record<string, string>;
+    readonly openOptions: DriverOpenOptions;
+    readonly hooks?: StdioSessionHooks;
+}
 
 interface ActiveTurnContext {
     readonly sink: DriverEventSink;
@@ -78,43 +113,37 @@ interface ActiveTurnContext {
     contextWindow?: number;
 }
 
-export class AcpHandle implements HarnessHandle {
-    readonly driverKind = "acp" as const;
+export class StdioSessionHandle implements HarnessHandle {
+    readonly driverKind: DriverKind;
     externalSessionId?: string;
 
+    private readonly options: DriverOpenOptions;
     private readonly rpc: StdioJsonRpcClient;
-    private readonly isAgy: boolean;
-    private readonly homeDir?: string;
+    private readonly hooks: StdioSessionHooks;
     private canSteer = false;
     private supportsImagePrompt = false;
     private supportsFork = false;
     private systemPromptSentViaMeta = false;
     private firstTurnPending = true;
-    private sessionState: AcpSessionState = EMPTY_SESSION_STATE;
+    private sessionState: StdioSessionState = EMPTY_STDIO_SESSION_STATE;
     private currentModeId?: string;
     private model?: string;
     private reasoningEffort?: ReasoningEffort;
     private approvalProfile: ApprovalProfile;
     private readonly getStderrTail: () => string;
     private activeTurn?: ActiveTurnContext;
-    private readonly subagentWatchers = new Set<
-        (nodes: readonly NativeSubagentSnapshot[]) => void
-    >();
-    private readonly watcherTimers = new Set<NodeJS.Timeout>();
-    private readonly callIdByExternalId = new Map<string, string>();
-    private readonly displayNameByExternalId = new Map<string, string>();
-    private readonly pendingSubagentCalls = new Map<string, { readonly displayName?: string }>();
     private closed = false;
 
     private constructor(
-        private readonly options: DriverOpenOptions,
+        driverKind: DriverKind,
+        options: DriverOpenOptions,
         rpc: StdioJsonRpcClient,
-        isAgy: boolean,
-        env: Record<string, string>,
+        hooks: StdioSessionHooks,
     ) {
+        this.driverKind = driverKind;
+        this.options = options;
         this.rpc = rpc;
-        this.isAgy = isAgy;
-        this.homeDir = env.HOME || process.env.HOME;
+        this.hooks = hooks;
         this.model = options.model;
         this.reasoningEffort = options.reasoningEffort;
         this.approvalProfile = options.approvalProfile;
@@ -130,51 +159,26 @@ export class AcpHandle implements HarnessHandle {
         rpc.onRequest("elicitation/create", (params) => this.handleElicitationRequest(params));
         rpc.onClose(() => {
             if (this.activeTurn && !this.activeTurn.abortCtrl.signal.aborted) {
-                this.activeTurn.abortCtrl.abort(new Error("ACP process closed"));
+                this.activeTurn.abortCtrl.abort(new Error(`${this.driverKind} process closed`));
             }
         });
     }
 
-    static async open(options: DriverOpenOptions): Promise<AcpHandle> {
-        const command = options.instanceConfig.command?.trim() || "agy";
-        const isAgy =
-            isAgyCommand(command) ||
-            /antigravity|\bagy\b/iu.test(
-                `${options.instanceConfig.id} ${options.instanceConfig.name}`,
-            );
-        const isStrict = options.executionMode === "devshell-strict";
-        if (isStrict && !isAgy) {
-            throw new DriverError(
-                "driver.unsupported_mode",
-                'ACP driver only supports "devshell-strict" mode with Antigravity ("agy")',
-            );
-        }
-        const env: Record<string, string> = { ...options.instanceConfig.env, ...options.env };
-        const rawArgs = [...(options.instanceConfig.args ?? [])];
-        const args = isAgy && !rawArgs.includes("acp") ? ["acp", ...rawArgs] : [...rawArgs];
-        if (
-            !isStrict &&
-            isAgy &&
-            options.approvalProfile === "auto" &&
-            !args.includes("--dangerously-skip-permissions")
-        ) {
-            args.push("--dangerously-skip-permissions");
-        }
-        if (isStrict && isAgy) {
-            const agentName = await ensureManagedAgyStrictAgent(true, env.HOME || process.env.HOME);
-            if (!rawArgs.some((a) => a === "--agent" || a.startsWith("--agent="))) {
-                args.push("--agent", agentName);
-            }
-        }
-
-        const child = spawnProcessGroup({ command, args, cwd: options.cwd || process.cwd(), env });
+    static async open(spawnOpts: StdioSessionSpawnOptions): Promise<StdioSessionHandle> {
+        const { driverKind, command, args, env, openOptions, hooks = {} } = spawnOpts;
+        const child = spawnProcessGroup({
+            command,
+            args: [...args],
+            cwd: openOptions.cwd || process.cwd(),
+            env,
+        });
         const rpc = new StdioJsonRpcClient(child, 30_000);
-        const handle = new AcpHandle(options, rpc, isAgy, env);
+        const handle = new StdioSessionHandle(driverKind, openOptions, rpc, hooks);
         try {
-            await handle.initializeSession(options.signal);
+            await handle.initializeSession(openOptions.signal);
             return handle;
         } catch (err) {
-            await handle.close();
+            await handle.close().catch(() => undefined);
             throw err;
         }
     }
@@ -183,7 +187,7 @@ export class AcpHandle implements HarnessHandle {
         const initRes = await this.rpc.request(
             "initialize",
             {
-                protocolVersion: ACP_PROTOCOL_VERSION,
+                protocolVersion: STDIO_SESSION_PROTOCOL_VERSION,
                 clientCapabilities: {},
                 clientInfo: { name: "portable-devshell-harness", version: "0.2.0" },
             },
@@ -191,10 +195,7 @@ export class AcpHandle implements HarnessHandle {
         );
         const initRec = isRecord(initRes) ? initRes : {};
         const info = pickRecord(initRec, "agentInfo");
-        const isAgySession =
-            this.isAgy || /antigravity|^agy(?:\b|_|-)/iu.test(asString(info?.name) ?? "");
-        const ver = parseAntigravityVersion(asString(info?.version));
-        this.canSteer = isAgySession && (ver === undefined || cmpVer(ver, [1, 5, 0]) >= 0);
+        this.canSteer = this.hooks.canSteer?.(info) ?? false;
 
         const caps = pickRecord(initRec, "agentCapabilities") ?? {};
         const canLoad = caps.loadSession === true || caps.load_session === true;
@@ -207,31 +208,30 @@ export class AcpHandle implements HarnessHandle {
         this.supportsImagePrompt =
             pickRecord(caps, "promptCapabilities", "prompt_capabilities")?.image === true;
 
-        const auths = (Array.isArray(initRec.authMethods) ? initRec.authMethods : []).flatMap(
-            (m) => {
-                const id = isRecord(m) ? asString(m.id) : undefined;
-                return isRecord(m) && id ? [{ id, type: asString(m.type) }] : [];
-            },
-        );
+        const auths: StdioSessionAuthMethod[] = (
+            Array.isArray(initRec.authMethods) ? initRec.authMethods : []
+        ).flatMap((m) => {
+            const id = isRecord(m) ? asString(m.id) : undefined;
+            return isRecord(m) && id ? [{ id, type: asString(m.type) }] : [];
+        });
         let authed = false;
         const tryAuth = async (ignoreMissing: boolean): Promise<boolean> => {
             const methodId =
-                (isAgySession ? auths.find((m) => m.id === "oauth-personal")?.id : undefined) ??
-                auths.find((m) => !m.type || m.type === "agent")?.id ??
-                (isAgySession ? "oauth-personal" : undefined);
+                this.hooks.selectAuthMethod?.(auths) ??
+                auths.find((m) => !m.type || m.type === "agent")?.id;
             if (!methodId) return false;
             try {
                 await this.rpc.request("authenticate", { methodId }, { signal });
                 return (authed = true);
             } catch (err) {
-                if (ignoreMissing && err instanceof DriverError && err.code === "rpc.-32601")
+                if (ignoreMissing && err instanceof DriverError && err.code === "rpc.-32601") {
                     return false;
+                }
                 throw err;
             }
         };
-        if (isAgySession && auths.length > 0) await tryAuth(true);
+        if (this.hooks.eagerAuthenticate && auths.length > 0) await tryAuth(true);
 
-        // Allow HTTP MCP even if mcpCapabilities.http is omitted
         const mcpServers = this.options.mcpBridgeUrl
             ? [
                   {
@@ -245,18 +245,14 @@ export class AcpHandle implements HarnessHandle {
               ]
             : [];
 
-        let sessionMeta: Record<string, unknown> | undefined;
-        if (isAgySession) {
-            const agy: Record<string, unknown> = {};
-            if (mcpServers.length > 0 && (ver === undefined || cmpVer(ver, [1, 5, 26]) >= 0)) {
-                agy.eagerMcpServers = [MCP_SERVER_NAME];
-            }
-            if (this.options.systemInstructions?.trim() && getAgyPromptAppendFlag(caps) !== false) {
-                agy.systemPrompt = { append: this.options.systemInstructions.trim() };
-                this.systemPromptSentViaMeta = true;
-            }
-            if (Object.keys(agy).length > 0) sessionMeta = { antigravity: agy };
-        }
+        const metaRes = this.hooks.buildSessionMeta?.({
+            agentInfo: info,
+            agentCapabilities: caps,
+            mcpServers,
+            systemInstructions: this.options.systemInstructions,
+        });
+        if (metaRes?.systemPromptSentViaMeta) this.systemPromptSentViaMeta = true;
+        const sessionMeta = metaRes?.meta;
 
         const baseParams = {
             cwd: this.options.cwd || process.cwd(),
@@ -268,7 +264,7 @@ export class AcpHandle implements HarnessHandle {
             const existing = this.options.externalSessionId;
             if (existing && (canResume || canLoad)) {
                 const primary =
-                    isAgySession && canResume
+                    this.hooks.preferResumeMethod && canResume
                         ? "session/resume"
                         : canLoad
                           ? "session/load"
@@ -308,7 +304,7 @@ export class AcpHandle implements HarnessHandle {
             if (!cid) {
                 throw new DriverError(
                     "driver.protocol_error",
-                    "ACP session/new response did not include sessionId",
+                    `${this.driverKind} session/new response did not include sessionId`,
                 );
             }
             this.externalSessionId = cid;
@@ -331,7 +327,7 @@ export class AcpHandle implements HarnessHandle {
             }
         }
 
-        this.sessionState = parseSessionState(sessionRes);
+        this.sessionState = parseStdioSessionState(sessionRes);
         this.currentModeId = this.sessionState.currentModeId;
         await this.applyConfig({
             model: this.model,
@@ -361,7 +357,7 @@ export class AcpHandle implements HarnessHandle {
         if (!sid || this.rpc.isClosed()) return;
 
         if (patch.model !== undefined || patch.reasoningEffort !== undefined) {
-            const modelCfg = findConfigOption(this.sessionState.configOptions, "model");
+            const modelCfg = findSessionConfigOption(this.sessionState.configOptions, "model");
             if (modelCfg && this.model) {
                 const value = resolveConcreteModel(
                     this.model,
@@ -386,7 +382,7 @@ export class AcpHandle implements HarnessHandle {
                     .catch(() => undefined);
             }
             if (this.reasoningEffort) {
-                const effCfg = findConfigOption(
+                const effCfg = findSessionConfigOption(
                     this.sessionState.configOptions,
                     "thought_level",
                     "reasoning_effort",
@@ -411,11 +407,13 @@ export class AcpHandle implements HarnessHandle {
             const useModes = this.sessionState.availableModes.length > 0;
             const modeCfg = useModes
                 ? undefined
-                : findConfigOption(this.sessionState.configOptions, "mode");
+                : findSessionConfigOption(this.sessionState.configOptions, "mode");
             const ids = useModes
                 ? this.sessionState.availableModes
                 : (modeCfg?.options.map((c) => c.id) ?? []);
-            const target = resolveAcpMode(patch.approvalProfile, ids, this.isAgy);
+            const target = this.hooks.resolveMode
+                ? this.hooks.resolveMode(patch.approvalProfile, ids)
+                : resolveDefaultSessionMode(patch.approvalProfile, ids);
             if (target && target !== this.currentModeId) {
                 const prev = this.currentModeId;
                 this.currentModeId = target;
@@ -444,7 +442,6 @@ export class AcpHandle implements HarnessHandle {
         }
         if (this.externalSessionId) sink.onExternalSessionId?.(this.externalSessionId);
 
-        // P0 fix: register abort handler BEFORE any async RPC (setConfig) so aborting never hangs session/prompt (R11)
         const abortCtrl = new AbortController();
         const onSignalAbort = () => {
             if (!abortCtrl.signal.aborted) abortCtrl.abort(signal.reason);
@@ -479,7 +476,6 @@ export class AcpHandle implements HarnessHandle {
             ) {
                 await this.setConfig(input);
             }
-            // Re-check abort after async setConfig before starting session/prompt
             if (signal.aborted || abortCtrl.signal.aborted || this.closed || this.rpc.isClosed()) {
                 return { status: "aborted", externalSessionId: this.externalSessionId };
             }
@@ -505,7 +501,6 @@ export class AcpHandle implements HarnessHandle {
             );
             sink.onStartupPhase?.("waiting_model");
 
-            // Send without immediate client-side abort rejection so session/cancel settles cleanly on wire.
             const primaryReq = this.rpc.request(
                 "session/prompt",
                 { sessionId: this.externalSessionId, prompt: blocks },
@@ -530,7 +525,12 @@ export class AcpHandle implements HarnessHandle {
                     if (cancelSettleTimer) return;
                     cancelSettleTimer = setTimeout(() => {
                         cancelTimedOut = true;
-                        reject(new DriverError("driver.aborted", "ACP session/cancel timed out"));
+                        reject(
+                            new DriverError(
+                                "driver.aborted",
+                                `${this.driverKind} session/cancel timed out`,
+                            ),
+                        );
                     }, CANCEL_SETTLE_TIMEOUT_MS);
                     cancelSettleTimer.unref?.();
                 };
@@ -553,7 +553,7 @@ export class AcpHandle implements HarnessHandle {
             }
 
             for (const res of allResults) {
-                this.applyParsedUsage(turn, parseAcpUsage(res));
+                this.applyParsedUsage(turn, parseSessionUsage(res));
             }
 
             const lastStopReason = [...allResults]
@@ -594,7 +594,7 @@ export class AcpHandle implements HarnessHandle {
             if (!abortCtrl.signal.aborted) abortCtrl.abort();
             if (turn && this.activeTurn === turn) this.activeTurn = undefined;
             if (cancelTimedOut) await this.close().catch(() => undefined);
-            this.flushSubagentWatchers();
+            this.hooks.onTurnEnd?.();
         }
     }
 
@@ -644,7 +644,6 @@ export class AcpHandle implements HarnessHandle {
     }
 
     async compact(signal: AbortSignal): Promise<{ summary?: string; resetSession?: boolean }> {
-        // P2-2: never run compact while an active turn is in flight
         if (
             this.activeTurn ||
             !this.externalSessionId ||
@@ -659,7 +658,7 @@ export class AcpHandle implements HarnessHandle {
             if (frame.method !== "session/update" || !isRecord(frame.params)) return;
             const upd = pickRecord(frame.params, "update") ?? frame.params;
             if (pickString(upd, "sessionUpdate", "session_update") === "agent_message_chunk") {
-                rawText += extractText(upd.content);
+                rawText += extractSessionText(upd.content);
             }
         });
         const onAbort = () => {
@@ -705,99 +704,36 @@ export class AcpHandle implements HarnessHandle {
     watchNativeSubagents(onSnapshot: (nodes: readonly NativeSubagentSnapshot[]) => void): {
         stop(): void;
     } {
-        if (!this.isAgy) return { stop() {} };
-        let lastSig = "";
-        const emitIfChanged = (nodes: readonly NativeSubagentSnapshot[]) => {
-            const sig = JSON.stringify(nodes);
-            if (sig !== lastSig) {
-                lastSig = sig;
-                onSnapshot(nodes);
-            }
-        };
-        this.subagentWatchers.add(emitIfChanged);
-
-        const poll = () => {
-            if (this.closed || !this.externalSessionId) return;
-            emitIfChanged(this.querySubagents());
-        };
-        poll();
-        const timer = setInterval(poll, 750);
-        timer.unref?.();
-        this.watcherTimers.add(timer);
-
-        return {
-            stop: () => {
-                clearInterval(timer);
-                this.watcherTimers.delete(timer);
-                this.subagentWatchers.delete(emitIfChanged);
-            },
-        };
+        if (!this.hooks.watchNativeSubagents) return { stop() {} };
+        return this.hooks.watchNativeSubagents(() => this.externalSessionId, onSnapshot);
     }
 
     async readNativeSubagentTranscript(
         externalId: string,
         opts: { readonly limit?: number; readonly signal?: AbortSignal },
     ): Promise<readonly StepItem[]> {
-        return readAgySubagentTranscript({
-            conversationId: externalId,
-            args: this.options.instanceConfig.args,
-            homeDir: this.homeDir,
-            limit: opts.limit,
-            signal: opts.signal,
-        });
+        if (!this.hooks.readNativeSubagentTranscript) return [];
+        return this.hooks.readNativeSubagentTranscript(externalId, opts);
     }
 
     async close(): Promise<void> {
         if (this.closed) return;
         this.closed = true;
-        // P2-3: clear all watcher timers on close
-        for (const t of this.watcherTimers) clearInterval(t);
-        this.watcherTimers.clear();
-        this.subagentWatchers.clear();
         await this.interrupt().catch(() => undefined);
         await this.rpc.close();
     }
 
-    private querySubagents(): NativeSubagentSnapshot[] {
-        if (!this.externalSessionId) return [];
-        return queryAgySubagentsFromDb({
-            parentSessionId: this.externalSessionId,
-            args: this.options.instanceConfig.args,
-            homeDir: this.homeDir,
-            callIdByExternalId: this.callIdByExternalId,
-            displayNameByExternalId: this.displayNameByExternalId,
-        });
-    }
-
-    private flushSubagentWatchers(): void {
-        if (!this.isAgy || this.subagentWatchers.size === 0 || !this.externalSessionId) return;
-        const nodes = this.querySubagents();
-        for (const fn of this.subagentWatchers) {
-            try {
-                fn(nodes);
-            } catch {
-                // isolate listener
-            }
-        }
-    }
-
     private applyParsedUsage(
         turn: ActiveTurnContext,
-        parsed: ReturnType<typeof parseAcpUsage>,
+        parsed: ReturnType<typeof parseSessionUsage>,
     ): void {
         if (!parsed) return;
         const cw =
-            (this.isAgy
-                ? readAgySessionContextWindow(
-                      this.externalSessionId,
-                      this.options.instanceConfig.args,
-                      this.homeDir,
-                  )
-                : undefined) ??
+            this.hooks.readContextWindow?.(this.externalSessionId) ??
             parsed.contextWindow ??
             turn.contextWindow;
         if (cw) turn.contextWindow = cw;
-        const norm = normalizeUsage(parsed, turn.usage?.inputTokens ?? 0);
+        const norm = normalizeSessionUsage(parsed, turn.usage?.inputTokens ?? 0);
         turn.usage = cw ? { ...norm, contextWindow: cw } : norm;
         turn.sink.onUsage?.(turn.usage);
     }
@@ -825,7 +761,7 @@ export class AcpHandle implements HarnessHandle {
             const list = Array.isArray(opts)
                 ? opts
                 : [isRecord(upd.configOption) ? upd.configOption : upd];
-            const parsed = parseSessionState({ configOptions: list });
+            const parsed = parseStdioSessionState({ configOptions: list });
             if (parsed.configOptions.length > 0) {
                 this.sessionState = { ...this.sessionState, configOptions: parsed.configOptions };
             }
@@ -836,8 +772,8 @@ export class AcpHandle implements HarnessHandle {
         if (!turn || turn.abortCtrl.signal.aborted) return;
 
         const parsedUsage =
-            parseAcpUsage(upd, kind === "usage_update") ??
-            parseAcpUsage(params, kind === "usage_update");
+            parseSessionUsage(upd, kind === "usage_update") ??
+            parseSessionUsage(params, kind === "usage_update");
         if (parsedUsage) this.applyParsedUsage(turn, parsedUsage);
         if (parsedUsage || kind === "usage_update") {
             if (turn.uncommittedSteers > 0 && turn.activeTools.size === 0) {
@@ -847,7 +783,7 @@ export class AcpHandle implements HarnessHandle {
         }
 
         if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
-            const delta = extractText(upd.content);
+            const delta = extractSessionText(upd.content);
             if (!delta) return;
             this.flushArmedSteerBoundary(turn);
             turn.timing.onDelta();
@@ -865,17 +801,13 @@ export class AcpHandle implements HarnessHandle {
         if (kind !== "tool_call" && kind !== "tool_call_update") return;
         const callId = asString(upd.toolCallId);
         if (!callId) return;
-        const identity = extractAcpToolIdentity(upd, MCP_SERVER_NAME);
+        const identity = extractSessionToolIdentity(upd, MCP_SERVER_NAME);
 
         if (kind === "tool_call" || !turn.activeTools.has(callId)) {
             this.flushArmedSteerBoundary(turn);
             if (turn.activeTools.size === 0) turn.timing.onToolStart();
             turn.activeTools.set(callId, identity.toolName);
-            if (identity.toolName === "invoke_subagent" && isRecord(upd.rawInput)) {
-                this.pendingSubagentCalls.set(callId, {
-                    displayName: pickString(upd.rawInput, "Role", "role", "TypeName", "typeName"),
-                });
-            }
+            this.hooks.onToolCall?.(callId, identity.toolName, upd.rawInput);
             turn.sink.onToolCall({
                 callId,
                 toolName: identity.toolName,
@@ -890,17 +822,9 @@ export class AcpHandle implements HarnessHandle {
             const toolName = turn.activeTools.get(callId) ?? identity.toolName;
             turn.activeTools.delete(callId);
             if (turn.activeTools.size === 0) turn.timing.onToolEnd();
-            const rawOut = formatAcpToolOutput(upd.rawOutput, upd.content, upd._meta ?? upd);
-            const subMeta = this.pendingSubagentCalls.get(callId);
-            if (subMeta) {
-                this.pendingSubagentCalls.delete(callId);
-                for (const cid of collectConvIds(upd.rawOutput, 0, collectConvIds(upd.content))) {
-                    this.callIdByExternalId.set(cid, callId);
-                    if (subMeta.displayName)
-                        this.displayNameByExternalId.set(cid, subMeta.displayName);
-                }
-                this.flushSubagentWatchers();
-            }
+            const extraIds = this.hooks.collectToolOutputIds?.(upd.rawOutput, upd._meta ?? upd);
+            const rawOut = formatSessionToolOutput(upd.rawOutput, upd.content, extraIds);
+            this.hooks.onToolResult?.(callId, upd.rawOutput, upd.content);
             const trunc = rawOut !== undefined ? truncateOutputHeadTail(rawOut, 16_000) : undefined;
             turn.sink.onToolResult({
                 callId,
@@ -938,8 +862,8 @@ export class AcpHandle implements HarnessHandle {
         if (!turn || turn.abortCtrl.signal.aborted) return CANCEL_PERM_OUTCOME;
         const payload = isRecord(params) ? params : {};
         const tc = pickRecord(payload, "toolCall") ?? {};
-        const identity = extractAcpToolIdentity(tc, MCP_SERVER_NAME, "permission");
-        const opts: AcpPermOption[] = (
+        const identity = extractSessionToolIdentity(tc, MCP_SERVER_NAME, "permission");
+        const opts: SessionPermOption[] = (
             Array.isArray(payload.options) ? payload.options : []
         ).flatMap((o) => {
             const optionId = isRecord(o) ? asString(o.optionId) : undefined;
@@ -1016,8 +940,9 @@ export class AcpHandle implements HarnessHandle {
             {
                 kind: "approval",
                 toolName: identity.toolName,
-                toolInput: toJsonValue(tc.rawInput !== undefined ? tc.rawInput : tc),
+                toolInput: toJsonValue(tc.rawInput),
                 title: identity.summary,
+                description: asString(tc.title),
             },
             turn.abortCtrl.signal,
         );

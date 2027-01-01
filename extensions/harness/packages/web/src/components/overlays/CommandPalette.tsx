@@ -154,7 +154,7 @@ export function CommandPalette({ onClose }: { readonly onClose: () => void }) {
             act(
                 "prov",
                 t("Agent Providers"),
-                t("Configure Native, Claude, Codex, and ACP drivers"),
+                t("Configure Native, Claude, Codex, Antigravity, OpenCode, and Pi drivers"),
                 <Ic.LayersIcon size={14} />,
                 () => openSettings("providers"),
             ),

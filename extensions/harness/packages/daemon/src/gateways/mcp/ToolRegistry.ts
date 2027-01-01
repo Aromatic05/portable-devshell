@@ -150,7 +150,7 @@ export function ensureClosedSchema(schema: Record<string, unknown>): Record<stri
 /**
  * 4-driver exposure matrix (`/b5fp2755/main`):
  * - Claude Code & Codex (`supportsSearchTool === true`): `eager` (host handles deferred loading)
- * - Codex (`supportsSearchTool !== true`), `acp` (`agy`), `native`: `deferred-proxy`
+ * - Codex (`supportsSearchTool !== true`), `agy`, `opencode`, `pi`, `native`: `deferred-proxy`
  */
 export function resolveExposureMode(scope: McpScope): McpExposureMode {
     if (scope.driverKind === "claude") return "eager";

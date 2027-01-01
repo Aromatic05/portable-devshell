@@ -139,13 +139,13 @@ describe("daemon real-SQLite incident regressions (R01 / R02 / R03 / R05 / R09 /
             },
         });
 
-        const daemon = await createTestDaemon(dataDir, [createControllableDriver("acp", acpState)]);
+        const daemon = await createTestDaemon(dataDir, [createControllableDriver("agy", acpState)]);
         holder.daemon = daemon;
         try {
             const drv = daemon.providers.createDriver({
                 id: "acp-test",
-                name: "ACP Test",
-                kind: "acp",
+                name: "Antigravity Test",
+                kind: "agy",
                 enabled: true,
             });
             const proj = daemon.projects.create({ name: "P1", path: dataDir });
@@ -289,12 +289,12 @@ describe("daemon real-SQLite incident regressions (R01 / R02 / R03 / R05 / R09 /
         const dataDir = makeTempDir("harness-r12-");
         const drvState = createDriverState();
         const daemon1 = await createTestDaemon(dataDir, [
-            createControllableDriver("acp", drvState),
+            createControllableDriver("agy", drvState),
         ]);
         const drv = daemon1.providers.createDriver({
             id: "acp-r12",
-            name: "ACP",
-            kind: "acp",
+            name: "Antigravity",
+            kind: "agy",
             enabled: true,
         });
         const proj = daemon1.projects.create({ name: "P1", path: dataDir });
@@ -317,7 +317,7 @@ describe("daemon real-SQLite incident regressions (R01 / R02 / R03 / R05 / R09 /
 
         // Re-open daemon on same dataDir
         const daemon2 = await createTestDaemon(dataDir, [
-            createControllableDriver("acp", drvState),
+            createControllableDriver("agy", drvState),
         ]);
         try {
             const report = daemon2.sessions.recoverOnStartup();
@@ -337,13 +337,13 @@ describe("daemon real-SQLite incident regressions (R01 / R02 / R03 / R05 / R09 /
     it("R13: deleting SideChat never touches parent session or worktree", async () => {
         const dataDir = makeTempDir("harness-r13-");
         const daemon = await createTestDaemon(dataDir, [
-            createControllableDriver("acp", createDriverState()),
+            createControllableDriver("agy", createDriverState()),
         ]);
         try {
             const drv = daemon.providers.createDriver({
                 id: "acp-r13",
-                name: "ACP",
-                kind: "acp",
+                name: "Antigravity",
+                kind: "agy",
                 enabled: true,
             });
             const proj = daemon.projects.create({ name: "P1", path: dataDir });

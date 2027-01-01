@@ -10,28 +10,26 @@ import {
     type HarnessHandle,
 } from "@portable-devshell/harness-driver-core";
 
-import { AcpHandle } from "./AcpHandle.js";
+import { openAgyHandle } from "./AgyHandle.js";
 import {
-    isAgyCommand,
     parseAgyModelsOutput,
     parseAgyUsageJsonOutput,
     parseAgyUsageTextOutput,
-} from "./AcpProtocol.js";
+} from "./AgyProtocol.js";
 
-export class AcpDriver implements HarnessDriver {
-    readonly kind = "acp" as const;
+export class AgyDriver implements HarnessDriver {
+    readonly kind = "agy" as const;
 
     async open(options: DriverOpenOptions): Promise<HarnessHandle> {
-        return AcpHandle.open(options);
+        return openAgyHandle(options);
     }
 
     async listModels(
         config: DriverInstanceConfig,
         signal?: AbortSignal,
     ): Promise<readonly DriverModelInfo[]> {
-        // P2-4: default command to "agy" matching AcpHandle.open()
+        if (signal?.aborted) return [];
         const command = config.command?.trim() || "agy";
-        if (!isAgyCommand(command) || signal?.aborted) return [];
         const cap = await runCliCapture(command, ["models"], {
             env: { ...config.env },
             timeoutMs: 30_000,
@@ -46,7 +44,6 @@ export class AcpDriver implements HarnessDriver {
     ): Promise<DriverQuotaSnapshot | undefined> {
         const command = config.command?.trim() || "agy";
         const updatedAt = new Date().toISOString();
-        if (!isAgyCommand(command)) return undefined;
         const env = { ...config.env };
         let cap = await runCliCapture(command, ["usage", "--json"], {
             env,

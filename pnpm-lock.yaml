@@ -185,9 +185,9 @@ importers:
       '@portable-devshell/harness-contracts':
         specifier: workspace:*
         version: link:../contracts
-      '@portable-devshell/harness-driver-acp':
+      '@portable-devshell/harness-driver-agy':
         specifier: workspace:*
-        version: link:../driver-acp
+        version: link:../driver-agy
       '@portable-devshell/harness-driver-claude':
         specifier: workspace:*
         version: link:../driver-claude
@@ -200,6 +200,12 @@ importers:
       '@portable-devshell/harness-driver-native':
         specifier: workspace:*
         version: link:../driver-native
+      '@portable-devshell/harness-driver-opencode':
+        specifier: workspace:*
+        version: link:../driver-opencode
+      '@portable-devshell/harness-driver-pi':
+        specifier: workspace:*
+        version: link:../driver-pi
       '@portable-devshell/shared':
         specifier: workspace:*
         version: link:../../../../packages/shared
@@ -229,7 +235,7 @@ importers:
         specifier: 8.18.1
         version: 8.18.1
 
-  extensions/harness/packages/driver-acp:
+  extensions/harness/packages/driver-agy:
     dependencies:
       '@portable-devshell/harness-contracts':
         specifier: workspace:*
@@ -285,6 +291,24 @@ importers:
       openai:
         specifier: 7.59.0
         version: 7.59.0(@aws-sdk/credential-provider-node@3.972.83)(@smithy/signature-v4@5.7.3)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.21.3)(zod@4.6.2)
+
+  extensions/harness/packages/driver-opencode:
+    dependencies:
+      '@portable-devshell/harness-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@portable-devshell/harness-driver-core':
+        specifier: workspace:*
+        version: link:../driver-core
+
+  extensions/harness/packages/driver-pi:
+    dependencies:
+      '@portable-devshell/harness-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@portable-devshell/harness-driver-core':
+        specifier: workspace:*
+        version: link:../driver-core
 
   extensions/harness/packages/tui:
     dependencies:

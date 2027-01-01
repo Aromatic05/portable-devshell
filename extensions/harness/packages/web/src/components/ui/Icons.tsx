@@ -65,19 +65,13 @@ export function ProviderGlyph({
     accountTag,
     size = 15,
 }: ProviderGlyphProps) {
-    const drv = driver ?? driverConfig?.kind ?? entry?.config.driver ?? "acp";
-    const h =
-        hint ??
-        (driverConfig
-            ? `${driverConfig.name} ${driverConfig.command ?? ""}`
-            : entry
-              ? `${entry.config.name} ${entry.config.command ?? ""}`
-              : "");
+    const drv = driver ?? driverConfig?.kind ?? entry?.config.driver ?? "native";
+    void hint;
     const tag = accountTag ?? driverConfig?.accountTag ?? entry?.config.accountTag;
     const imgSrc =
         drv === "claude"
             ? claudeSvg
-            : drv === "acp" && /agy|antigravity/iu.test(h)
+            : drv === "agy"
               ? antigravitySvg
               : drv === "native"
                 ? nativeSvg

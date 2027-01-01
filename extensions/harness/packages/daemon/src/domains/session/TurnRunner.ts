@@ -154,7 +154,8 @@ export class TurnRunner {
         active.pendingSteers.push({
             ...steer,
             textOffset: active.getStreamedTextLength?.() ?? 0,
-            preSteerToolsDone: noTools && active.driverKind !== "acp",
+            preSteerToolsDone:
+                noTools && active.driverKind !== "agy" && active.driverKind !== "opencode",
             preSteerAssistantSeen: noTools && active.lastDeltaKind === "assistant",
             hadPostSteerActivity: false,
         });
@@ -956,7 +957,10 @@ export class TurnRunner {
             live.activeToolIds.clear();
             live.activeTurnId = undefined;
             live.activeAbort = undefined;
-            if (outcome.status === "aborted" && thread.driverKind === "acp") {
+            if (
+                outcome.status === "aborted" &&
+                (thread.driverKind === "agy" || thread.driverKind === "opencode")
+            ) {
                 live.needsHandleReset = true;
             }
             live.touch(nowMs);
