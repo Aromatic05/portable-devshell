@@ -352,6 +352,8 @@ export class HarnessDaemon {
         this.providers = new ProviderDomain({
             ...base,
             env,
+            homeDir: home,
+            profilesRootDir: join(this.dataDir, "profiles"),
             drivers: options.drivers ?? [
                 new AcpDriver(),
                 new ClaudeDriver(),
@@ -437,6 +439,9 @@ export class HarnessDaemon {
             resolvePermissionRules: (scope) =>
                 this.settings.getEffectiveRules(scope.projectId, scope.sessionId, scope.threadId),
         });
+        this.providers.setCredentialsChangedHandler((driverInstanceId) =>
+            this.sessions.invalidateDriverHandles(driverInstanceId).then(() => {}),
+        );
 
         this.review = new ReviewDomain({
             ...base,
@@ -617,10 +622,23 @@ export class HarnessDaemon {
                             .filter((r) => r.available)
                             .map((r) => {
                                 const inst = this.providers.getDriverInstance(r.driverInstanceId);
-                                if (!inst || inst.models.length > 0) return undefined;
-                                return this.providers
-                                    .refreshModels(r.driverInstanceId, sig)
-                                    .catch(() => {});
+                                if (!inst) return undefined;
+                                const jobs: Promise<unknown>[] = [];
+                                if (inst.models.length === 0) {
+                                    jobs.push(
+                                        this.providers
+                                            .refreshModels(r.driverInstanceId, sig)
+                                            .catch(() => {}),
+                                    );
+                                }
+                                if (inst.kind !== "native") {
+                                    jobs.push(
+                                        this.providers
+                                            .refreshQuota(r.driverInstanceId, { signal: sig })
+                                            .catch(() => {}),
+                                    );
+                                }
+                                return jobs.length > 0 ? Promise.all(jobs) : undefined;
                             }),
                     ),
                 )

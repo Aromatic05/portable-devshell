@@ -1655,6 +1655,27 @@ export class SessionDomain {
         this.unregisterTools?.();
     }
 
+    /**
+     * Invalidates live driver handles bound to `driverInstanceId` after credentials or profile
+     * isolation settings change: evicts idle handles immediately and marks active turns for
+     * handle reset on completion so subsequent turns respawn with fresh credentials.
+     */
+    async invalidateDriverHandles(driverInstanceId: string): Promise<number> {
+        const liveIds = this.liveRegistry.listLiveThreadIds();
+        let affected = 0;
+        for (const threadId of liveIds) {
+            const thread = this.s.getThread(threadId);
+            if (!thread || thread.driverInstanceId !== driverInstanceId) continue;
+            affected += 1;
+            const evicted = await this.liveRegistry.evictThread(threadId);
+            if (!evicted) {
+                const live = this.liveRegistry.get(threadId);
+                if (live) live.needsHandleReset = true;
+            }
+        }
+        return affected;
+    }
+
     // ─── Internal Helpers ───────────────────────────────────────────────────────
 
     private async tryLiveSteer(

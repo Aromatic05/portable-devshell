@@ -701,6 +701,18 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
                 pickOpt(p, [], [], ["force"], { signal: ctx.signal }),
             )) ?? null,
     );
+    m("providers.authStart", (p) =>
+        providers.startAuth(
+            rpcReqStr(p, "driverInstanceId"),
+            pickOpt(p, ["method", "apiKey"], [], []) as Parameters<ProviderDomain["startAuth"]>[1],
+        ),
+    );
+    q("providers.authStatus", (p) => providers.getAuthStatus(rpcReqStr(p, "flowId")));
+    m("providers.authSubmit", (p) =>
+        providers.submitAuth(rpcReqStr(p, "flowId"), rpcReqStr(p, "input")),
+    );
+    m("providers.authCancel", (p) => providers.cancelAuth(rpcReqStr(p, "flowId")));
+    m("providers.authLogout", (p) => providers.logoutAuth(rpcReqStr(p, "driverInstanceId")));
 
     // ─── Workspace ───────────────────────────────────────────────────────────
     q("workspace.listDirs", (p, ctx) =>

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import {
     compactObject,
     type ApprovalProfile,
+    type DriverAuthIdentity,
     type DriverInstanceConfig,
     type DriverKind,
     type DriverModelInfo,
@@ -11,6 +12,9 @@ import {
     type ExecutionMode,
     type FavoriteModel,
     type JsonValue,
+    type ProfileIsolationMode,
+    type ProviderAuthFlowSnapshot,
+    type ProviderAuthMethod,
     type ProviderProbeResult,
     type ReasoningEffort,
     type TextGenTaskKind,
@@ -25,6 +29,16 @@ import {
 import type { ChangeBus } from "../../base/ChangeBus.js";
 import { parseJsonCol, pickNullable } from "../../base/DomainHelpers.js";
 import type { Store } from "../../base/Store.js";
+import {
+    assertNoProfileConflict,
+    cleanupManagedProfileDir,
+    ensureIsolatedProfileDir,
+    inferDefaultProfileMode,
+    resolveDriverRuntimeEnv,
+    resolveEffectiveProfilePath,
+    type ProfilePathOptions,
+} from "./ProfileIsolation.js";
+import { ProviderAuthService } from "./ProviderAuthService.js";
 import { QuotaCache, type QuotaRefreshOptions } from "./QuotaCache.js";
 import {
     TextGenService,
@@ -39,9 +53,12 @@ export interface ProviderDomainOptions {
     readonly bus: ChangeBus;
     readonly drivers?: readonly HarnessDriver[];
     readonly env?: Readonly<Record<string, string | undefined>>;
+    readonly homeDir?: string;
+    readonly profilesRootDir?: string;
     readonly quotaMinRefreshIntervalMs?: number;
     readonly probeTimeoutMs?: number;
     readonly resolveTextGenDefaults?: () => TextGenDefaultSelection | undefined;
+    readonly onCredentialsChanged?: (driverInstanceId: string) => Promise<void> | void;
 }
 
 export interface CreateDriverInput {
@@ -50,6 +67,8 @@ export interface CreateDriverInput {
     readonly kind: DriverKind;
     readonly enabled?: boolean;
     readonly accountTag?: string;
+    readonly profileMode?: ProfileIsolationMode;
+    readonly profilePath?: string;
     readonly command?: string;
     readonly args?: readonly string[];
     readonly env?: Record<string, string>;
@@ -66,6 +85,7 @@ export interface CreateDriverInput {
     readonly version?: string;
     readonly available?: boolean;
     readonly authStatus?: string;
+    readonly authIdentity?: DriverAuthIdentity;
     readonly capabilities?: readonly string[];
 }
 
@@ -73,9 +93,12 @@ export interface UpdateDriverInput {
     readonly name?: string;
     readonly enabled?: boolean;
     readonly accountTag?: string | null;
+    readonly profileMode?: ProfileIsolationMode | null;
+    readonly profilePath?: string | null;
     readonly command?: string | null;
     readonly args?: readonly string[] | null;
     readonly env?: Record<string, string> | null;
+    readonly preserveSecretEnvKeys?: readonly string[];
     readonly apiBaseUrl?: string | null;
     readonly apiKey?: string | null;
     readonly protocol?: DriverInstanceConfig["protocol"] | null;
@@ -89,6 +112,7 @@ export interface UpdateDriverInput {
     readonly version?: string | null;
     readonly available?: boolean | null;
     readonly authStatus?: string | null;
+    readonly authIdentity?: DriverAuthIdentity | null;
     readonly capabilities?: readonly string[] | null;
 }
 
@@ -105,6 +129,8 @@ export type OpenProviderHandleOptions = Omit<DriverOpenOptions, "instanceConfig"
 
 interface DriverMetadata {
     readonly accountTag?: string;
+    readonly profileMode?: ProfileIsolationMode;
+    readonly profilePath?: string;
     readonly defaultModel?: string;
     readonly defaultExecutionMode?: ExecutionMode;
     readonly defaultApprovalProfile?: ApprovalProfile;
@@ -114,6 +140,7 @@ interface DriverMetadata {
     readonly version?: string;
     readonly available?: boolean;
     readonly authStatus?: string;
+    readonly authIdentity?: DriverAuthIdentity;
     readonly capabilities?: readonly string[];
 }
 
@@ -125,6 +152,8 @@ function serializeMetadata(meta: DriverMetadata): string | null {
 function extractMetadataFromInput(input: CreateDriverInput): DriverMetadata {
     return compactObject({
         accountTag: input.accountTag?.trim() || undefined,
+        profileMode: input.profileMode,
+        profilePath: input.profilePath?.trim() || undefined,
         defaultModel: input.defaultModel?.trim() || undefined,
         defaultExecutionMode: input.defaultExecutionMode,
         defaultApprovalProfile: input.defaultApprovalProfile,
@@ -134,6 +163,7 @@ function extractMetadataFromInput(input: CreateDriverInput): DriverMetadata {
         version: input.version?.trim() || undefined,
         available: input.available,
         authStatus: input.authStatus?.trim() || undefined,
+        authIdentity: input.authIdentity,
         capabilities: input.capabilities ? [...input.capabilities] : undefined,
     }) as DriverMetadata;
 }
@@ -152,6 +182,8 @@ function mergeMetadata(existing: DriverInstanceConfig, patch: UpdateDriverInput)
     };
     return compactObject({
         accountTag: cleanOptStr(patch.accountTag, existing.accountTag),
+        profileMode: pickOpt(patch.profileMode, existing.profileMode),
+        profilePath: cleanOptStr(patch.profilePath, existing.profilePath),
         defaultModel: cleanOptStr(patch.defaultModel, existing.defaultModel),
         defaultExecutionMode: pickOpt(patch.defaultExecutionMode, existing.defaultExecutionMode),
         defaultApprovalProfile: pickOpt(
@@ -174,6 +206,7 @@ function mergeMetadata(existing: DriverInstanceConfig, patch: UpdateDriverInput)
         version: cleanOptStr(patch.version, existing.version),
         available: pickOpt(patch.available, existing.available),
         authStatus: cleanOptStr(patch.authStatus, existing.authStatus),
+        authIdentity: pickOpt(patch.authIdentity, existing.authIdentity),
         capabilities: pickOpt(
             patch.capabilities === null
                 ? null
@@ -193,6 +226,8 @@ function rowToDriverConfig(row: Record<string, unknown>): DriverInstanceConfig {
         kind: row.kind as DriverKind,
         enabled: Boolean(row.enabled),
         accountTag: meta.accountTag,
+        profileMode: meta.profileMode,
+        profilePath: meta.profilePath,
         command: row.command ? String(row.command) : undefined,
         args: row.args_json ? (JSON.parse(String(row.args_json)) as string[]) : undefined,
         env: row.env_json
@@ -212,6 +247,7 @@ function rowToDriverConfig(row: Record<string, unknown>): DriverInstanceConfig {
         version: meta.version,
         available: meta.available,
         authStatus: meta.authStatus,
+        authIdentity: meta.authIdentity,
         capabilities: meta.capabilities,
         createdAt: String(row.created_at),
         updatedAt: String(row.updated_at),
@@ -226,15 +262,37 @@ function rowToFavoriteModel(row: Record<string, unknown>): FavoriteModel {
     };
 }
 
+const SENSITIVE_ENV_KEY_RE = /(?:KEY|TOKEN|SECRET|PASSWORD|PASS|AUTH|CREDENTIAL|COOKIE)/iu;
+
+export function isSensitiveEnvKey(key: string): boolean {
+    return SENSITIVE_ENV_KEY_RE.test(key);
+}
+
 export function sanitizeDriver(driver: DriverInstanceConfig): DriverInstanceConfig {
+    let publicEnv: Record<string, string> | undefined;
+    let secretEnvKeys: string[] | undefined;
+    if (driver.env) {
+        for (const [k, v] of Object.entries(driver.env)) {
+            if (isSensitiveEnvKey(k)) {
+                (secretEnvKeys ??= []).push(k);
+            } else {
+                (publicEnv ??= {})[k] = v;
+            }
+        }
+        secretEnvKeys?.sort();
+    }
     return compactObject({
         id: driver.id,
         name: driver.name,
         kind: driver.kind,
         enabled: driver.enabled,
         accountTag: driver.accountTag,
+        profileMode: driver.profileMode,
+        profilePath: driver.profilePath,
         command: driver.command,
         args: driver.args ? [...driver.args] : undefined,
+        env: publicEnv,
+        secretEnvKeys,
         apiBaseUrl: driver.apiBaseUrl,
         protocol: driver.protocol,
         defaultModel: driver.defaultModel,
@@ -248,6 +306,7 @@ export function sanitizeDriver(driver: DriverInstanceConfig): DriverInstanceConf
         version: driver.version,
         available: driver.available,
         authStatus: driver.authStatus,
+        authIdentity: driver.authIdentity,
         capabilities: driver.capabilities ? [...driver.capabilities] : undefined,
         hasApiKey: driver.apiKey !== undefined ? true : undefined,
         createdAt: driver.createdAt,
@@ -296,7 +355,11 @@ function hasNativeApiKey(
     if (protocol === "anthropic") return Boolean(get("ANTHROPIC_API_KEY"));
     if (protocol === "google-gemini")
         return Boolean(get("GEMINI_API_KEY") || get("GOOGLE_API_KEY"));
-    return Boolean(get("OPENAI_API_KEY"));
+    if (get("OPENAI_API_KEY")) return true;
+    const base = config.apiBaseUrl?.trim().replace(/\/+$/u, "");
+    const aromaticBase = env.AROMATIC_BASE_URL?.trim().replace(/\/+$/u, "");
+    if (base && aromaticBase && base === aromaticBase && get("AROMATIC_API_KEY")) return true;
+    return false;
 }
 
 class KeyedProbeTracker {
@@ -370,9 +433,12 @@ export class ProviderDomain {
     private readonly store: Store;
     private readonly bus: ChangeBus;
     private readonly env: Readonly<Record<string, string | undefined>>;
+    private readonly profileOpts: ProfilePathOptions;
     private readonly probeTimeoutMs: number;
     private readonly quotaCache: QuotaCache;
+    private readonly authService: ProviderAuthService;
     private readonly textGen: TextGenService;
+    private onCredentialsChanged?: (driverInstanceId: string) => Promise<void> | void;
     private readonly drivers = new Map<DriverKind, HarnessDriver>();
     private readonly modelProbes = new KeyedProbeTracker();
     private readonly statusProbes = new KeyedProbeTracker();
@@ -381,6 +447,11 @@ export class ProviderDomain {
         this.store = options.store;
         this.bus = options.bus;
         this.env = options.env ?? process.env;
+        this.profileOpts = compactObject({
+            homeDir: options.homeDir,
+            profilesRootDir: options.profilesRootDir,
+        }) as ProfilePathOptions;
+        this.onCredentialsChanged = options.onCredentialsChanged;
         this.probeTimeoutMs = Math.max(500, options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS);
         for (const driver of options.drivers ?? []) {
             this.drivers.set(driver.kind, driver);
@@ -390,6 +461,7 @@ export class ProviderDomain {
                 ? { minRefreshIntervalMs: options.quotaMinRefreshIntervalMs }
                 : {}),
         });
+        this.authService = new ProviderAuthService();
         this.textGen = new TextGenService({
             providers: this,
             ...(options.resolveTextGenDefaults
@@ -400,6 +472,35 @@ export class ProviderDomain {
 
     registerDriver(driver: HarnessDriver): void {
         this.drivers.set(driver.kind, driver);
+    }
+
+    setCredentialsChangedHandler(
+        handler: (driverInstanceId: string) => Promise<void> | void,
+    ): void {
+        this.onCredentialsChanged = handler;
+    }
+
+    resolveRuntimeEnv(instance: DriverInstanceConfig): Record<string, string> {
+        return resolveDriverRuntimeEnv(instance, this.profileOpts);
+    }
+
+    resolveEffectiveProfilePath(instance: DriverInstanceConfig): string | undefined {
+        return resolveEffectiveProfilePath(instance, this.profileOpts);
+    }
+
+    private withEffectiveEnv(instance: DriverInstanceConfig): DriverInstanceConfig {
+        return { ...instance, env: this.resolveRuntimeEnv(instance) };
+    }
+
+    notifyCredentialsChanged(driverInstanceId: string): void {
+        this.quotaCache.abortAndClear(driverInstanceId);
+        this.commitTx("quota.cleared", () => ({
+            value: undefined,
+            payload: { driverInstanceId },
+        }));
+        if (this.onCredentialsChanged) {
+            void Promise.resolve(this.onCredentialsChanged(driverInstanceId)).catch(() => {});
+        }
     }
 
     getDriver(kind: DriverKind): HarnessDriver | undefined {
@@ -421,9 +522,57 @@ export class ProviderDomain {
 
     createDriver(input: CreateDriverInput): DriverInstanceConfig {
         const id = input.id?.trim() || `drv_${randomUUID().slice(0, 12)}`;
+        const profileMode = inferDefaultProfileMode(
+            id,
+            input.kind,
+            input.command,
+            input.env,
+            input.profileMode,
+            input.profilePath,
+        );
+        const effectiveInput: CreateDriverInput = {
+            ...input,
+            ...(profileMode ? { profileMode } : {}),
+        };
+        const candidatePath = resolveEffectiveProfilePath(
+            {
+                id,
+                kind: effectiveInput.kind,
+                command: effectiveInput.command,
+                profileMode: effectiveInput.profileMode,
+                profilePath: effectiveInput.profilePath,
+                env: effectiveInput.env,
+            },
+            this.profileOpts,
+        );
+        assertNoProfileConflict(
+            {
+                id,
+                name: effectiveInput.name.trim(),
+                kind: effectiveInput.kind,
+                command: effectiveInput.command,
+                profileMode: effectiveInput.profileMode,
+                profilePath: effectiveInput.profilePath,
+                env: effectiveInput.env,
+            },
+            this.listDrivers(),
+            this.profileOpts,
+        );
+        const resolvedProfilePath =
+            profileMode === "managed" && candidatePath
+                ? candidatePath
+                : effectiveInput.profilePath?.trim() || undefined;
+        if (profileMode === "managed" && candidatePath) {
+            ensureIsolatedProfileDir(effectiveInput.kind, candidatePath, this.profileOpts.homeDir);
+        }
         const models = input.models ? [...input.models] : [];
-        const metadataJson = serializeMetadata(extractMetadataFromInput(input));
-        return this.commitTx("driver.created", (now) => {
+        const metadataJson = serializeMetadata(
+            extractMetadataFromInput({
+                ...effectiveInput,
+                ...(resolvedProfilePath ? { profilePath: resolvedProfilePath } : {}),
+            }),
+        );
+        const created = this.commitTx("driver.created", (now) => {
             this.store
                 .stmt(
                     `INSERT INTO drivers (
@@ -452,17 +601,96 @@ export class ProviderDomain {
             const driver = this.getDriverInstance(id)!;
             return { value: driver, payload: { driver: sanitizeDriver(driver) } };
         });
+        if (created.enabled && created.kind !== "native") {
+            this.scheduleQuotaRefresh(created.id, { force: true });
+        }
+        return created;
     }
 
     updateDriver(id: string, patch: UpdateDriverInput): DriverInstanceConfig {
-        return this.commitTx("driver.updated", (now) => {
+        let credentialsAffected = false;
+        let cleanupOldManaged: { readonly kind: DriverKind; readonly id: string } | undefined;
+        const updated = this.commitTx("driver.updated", (now) => {
             const existing = this.getDriverInstance(id);
             if (!existing) throw new Error(`Driver instance "${id}" not found`);
 
             const models = patch.models !== undefined ? [...patch.models] : existing.models;
             const args = patch.args === null ? undefined : (patch.args ?? existing.args);
-            const env = patch.env === null ? undefined : (patch.env ?? existing.env);
-            const metadataJson = serializeMetadata(mergeMetadata(existing, patch));
+            let env: Record<string, string> | undefined;
+            if (patch.env === null) {
+                env = undefined;
+            } else if (patch.env !== undefined) {
+                const merged: Record<string, string> = {};
+                if (patch.preserveSecretEnvKeys && existing.env) {
+                    for (const key of patch.preserveSecretEnvKeys) {
+                        if (Object.hasOwn(existing.env, key) && !Object.hasOwn(patch.env, key)) {
+                            merged[key] = existing.env[key]!;
+                        }
+                    }
+                }
+                Object.assign(merged, patch.env);
+                env = Object.keys(merged).length > 0 ? merged : undefined;
+            } else {
+                env = existing.env;
+            }
+            const nextCommand =
+                patch.command === null ? undefined : (patch.command ?? existing.command);
+            const nextProfileMode =
+                patch.profileMode === null
+                    ? undefined
+                    : (patch.profileMode ?? existing.profileMode);
+            const rawNextPath =
+                patch.profilePath === null
+                    ? undefined
+                    : (patch.profilePath ?? existing.profilePath);
+            const nextEffectivePath = resolveEffectiveProfilePath(
+                {
+                    id: existing.id,
+                    kind: existing.kind,
+                    command: nextCommand,
+                    profileMode: nextProfileMode,
+                    profilePath: rawNextPath,
+                    env,
+                },
+                this.profileOpts,
+            );
+            assertNoProfileConflict(
+                {
+                    id: existing.id,
+                    name: patch.name !== undefined ? patch.name.trim() : existing.name,
+                    kind: existing.kind,
+                    command: nextCommand,
+                    profileMode: nextProfileMode,
+                    profilePath: rawNextPath,
+                    env,
+                },
+                this.listDrivers(),
+                this.profileOpts,
+            );
+            const normalizedPatch: UpdateDriverInput = {
+                ...patch,
+                ...(nextProfileMode === "managed" && nextEffectivePath
+                    ? { profilePath: nextEffectivePath }
+                    : nextProfileMode === "default"
+                      ? { profilePath: null }
+                      : {}),
+            };
+            if (nextProfileMode === "managed" && nextEffectivePath) {
+                ensureIsolatedProfileDir(
+                    existing.kind,
+                    nextEffectivePath,
+                    this.profileOpts.homeDir,
+                );
+            } else if (existing.profileMode === "managed" && nextProfileMode !== "managed") {
+                cleanupOldManaged = { kind: existing.kind, id: existing.id };
+            }
+            credentialsAffected =
+                patch.env !== undefined ||
+                patch.profileMode !== undefined ||
+                patch.profilePath !== undefined ||
+                patch.command !== undefined ||
+                patch.apiKey !== undefined;
+            const metadataJson = serializeMetadata(mergeMetadata(existing, normalizedPatch));
 
             this.store
                 .stmt(
@@ -501,6 +729,20 @@ export class ProviderDomain {
                 },
             };
         });
+        if (credentialsAffected) {
+            if (cleanupOldManaged) {
+                cleanupManagedProfileDir(
+                    this.profileOpts.profilesRootDir,
+                    cleanupOldManaged.kind,
+                    cleanupOldManaged.id,
+                );
+            }
+            this.notifyCredentialsChanged(id);
+            if (updated.enabled && updated.kind !== "native") {
+                this.scheduleQuotaRefresh(id, { force: true });
+            }
+        }
+        return updated;
     }
 
     /**
@@ -508,15 +750,24 @@ export class ProviderDomain {
      * so a deleted provider can NEVER resurrect (R16).
      */
     deleteDriver(driverInstanceId: string): boolean {
+        const existing = this.getDriverInstance(driverInstanceId);
         this.modelProbes.abort(driverInstanceId);
         this.statusProbes.abort(driverInstanceId);
         this.quotaCache.abortAndClear(driverInstanceId);
+        void this.authService.cancelForDriver(driverInstanceId).catch(() => {});
 
-        return this.commitTx("driver.deleted", () => {
+        const deleted = this.commitTx("driver.deleted", () => {
             const info = this.store.stmt("DELETE FROM drivers WHERE id = ?").run(driverInstanceId);
             if (info.changes === 0) return { value: false, skipPublish: true };
             return { value: true, payload: { driverInstanceId } };
         });
+        if (deleted && existing?.profileMode === "managed") {
+            cleanupManagedProfileDir(this.profileOpts.profilesRootDir, existing.kind, existing.id);
+        }
+        if (deleted) {
+            this.notifyCredentialsChanged(driverInstanceId);
+        }
+        return deleted;
     }
 
     /**
@@ -567,7 +818,10 @@ export class ProviderDomain {
         } = this.modelProbes.begin(driverInstanceId, signal);
 
         try {
-            const freshModels = await driver.listModels(instance, combinedSignal);
+            const freshModels = await driver.listModels(
+                this.withEffectiveEnv(instance),
+                combinedSignal,
+            );
             if (
                 controller.signal.aborted ||
                 combinedSignal.aborted ||
@@ -697,7 +951,7 @@ export class ProviderDomain {
         if (!driver) {
             throw new Error(`Driver implementation for kind "${instance.kind}" is not registered`);
         }
-        return driver.open({ ...rest, instanceConfig: instance });
+        return driver.open({ ...rest, instanceConfig: this.withEffectiveEnv(instance) });
     }
 
     listQuotas(): DriverQuotaSnapshot[] {
@@ -714,23 +968,202 @@ export class ProviderDomain {
     ): Promise<DriverQuotaSnapshot | undefined> {
         const instance = this.getDriverInstance(driverInstanceId);
         const driver = instance?.enabled ? this.drivers.get(instance.kind) : undefined;
-        return instance && driver ? this.quotaCache.refresh(instance, driver, opts) : undefined;
+        if (!instance || !driver) return undefined;
+        const snapshot = await this.quotaCache.refresh(
+            this.withEffectiveEnv(instance),
+            driver,
+            opts,
+        );
+        if (snapshot) {
+            if (!snapshot.authenticated) {
+                this.commitTx("quota.cleared", () => ({
+                    value: undefined,
+                    payload: { driverInstanceId },
+                }));
+            }
+            this.commitTx("quota.updated", () => ({
+                value: snapshot,
+                payload: { quota: snapshot },
+            }));
+            this.syncAuthIdentityFromQuota(driverInstanceId, snapshot);
+        }
+        return snapshot;
     }
 
     scheduleQuotaRefresh(driverInstanceId: string, opts: QuotaRefreshOptions = {}): void {
-        const instance = this.getDriverInstance(driverInstanceId);
-        const driver = instance?.enabled ? this.drivers.get(instance.kind) : undefined;
-        if (instance && driver) this.quotaCache.scheduleRefresh(instance, driver, opts);
+        void this.refreshQuota(driverInstanceId, opts).catch(() => {});
+    }
+
+    private syncAuthIdentityFromQuota(
+        driverInstanceId: string,
+        snapshot: DriverQuotaSnapshot,
+    ): void {
+        let accountChanged = false;
+        this.commitTx("driver.updated", (now) => {
+            const current = this.getDriverInstance(driverInstanceId);
+            if (!current) return { value: undefined, skipPublish: true };
+            const prevAccount = current.authIdentity?.accountKey;
+            const nextAccount =
+                snapshot.authenticated && snapshot.accountKey !== "unauthenticated"
+                    ? snapshot.accountKey
+                    : undefined;
+            accountChanged = Boolean(prevAccount && nextAccount && prevAccount !== nextAccount);
+            const hasApiKeyEnv = Boolean(
+                current.env?.ANTHROPIC_API_KEY ||
+                current.env?.ANTHROPIC_AUTH_TOKEN ||
+                current.env?.OPENAI_API_KEY ||
+                (current.kind === "claude" && current.env?.ANTHROPIC_BASE_URL),
+            );
+            const isApiKeyAuth =
+                snapshot.authenticated &&
+                (current.kind === "native" ||
+                    snapshot.accountKey === "apiKey" ||
+                    snapshot.accountKey === "api-key" ||
+                    snapshot.plan === "apiKey" ||
+                    hasApiKeyEnv);
+            const authMethod = snapshot.authenticated
+                ? isApiKeyAuth
+                    ? "api_key"
+                    : "subscription"
+                : undefined;
+            const credentialStore: DriverAuthIdentity["credentialStore"] =
+                current.kind === "native" || (isApiKeyAuth && hasApiKeyEnv)
+                    ? "env"
+                    : current.kind === "codex" && current.profileMode === "managed"
+                      ? "file"
+                      : "unknown";
+            const nextIdentity: DriverAuthIdentity = compactObject({
+                authenticated: snapshot.authenticated,
+                accountKey: nextAccount,
+                authMethod,
+                plan: snapshot.plan,
+                credentialStore,
+                verifiedAt: snapshot.updatedAt,
+            }) as DriverAuthIdentity;
+            const nextAuthStatus = snapshot.authenticated ? "authenticated" : "unauthenticated";
+            const nextMeta = mergeMetadata(current, {
+                authStatus: nextAuthStatus,
+                authIdentity: nextIdentity,
+            });
+            this.store
+                .stmt("UPDATE drivers SET metadata_json = ?, updated_at = ? WHERE id = ?")
+                .run(serializeMetadata(nextMeta), now, driverInstanceId);
+            const updated = this.getDriverInstance(driverInstanceId)!;
+            return { value: updated, payload: { driver: sanitizeDriver(updated) } };
+        });
+        if (accountChanged && this.onCredentialsChanged) {
+            void Promise.resolve(this.onCredentialsChanged(driverInstanceId)).catch(() => {});
+        }
     }
 
     completeText(taskKind: TextGenTaskKind, opts: TextGenCompleteOptions): Promise<string> {
         return this.textGen.completeText(taskKind, opts);
     }
 
+    async startAuth(
+        driverInstanceId: string,
+        opts: { readonly method?: ProviderAuthMethod; readonly apiKey?: string } = {},
+    ): Promise<ProviderAuthFlowSnapshot> {
+        const instance = this.getDriverInstance(driverInstanceId);
+        if (!instance) throw new Error(`Driver instance "${driverInstanceId}" not found`);
+        if (instance.kind === "native") {
+            const key = opts.apiKey?.trim();
+            if (!key) throw new Error("API key is required for native providers.");
+            this.updateDriver(driverInstanceId, { apiKey: key });
+            await this.probe(driverInstanceId).catch(() => {});
+            const now = new Date().toISOString();
+            return {
+                flowId: `auth_${randomUUID().slice(0, 12)}`,
+                driverInstanceId,
+                method: "api_key",
+                status: "completed",
+                startedAt: now,
+                updatedAt: now,
+            };
+        }
+        const effectivePath = this.resolveEffectiveProfilePath(instance);
+        if (instance.profileMode === "managed" && effectivePath) {
+            ensureIsolatedProfileDir(instance.kind, effectivePath, this.profileOpts.homeDir);
+        }
+        return this.authService.start({
+            instance,
+            runtimeEnv: this.resolveRuntimeEnv(instance),
+            ...(opts.method ? { method: opts.method } : {}),
+            ...(opts.apiKey ? { apiKey: opts.apiKey } : {}),
+            onCompleted: async () => {
+                this.notifyCredentialsChanged(driverInstanceId);
+                await this.probe(driverInstanceId).catch(() => {});
+                await this.refreshQuota(driverInstanceId, { force: true }).catch(() => {});
+                await this.refreshModels(driverInstanceId).catch(() => {});
+            },
+        });
+    }
+
+    getAuthStatus(flowId: string): ProviderAuthFlowSnapshot {
+        const snap = this.authService.getStatus(flowId);
+        if (!snap) throw new Error(`Auth flow "${flowId}" not found`);
+        return snap;
+    }
+
+    submitAuth(flowId: string, input: string): Promise<ProviderAuthFlowSnapshot> {
+        return this.authService.submit(flowId, input);
+    }
+
+    async cancelAuth(flowId: string): Promise<{ readonly cancelled: boolean }> {
+        return { cancelled: await this.authService.cancel(flowId) };
+    }
+
+    async logoutAuth(
+        driverInstanceId: string,
+    ): Promise<{ readonly ok: boolean; readonly detail?: string }> {
+        const instance = this.getDriverInstance(driverInstanceId);
+        if (!instance) throw new Error(`Driver instance "${driverInstanceId}" not found`);
+        if (instance.kind === "native") {
+            this.updateDriver(driverInstanceId, { apiKey: null, authIdentity: null });
+            await this.probe(driverInstanceId).catch(() => {});
+            return { ok: true, detail: "API key cleared." };
+        }
+        const res = await this.authService.logout(instance, this.resolveRuntimeEnv(instance));
+        let clearedEnvSecret = false;
+        let nextEnv: Record<string, string> | null | undefined;
+        if (instance.env && (instance.kind === "claude" || instance.kind === "codex")) {
+            const dropKeys =
+                instance.kind === "claude"
+                    ? ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
+                    : ["OPENAI_API_KEY"];
+            const remaining = { ...instance.env };
+            for (const key of dropKeys) {
+                if (Object.hasOwn(remaining, key)) {
+                    delete remaining[key];
+                    clearedEnvSecret = true;
+                }
+            }
+            if (clearedEnvSecret) {
+                nextEnv = Object.keys(remaining).length > 0 ? remaining : null;
+            }
+        }
+        this.notifyCredentialsChanged(driverInstanceId);
+        if (res.ok || clearedEnvSecret) {
+            this.updateDriver(driverInstanceId, {
+                ...(nextEnv !== undefined ? { env: nextEnv } : {}),
+                authStatus: "unauthenticated",
+                authIdentity: {
+                    authenticated: false,
+                    verifiedAt: new Date().toISOString(),
+                },
+            });
+        }
+        await this.probe(driverInstanceId).catch(() => {});
+        return res.ok || !clearedEnvSecret
+            ? res
+            : { ok: true, detail: "Cleared API key environment variables." };
+    }
+
     dispose(): void {
         this.modelProbes.abortAll();
         this.statusProbes.abortAll();
         this.quotaCache.dispose();
+        void this.authService.dispose();
     }
 
     private async probeSingleDriver(
@@ -782,7 +1215,7 @@ export class ProviderDomain {
                     detail = "No CLI command configured";
                 } else {
                     const res = await runCliCapture(cmd, ["--version"], {
-                        env: { ...this.env, ...(instance.env ?? {}) },
+                        env: { ...this.env, ...this.resolveRuntimeEnv(instance) },
                         timeoutMs: this.probeTimeoutMs,
                         signal: combinedSignal,
                     });
