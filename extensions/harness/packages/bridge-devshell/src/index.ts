@@ -5,6 +5,11 @@ export {
     type ExecTarget,
 } from "./DevShellPool.js";
 export {
+    WorkerManagedProcess,
+    normalizeWorkerEnv,
+    type WorkerSpawnOptions,
+} from "./WorkerProcess.js";
+export {
     ControlOfflineError,
     InstanceAccessDeniedError,
     ToolUnavailableError,

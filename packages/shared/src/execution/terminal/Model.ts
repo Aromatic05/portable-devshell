@@ -37,6 +37,14 @@ export interface TerminalOpenInput {
     workspace: string;
 }
 
+export interface TerminalOpenAttachInput extends TerminalOpenInput {
+    takeover?: boolean;
+}
+
+export interface TerminalStreamSendOptions {
+    noReply?: boolean;
+}
+
 export interface TerminalOpenResult extends TerminalSessionDescriptor {}
 
 export interface TerminalInspectResult {

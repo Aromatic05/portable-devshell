@@ -13,7 +13,26 @@ export interface ManagedProcessOptions {
     readonly args: readonly string[];
     readonly cwd?: string;
     readonly env?: Record<string, string | undefined>;
+    readonly signal?: AbortSignal;
 }
+
+type ProcessExitListener = (code: number | null, signal: NodeJS.Signals | null) => void;
+
+export type ManagedProcess = Pick<
+    ChildProcessWithoutNullStreams,
+    "pid" | "stdin" | "stdout" | "stderr" | "exitCode" | "signalCode" | "kill"
+> & {
+    on(event: "exit" | "close", listener: ProcessExitListener): unknown;
+    on(event: "error", listener: (err: Error) => void): unknown;
+    once(event: "exit" | "close", listener: ProcessExitListener): unknown;
+    once(event: "error", listener: (err: Error) => void): unknown;
+    off(event: "exit" | "close", listener: ProcessExitListener): unknown;
+    dispose?(graceMs?: number): Promise<void>;
+};
+
+export type ProcessSpawner = (
+    options: ManagedProcessOptions,
+) => Promise<ManagedProcess> | ManagedProcess;
 
 export function spawnProcessGroup(options: ManagedProcessOptions): ChildProcessWithoutNullStreams {
     const spawnOpts: SpawnOptionsWithoutStdio = {
@@ -25,10 +44,11 @@ export function spawnProcessGroup(options: ManagedProcessOptions): ChildProcessW
     return spawn(options.command, [...options.args], spawnOpts);
 }
 
-export async function killProcessGroup(
-    child: ChildProcessWithoutNullStreams,
-    graceMs = 1500,
-): Promise<void> {
+export async function killProcessGroup(child: ManagedProcess, graceMs = 1500): Promise<void> {
+    if (child.dispose) {
+        await child.dispose(graceMs);
+        return;
+    }
     if (child.exitCode !== null || child.signalCode !== null) return;
     const pid = child.pid;
     if (!pid) return;
@@ -97,7 +117,7 @@ export class StdioJsonRpcClient {
     private readonly closeHandlers = new Set<(reason: Error) => void>();
 
     constructor(
-        readonly child: ChildProcessWithoutNullStreams,
+        readonly child: ManagedProcess,
         private readonly defaultTimeoutMs = 60_000,
     ) {
         child.stdout.setEncoding("utf8");

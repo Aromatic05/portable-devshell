@@ -1,6 +1,35 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import {
+    openTerminalAttachment,
+    type TerminalAttachment,
+    type TerminalSessionDescriptor,
+    type TerminalTransport,
+} from "@portable-devshell/shared";
 
 const MAX_REPLAY_BYTES = 64 * 1024;
+const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/u;
+
+function shellQuote(arg: string): string {
+    if (arg.length === 0) return "''";
+    if (/^[A-Za-z0-9_./:@%+=,-]+$/u.test(arg)) return arg;
+    return `'${arg.replace(/'/gu, "'\"'\"'")}'`;
+}
+
+export function buildWorkerAuthCommand(
+    argv: readonly string[],
+    env: Readonly<Record<string, string>>,
+): string {
+    const merged: Record<string, string> = {
+        TERM: "xterm-256color",
+        COLORTERM: "truecolor",
+        ...env,
+    };
+    const envArgs = Object.entries(merged)
+        .filter(([key]) => ENV_KEY_RE.test(key))
+        .map(([key, value]) => shellQuote(`${key}=${value}`));
+    const cmdArgs = argv.map(shellQuote);
+    return `exec env ${[...envArgs, ...cmdArgs].join(" ")}`;
+}
 
 /**
  * Minimal Python 3 PTY bridge that spawns an exact argv array inside a real PTY,
@@ -119,19 +148,70 @@ export interface AuthTerminalListener {
     readonly onExit: (code: number | null) => void;
 }
 
+interface WorkerTerminalBackend {
+    readonly transport: TerminalTransport;
+    readonly attachment: TerminalAttachment;
+    readonly session: TerminalSessionDescriptor;
+    clientSeq: number;
+    killed: boolean;
+}
+
 export class AuthTerminalSession {
-    private readonly child: ChildProcess;
+    private readonly child?: ChildProcess;
+    private readonly worker?: WorkerTerminalBackend;
+    private readonly onProcessExit: (code: number | null, error?: string) => void;
     private readonly listeners = new Set<AuthTerminalListener>();
     private replayChunks: Buffer[] = [];
     private replayBytes = 0;
     private exited = false;
     private exitCode: number | null = null;
 
+    static async openWithWorker(
+        transport: TerminalTransport,
+        argv: readonly string[],
+        env: Readonly<Record<string, string>>,
+        workspace: string,
+        onProcessExit: (code: number | null, error?: string) => void,
+    ): Promise<AuthTerminalSession> {
+        const openInput = {
+            cols: 120,
+            command: buildWorkerAuthCommand(argv, env),
+            name: "harness-auth",
+            persistent: false,
+            rows: 36,
+            workspace,
+        };
+        const attachment = await openTerminalAttachment(transport, openInput);
+        const first = await attachment.next();
+        if (first.kind !== "seed") {
+            attachment.close();
+            throw new Error("Worker auth terminal closed before initial seed.");
+        }
+        const session = new AuthTerminalSession(argv, env, onProcessExit, {
+            attachment,
+            clientSeq: 0,
+            killed: false,
+            session: first.session,
+            transport,
+        });
+        if (first.snapshot?.data) {
+            session.pushChunk(Buffer.from(first.snapshot.data, "utf8"));
+        }
+        session.pumpWorker();
+        return session;
+    }
+
     constructor(
         argv: readonly string[],
         env: Readonly<Record<string, string>>,
         onProcessExit: (code: number | null, error?: string) => void,
+        workerBackend?: WorkerTerminalBackend,
     ) {
+        this.onProcessExit = onProcessExit;
+        if (workerBackend !== undefined) {
+            this.worker = workerBackend;
+            return;
+        }
         const mergedEnv: NodeJS.ProcessEnv = {
             ...process.env,
             TERM: "xterm-256color",
@@ -143,32 +223,67 @@ export class AuthTerminalSession {
             env: mergedEnv,
         });
 
-        const pushChunk = (buf: Buffer) => {
-            this.replayChunks.push(buf);
-            this.replayBytes += buf.length;
-            while (this.replayBytes > MAX_REPLAY_BYTES && this.replayChunks.length > 1) {
-                const removed = this.replayChunks.shift()!;
-                this.replayBytes -= removed.length;
-            }
-            for (const l of this.listeners) l.onData(buf);
-        };
-
-        this.child.stdout?.on("data", (chunk: Buffer) => pushChunk(chunk));
-        this.child.stderr?.on("data", (chunk: Buffer) => pushChunk(chunk));
+        this.child.stdout?.on("data", (chunk: Buffer) => this.pushChunk(chunk));
+        this.child.stderr?.on("data", (chunk: Buffer) => this.pushChunk(chunk));
         this.child.on("error", (err) => {
-            if (this.exited) return;
-            this.exited = true;
-            this.exitCode = 1;
-            for (const l of this.listeners) l.onExit(1);
-            onProcessExit(1, err.message);
+            this.finishExit(1, err.message);
         });
         this.child.on("close", (code) => {
-            if (this.exited) return;
-            this.exited = true;
-            this.exitCode = code;
-            for (const l of this.listeners) l.onExit(code);
-            onProcessExit(code);
+            this.finishExit(code);
         });
+    }
+
+    private pushChunk(buf: Buffer): void {
+        this.replayChunks.push(buf);
+        this.replayBytes += buf.length;
+        while (this.replayBytes > MAX_REPLAY_BYTES && this.replayChunks.length > 1) {
+            const removed = this.replayChunks.shift()!;
+            this.replayBytes -= removed.length;
+        }
+        for (const l of this.listeners) l.onData(buf);
+    }
+
+    private finishExit(code: number | null, error?: string): void {
+        if (this.exited) return;
+        this.exited = true;
+        this.exitCode = code;
+        for (const l of this.listeners) l.onExit(code);
+        this.onProcessExit(code, error);
+    }
+
+    private pumpWorker(): void {
+        const worker = this.worker;
+        if (worker === undefined) return;
+        void (async () => {
+            try {
+                while (!this.exited) {
+                    const msg = await worker.attachment.next();
+                    if (msg.kind === "output") {
+                        this.pushChunk(Buffer.from(msg.frame.data, "utf8"));
+                        void worker.attachment
+                            .ack(
+                                {
+                                    generation: worker.session.generation,
+                                    terminalId: worker.session.terminalId,
+                                    version: worker.session.version,
+                                },
+                                msg.frame.seq,
+                            )
+                            .catch(() => {});
+                    } else if (msg.kind === "exit") {
+                        this.finishExit(msg.event.exitCode);
+                        break;
+                    } else if (msg.kind === "closed") {
+                        this.finishExit(msg.error ? 1 : 0, msg.error?.message);
+                        break;
+                    }
+                }
+            } catch (error) {
+                this.finishExit(1, error instanceof Error ? error.message : String(error));
+            } finally {
+                worker.attachment.close();
+            }
+        })();
     }
 
     attach(listener: AuthTerminalListener): () => void {
@@ -186,16 +301,65 @@ export class AuthTerminalSession {
     }
 
     write(data: string): void {
+        if (this.worker !== undefined) {
+            if (this.exited) return;
+            void this.worker.attachment
+                .sendInput(
+                    data,
+                    {
+                        clientSeq: ++this.worker.clientSeq,
+                        generation: this.worker.session.generation,
+                        terminalId: this.worker.session.terminalId,
+                        version: this.worker.session.version,
+                    },
+                    { noReply: true },
+                )
+                .catch(() => {});
+            return;
+        }
+        if (!this.child) return;
         if (this.exited || !this.child.stdin || this.child.stdin.destroyed) return;
         this.child.stdin.write(`${JSON.stringify({ t: "i", d: data })}\n`);
     }
 
     resize(cols: number, rows: number): void {
+        if (this.worker !== undefined) {
+            if (this.exited) return;
+            void this.worker.attachment
+                .sendResize(
+                    cols,
+                    rows,
+                    {
+                        clientSeq: ++this.worker.clientSeq,
+                        generation: this.worker.session.generation,
+                        terminalId: this.worker.session.terminalId,
+                        version: this.worker.session.version,
+                    },
+                    { noReply: true },
+                )
+                .catch(() => {});
+            return;
+        }
+        if (!this.child) return;
         if (this.exited || !this.child.stdin || this.child.stdin.destroyed) return;
         this.child.stdin.write(`${JSON.stringify({ t: "r", c: cols, l: rows })}\n`);
     }
 
     kill(): void {
+        if (this.worker !== undefined) {
+            if (this.worker.killed) return;
+            this.worker.killed = true;
+            this.worker.attachment.close();
+            void this.worker.transport
+                .kill({
+                    generation: this.worker.session.generation,
+                    terminalId: this.worker.session.terminalId,
+                    version: this.worker.session.version,
+                })
+                .catch(() => {});
+            return;
+        }
+        if (!this.child) return;
         if (this.exited) return;
         try {
             this.child.stdin?.end();
@@ -210,7 +374,7 @@ export class AuthTerminalSession {
         const killTimer = setTimeout(() => {
             if (this.exited) return;
             try {
-                this.child.kill("SIGKILL");
+                this.child?.kill("SIGKILL");
             } catch {
                 // ignore
             }

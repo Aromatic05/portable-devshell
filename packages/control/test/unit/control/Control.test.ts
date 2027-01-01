@@ -66,8 +66,17 @@ test("Control interleaves domain and server lifecycle phases in dependency order
         "server.transport",
         "state.start",
         "server.hosts",
-        "state.reconcile",
         "server.markReady",
+    ]);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(events, [
+        "state.initialize",
+        "server.prepare",
+        "server.transport",
+        "state.start",
+        "server.hosts",
+        "server.markReady",
+        "state.reconcile",
     ]);
     await server.stop();
 });

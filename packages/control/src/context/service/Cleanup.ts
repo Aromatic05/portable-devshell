@@ -156,15 +156,15 @@ export class ContextCleanupService implements ContextLifecycleCleanupPort {
                 : pending.filter(({ cleanup }) => cleanup.instance === instance);
         const failures: unknown[] = [];
         const deferred: unknown[] = [];
+        const activeContexts =
+            scoped.length > 0 ? await this.#registry.list({ status: "active" }) : [];
         for (const id of [...new Set(scoped.map(({ ctxId: value }) => value))]) {
             const operation = async () => {
                 for (const { cleanup } of await this.#registry.listEnvironmentCleanup(id)) {
                     if (instance !== undefined && cleanup.instance !== instance) continue;
-                    // Ledger reads/writes are not remote cleanup failures.
-                    const contexts = await this.#registry.list({ status: "active" });
                     let cleaned: boolean;
                     try {
-                        cleaned = await this.#cleanup(id, cleanup, contexts, target);
+                        cleaned = await this.#cleanup(id, cleanup, activeContexts, target);
                     } catch (error) {
                         // Pruned peers can stay offline without blocking an active Context.
                         // Terminal and instance retirement still require cleanup to finish.

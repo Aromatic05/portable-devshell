@@ -1050,3 +1050,24 @@ async function waitFor(predicate: () => boolean): Promise<void> {
         await new Promise((resolve) => setTimeout(resolve, 5));
     }
 }
+
+test("write pipelines concurrent input without waiting for previous write replies", async () => {
+    const worker = new FakeWorkerTerminal();
+    const backend = new WorkerTerminalBackend({ worker });
+    const opened = await backend.open({ cols: 80, rows: 24, workspace: "/workspace" });
+    assert.ok("process" in opened);
+
+    let releaseWrite!: () => void;
+    worker.writeGate = new Promise<void>((resolve) => {
+        releaseWrite = resolve;
+    });
+    const w1 = Promise.resolve(opened.process.write("a"));
+    const w2 = Promise.resolve(opened.process.write("b"));
+    await waitFor(() => worker.writes.length === 2);
+    assert.deepEqual(
+        worker.writes.map((entry) => Buffer.from(entry.data, "base64").toString()),
+        ["a", "b"],
+    );
+    releaseWrite();
+    await Promise.all([w1, w2]);
+});

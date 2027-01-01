@@ -840,3 +840,83 @@ test("terminal.directOffer authorizes instance, generation, and pipe takeover be
     );
     assert.equal(forwarded.length, 1);
 });
+
+test("terminal route openAttach opens and seeds in one stream and honors noReply frames", async () => {
+    const writes: string[] = [];
+    const resizes: Array<{ cols: number; rows: number }> = [];
+    const dataListeners = new Set<(data: string) => void>();
+    const process: TerminalProcess = {
+        kill() {},
+        onData(listener) {
+            dataListeners.add(listener);
+            return () => dataListeners.delete(listener);
+        },
+        onExit() {
+            return () => undefined;
+        },
+        resize(cols, rows) {
+            resizes.push({ cols, rows });
+        },
+        write(data) {
+            writes.push(data);
+        },
+    };
+    const sessions = new TerminalSessionService({ idFactory: () => "term-open-attach" });
+    const route = createTerminalRouteModule({
+        backend: { open: async () => process },
+        instance: "alpha",
+        sessions,
+    });
+    const openAttach = route.streams?.find((entry) => entry.name === "openAttach");
+    assert.ok(openAttach);
+
+    const events = new EventEmitter();
+    const stream = new StreamHarness(() => events.emit("send"));
+    const seedSent = once(events, "send");
+    const done = openAttach.handle(
+        stream as never,
+        {
+            id: "oa-1",
+            name: "openAttach",
+            payload: { cols: 100, rows: 30, workspace: "/workspace" },
+        },
+        attachContext("oa-1"),
+    );
+    await seedSent;
+    assert.equal(stream.sent[0]?.name, "seed");
+    const seedPayload = stream.sent[0]?.payload as {
+        session: { terminalId: string; generation: number; version: number };
+    };
+    assert.equal(seedPayload.session.terminalId, "term-open-attach");
+
+    const beforeCount = stream.sent.length;
+    await stream.deliver({
+        name: "input",
+        payload: {
+            clientSeq: 1,
+            data: "ls\r",
+            generation: seedPayload.session.generation,
+            noReply: true,
+            terminalId: seedPayload.session.terminalId,
+            version: seedPayload.session.version,
+        },
+    });
+    await stream.deliver({
+        name: "resize",
+        payload: {
+            clientSeq: 2,
+            cols: 120,
+            generation: seedPayload.session.generation,
+            noReply: true,
+            rows: 40,
+            terminalId: seedPayload.session.terminalId,
+            version: seedPayload.session.version,
+        },
+    });
+    assert.deepEqual(writes, ["ls\r"]);
+    assert.deepEqual(resizes, [{ cols: 120, rows: 40 }]);
+    assert.equal(stream.sent.length, beforeCount);
+
+    await stream.close();
+    await done;
+});

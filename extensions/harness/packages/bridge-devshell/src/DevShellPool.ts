@@ -29,6 +29,11 @@ import {
     type ProjectedToolDefinition,
     type ProjectedToolResult,
 } from "./ToolProjection.js";
+import {
+    WorkerManagedProcess,
+    normalizeWorkerEnv,
+    type WorkerSpawnOptions,
+} from "./WorkerProcess.js";
 
 const DEFAULT_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 
@@ -305,6 +310,47 @@ export class DevShellPool {
             const endpoint = await this.#ensureEndpoint(signal);
             return DS.createTerminalTransport(endpoint, trimmed);
         });
+    }
+
+    async openProcess(
+        instance: string,
+        input: DS.ProcessExecInput,
+        signal?: AbortSignal,
+    ): Promise<DS.MessageStream> {
+        signal?.throwIfAborted();
+        const trimmed = instance.trim();
+        if (!trimmed) throw new Error("Process instance name must not be empty.");
+        return await this.#wrapControlCall(`starting process on "${trimmed}"`, async () => {
+            const endpoint = await this.#ensureEndpoint(signal);
+            await this.#ensureInstanceReady(endpoint, trimmed, signal);
+            const transport = DS.createProcessTransport(endpoint, trimmed);
+            if (transport.exec === undefined) {
+                throw new Error(`Process exec transport is unavailable on "${trimmed}".`);
+            }
+            return await transport.exec(input, signal);
+        });
+    }
+
+    createProcessSpawner(
+        instance: string,
+    ): (options: WorkerSpawnOptions) => Promise<WorkerManagedProcess> {
+        const trimmed = instance.trim();
+        if (!trimmed) throw new Error("Process instance name must not be empty.");
+        return async (options) => {
+            const env = normalizeWorkerEnv(options.env);
+            const stream = await this.openProcess(
+                trimmed,
+                {
+                    executable: options.command,
+                    args: [...options.args],
+                    ...(options.cwd ? { cwd: options.cwd } : {}),
+                    ...(env ? { env } : {}),
+                    owned: true,
+                },
+                options.signal,
+            );
+            return new WorkerManagedProcess(stream);
+        };
     }
 
     /**

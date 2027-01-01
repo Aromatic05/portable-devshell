@@ -166,11 +166,12 @@ export class StdioSessionHandle implements HarnessHandle {
 
     static async open(spawnOpts: StdioSessionSpawnOptions): Promise<StdioSessionHandle> {
         const { driverKind, command, args, env, openOptions, hooks = {} } = spawnOpts;
-        const child = spawnProcessGroup({
+        const child = await (openOptions.spawnProcess ?? spawnProcessGroup)({
             command,
             args: [...args],
             cwd: openOptions.cwd || process.cwd(),
             env,
+            signal: openOptions.signal,
         });
         const rpc = new StdioJsonRpcClient(child, 30_000);
         const handle = new StdioSessionHandle(driverKind, openOptions, rpc, hooks);

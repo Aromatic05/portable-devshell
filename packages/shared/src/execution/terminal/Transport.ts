@@ -14,6 +14,7 @@ import type {
     TerminalDirectOfferResult,
     TerminalExitEvent,
     TerminalInspectResult,
+    TerminalOpenAttachInput,
     TerminalOpenInput,
     TerminalOpenResult,
     TerminalOutputFrame,
@@ -21,6 +22,7 @@ import type {
     TerminalSessionState,
     TerminalStreamCommandIdentity,
     TerminalStreamMessage,
+    TerminalStreamSendOptions,
     TerminalVersionedIdentity,
 } from "./Model.js";
 
@@ -33,12 +35,22 @@ export interface TerminalAttachment {
     readonly closing?: Promise<void>;
     next(): Promise<TerminalStreamMessage>;
     sendControl?(takeover: boolean, command: TerminalStreamCommandIdentity): Promise<void>;
-    sendInput(data: string, command: TerminalStreamCommandIdentity): Promise<void>;
-    sendResize(cols: number, rows: number, command: TerminalStreamCommandIdentity): Promise<void>;
+    sendInput(
+        data: string,
+        command: TerminalStreamCommandIdentity,
+        options?: TerminalStreamSendOptions,
+    ): Promise<void>;
+    sendResize(
+        cols: number,
+        rows: number,
+        command: TerminalStreamCommandIdentity,
+        options?: TerminalStreamSendOptions,
+    ): Promise<void>;
 }
 
 export interface TerminalTransport {
     attach(input: TerminalAttachInput): Promise<TerminalAttachment>;
+    openAttach?(input: TerminalOpenAttachInput): Promise<TerminalAttachment>;
     directOffer?(input: TerminalDirectOfferInput): Promise<TerminalDirectOfferResult>;
     get(
         identity: Pick<TerminalVersionedIdentity, "generation" | "terminalId">,
@@ -56,6 +68,8 @@ export function createTerminalTransport(endpoint: Endpoint, instance: string): T
     return {
         attach: async (input) =>
             new MessageStreamTerminalAttachment(await port.open("attach", input)),
+        openAttach: async (input) =>
+            new MessageStreamTerminalAttachment(await port.open("openAttach", input)),
         directOffer: (input) => port.request<TerminalDirectOfferResult>("directOffer", input),
         get: (identity) => port.request<TerminalSessionDescriptor>("get", identity),
         inspect: (identity) => port.request<TerminalInspectResult>("inspect", identity),
@@ -63,6 +77,22 @@ export function createTerminalTransport(endpoint: Endpoint, instance: string): T
         list: () => port.request<TerminalSessionDescriptor[]>("list"),
         open: (input) => port.request<TerminalOpenResult>("open", input),
     };
+}
+
+export async function openTerminalAttachment(
+    transport: TerminalTransport,
+    input: TerminalOpenAttachInput,
+): Promise<TerminalAttachment> {
+    if (transport.openAttach !== undefined) {
+        return await transport.openAttach(input);
+    }
+    const opened = await transport.open(input);
+    return await transport.attach({
+        fromSeq: 0,
+        generation: opened.generation,
+        ...(input.takeover === undefined ? {} : { takeover: input.takeover }),
+        terminalId: opened.terminalId,
+    });
 }
 
 class MessageStreamTerminalAttachment implements TerminalAttachment {
@@ -117,17 +147,35 @@ class MessageStreamTerminalAttachment implements TerminalAttachment {
         });
     }
 
-    sendInput(data: string, command: TerminalStreamCommandIdentity): Promise<void> {
+    sendInput(
+        data: string,
+        command: TerminalStreamCommandIdentity,
+        options?: TerminalStreamSendOptions,
+    ): Promise<void> {
         return this.#stream.send({
             name: "input",
-            payload: { ...command, data },
+            payload: {
+                ...command,
+                data,
+                ...(options?.noReply === true ? { noReply: true } : {}),
+            },
         });
     }
 
-    sendResize(cols: number, rows: number, command: TerminalStreamCommandIdentity): Promise<void> {
+    sendResize(
+        cols: number,
+        rows: number,
+        command: TerminalStreamCommandIdentity,
+        options?: TerminalStreamSendOptions,
+    ): Promise<void> {
         return this.#stream.send({
             name: "resize",
-            payload: { ...command, cols, rows },
+            payload: {
+                ...command,
+                cols,
+                rows,
+                ...(options?.noReply === true ? { noReply: true } : {}),
+            },
         });
     }
 

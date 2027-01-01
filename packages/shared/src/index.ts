@@ -401,6 +401,7 @@ export { readInstanceSnapshot } from "./execution/process/Snapshot.js";
 export {
     createProcessTransport,
     PROCESS_PORT,
+    type ProcessExecInput,
     type ProcessStartOptions,
     type ProcessTransport,
 } from "./execution/process/Transport.js";
@@ -410,16 +411,19 @@ export {
     type TerminalDirectOfferInput,
     type TerminalDirectOfferResult,
     type TerminalInspectResult,
+    type TerminalOpenAttachInput,
     type TerminalOpenInput,
     type TerminalOutputFrame,
     type TerminalSessionDescriptor,
     type TerminalSessionState,
     type TerminalStreamCommandIdentity,
     type TerminalStreamMessage,
+    type TerminalStreamSendOptions,
     type TerminalVersionedIdentity,
 } from "./execution/terminal/Model.js";
 export {
     createTerminalTransport,
+    openTerminalAttachment,
     type TerminalAttachment,
     type TerminalTransport,
 } from "./execution/terminal/Transport.js";

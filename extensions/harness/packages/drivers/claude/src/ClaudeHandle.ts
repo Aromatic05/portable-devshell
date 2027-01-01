@@ -1,4 +1,3 @@
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { rm } from "node:fs/promises";
 
 import type {
@@ -13,6 +12,7 @@ import {
     DriverError,
     isRecord,
     killProcessGroup,
+    type ManagedProcess,
     pickString,
     raceInteraction,
     spawnProcessGroup,
@@ -73,7 +73,7 @@ export class ClaudeHandle implements HarnessHandle {
     readonly driverKind = "claude" as const;
     externalSessionId?: string;
 
-    private readonly child: ChildProcessWithoutNullStreams;
+    private readonly child: ManagedProcess;
     private readonly env: Record<string, string>;
     private readonly mcpDir?: string;
     private readonly subagents = new ClaudeSubagentTracker();
@@ -93,7 +93,7 @@ export class ClaudeHandle implements HarnessHandle {
 
     private constructor(
         private readonly options: DriverOpenOptions,
-        child: ChildProcessWithoutNullStreams,
+        child: ManagedProcess,
         env: Record<string, string>,
         mcpDir?: string,
     ) {
@@ -153,11 +153,12 @@ export class ClaudeHandle implements HarnessHandle {
         args.push(...instArgs);
 
         try {
-            const child = spawnProcessGroup({
+            const child = await (options.spawnProcess ?? spawnProcessGroup)({
                 command,
                 args,
                 cwd: options.cwd || process.cwd(),
                 env,
+                signal: options.signal,
             });
             return new ClaudeHandle(options, child, env, mcpDir);
         } catch (err) {

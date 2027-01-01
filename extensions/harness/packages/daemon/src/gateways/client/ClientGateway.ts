@@ -22,6 +22,7 @@ import {
     type RpcResponseEnvelope,
     type TransientFrame,
 } from "@portable-devshell/harness-contracts";
+import { openTerminalAttachment } from "@portable-devshell/shared";
 import { Hono, type Context } from "hono";
 import { WebSocket, WebSocketServer } from "ws";
 
@@ -800,29 +801,29 @@ export class ClientGateway {
             let version = 0;
             let openedHere = false;
             if (!terminalId) {
-                const opened = await transport.open({
+                const openInput = {
                     workspace: workspacePath ?? process.cwd(),
                     cols: Math.max(20, Number(url.searchParams.get("cols")) || 120),
                     rows: Math.max(5, Number(url.searchParams.get("rows")) || 32),
-                });
-                ({ terminalId, generation, version } = opened);
+                };
                 openedHere = true;
+                attachment = await openTerminalAttachment(transport, openInput);
+            } else {
+                attachment = await transport.attach({
+                    terminalId,
+                    generation,
+                    fromSeq: Math.max(0, Number(url.searchParams.get("fromSeq")) || 0),
+                });
             }
-            if (closed) {
-                if (openedHere) {
-                    await transport.kill({ terminalId, generation, version }).catch(() => {});
-                }
-                return;
+            const firstMsg = await attachment.next();
+            if (firstMsg.kind === "seed" || firstMsg.kind === "controlChanged") {
+                terminalId = firstMsg.session.terminalId;
+                generation = firstMsg.session.generation;
+                version = firstMsg.session.version;
             }
-
-            attachment = await transport.attach({
-                terminalId,
-                generation,
-                fromSeq: Math.max(0, Number(url.searchParams.get("fromSeq")) || 0),
-            });
             if (closed) {
                 attachment.close();
-                if (openedHere) {
+                if (openedHere && terminalId) {
                     await transport.kill({ terminalId, generation, version }).catch(() => {});
                 }
                 return;
@@ -830,7 +831,7 @@ export class ClientGateway {
 
             let clientSeq = 0;
             ws.on("message", (raw) => {
-                if (!attachment) return;
+                if (!attachment || !terminalId) return;
                 let msg: Record<string, unknown>;
                 try {
                     msg = JSON.parse(decodeWsData(raw)) as Record<string, unknown>;
@@ -838,20 +839,22 @@ export class ClientGateway {
                     return;
                 }
                 const kind = String(msg.type ?? msg.kind ?? "");
-                const seq =
-                    typeof msg.clientSeq === "number" && Number.isSafeInteger(msg.clientSeq)
-                        ? msg.clientSeq
-                        : ++clientSeq;
-                const id = { terminalId: terminalId!, generation, version };
+                const hasExplicitSeq =
+                    typeof msg.clientSeq === "number" && Number.isSafeInteger(msg.clientSeq);
+                const seq = hasExplicitSeq ? (msg.clientSeq as number) : ++clientSeq;
+                const sendOpts = hasExplicitSeq ? undefined : { noReply: true };
+                const id = { terminalId, generation, version };
                 if ((kind === "input" || kind === "data") && typeof msg.data === "string") {
-                    void attachment.sendInput(msg.data, { ...id, clientSeq: seq }).catch(() => {});
+                    void attachment
+                        .sendInput(msg.data, { ...id, clientSeq: seq }, sendOpts)
+                        .catch(() => {});
                 } else if (
                     kind === "resize" &&
                     typeof msg.cols === "number" &&
                     typeof msg.rows === "number"
                 ) {
                     void attachment
-                        .sendResize(msg.cols, msg.rows, { ...id, clientSeq: seq })
+                        .sendResize(msg.cols, msg.rows, { ...id, clientSeq: seq }, sendOpts)
                         .catch(() => {});
                 } else if (kind === "ack" && typeof msg.throughSeq === "number") {
                     void attachment.ack(id, msg.throughSeq).catch(() => {});
@@ -862,9 +865,16 @@ export class ClientGateway {
                 }
             });
 
+            safeWsSend(ws, serializeTerminalMessage(firstMsg));
+            if (firstMsg.kind === "closed" || firstMsg.kind === "exit") {
+                safeWsClose(ws, 1000, "terminal ended");
+                return;
+            }
             while (!closed && ws.readyState === WebSocket.OPEN) {
                 const msg = await attachment.next();
                 if (msg.kind === "seed" || msg.kind === "controlChanged") {
+                    terminalId = msg.session.terminalId;
+                    generation = msg.session.generation;
                     version = msg.session.version;
                 }
                 safeWsSend(ws, serializeTerminalMessage(msg));

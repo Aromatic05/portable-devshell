@@ -15,6 +15,7 @@ import {
     spawnProcessGroup,
 } from "@portable-devshell/harness-driver-core";
 import { buildOpenCodeCliArgs } from "@portable-devshell/harness-driver-opencode";
+import type { TerminalTransport } from "@portable-devshell/shared";
 
 import { AuthTerminalSession } from "./AuthTerminalSession.js";
 import {
@@ -69,6 +70,10 @@ export interface LogoutAuthOptions {
 export interface ProviderAuthServiceOptions {
     readonly onFlowUpdated?: (snapshot: ProviderAuthFlowSnapshot) => void;
     readonly timeoutMs?: number;
+    readonly openTerminalTransport?: (
+        instance: string,
+        signal?: AbortSignal,
+    ) => Promise<TerminalTransport>;
 }
 
 function stripAnsi(text: string): string {
@@ -156,10 +161,15 @@ export class ProviderAuthService {
     private readonly flows = new Map<string, ActiveAuthFlow>();
     private readonly onFlowUpdated?: (snapshot: ProviderAuthFlowSnapshot) => void;
     private readonly timeoutMs: number;
+    private readonly openTerminalTransport?: (
+        instance: string,
+        signal?: AbortSignal,
+    ) => Promise<TerminalTransport>;
 
     constructor(options: ProviderAuthServiceOptions = {}) {
         this.onFlowUpdated = options.onFlowUpdated;
         this.timeoutMs = Math.max(5_000, options.timeoutMs ?? AUTH_FLOW_TIMEOUT_MS);
+        this.openTerminalTransport = options.openTerminalTransport;
     }
 
     getStatus(flowId: string): ProviderAuthFlowSnapshot | undefined {
@@ -276,11 +286,12 @@ export class ProviderAuthService {
 
         // 2. Interactive PTY terminal login flow (OpenCode / Pi / any CLI)
         if (method === "terminal") {
-            return this.startTerminalFlow(
+            return await this.startTerminalFlow(
                 flowId,
                 instance,
                 command,
                 runtimeEnv,
+                homeDir,
                 targetProvider,
                 onCompleted,
             );
@@ -436,14 +447,15 @@ export class ProviderAuthService {
         return snapshot;
     }
 
-    private startTerminalFlow(
+    private async startTerminalFlow(
         flowId: string,
         instance: DriverInstanceConfig,
         command: string,
         runtimeEnv: Record<string, string>,
+        homeDir: string,
         targetProvider: string | undefined,
         onCompleted?: () => Promise<void> | void,
-    ): ProviderAuthFlowSnapshot {
+    ): Promise<ProviderAuthFlowSnapshot> {
         const now = new Date().toISOString();
         const argv: string[] =
             instance.kind === "opencode"
@@ -487,7 +499,7 @@ export class ProviderAuthService {
             onCompleted,
         };
 
-        const terminal = new AuthTerminalSession(argv, runtimeEnv, (code, errMsg) => {
+        const onTerminalExit = (code: number | null, errMsg?: string) => {
             this.clearTimer(flow);
             flow.terminal = undefined;
             if (this.isTerminal(flow.snapshot.status)) return;
@@ -503,7 +515,24 @@ export class ProviderAuthService {
             if (flow.onCompleted) {
                 void Promise.resolve(flow.onCompleted()).catch(() => {});
             }
-        });
+        };
+        let terminal: AuthTerminalSession;
+        if (this.openTerminalTransport !== undefined) {
+            try {
+                const transport = await this.openTerminalTransport("local");
+                terminal = await AuthTerminalSession.openWithWorker(
+                    transport,
+                    argv,
+                    runtimeEnv,
+                    homeDir,
+                    onTerminalExit,
+                );
+            } catch {
+                terminal = new AuthTerminalSession(argv, runtimeEnv, onTerminalExit);
+            }
+        } else {
+            terminal = new AuthTerminalSession(argv, runtimeEnv, onTerminalExit);
+        }
         flow.terminal = terminal;
 
         const timer = setTimeout(
