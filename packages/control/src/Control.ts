@@ -132,11 +132,10 @@ export class Control {
             // Historical debt cannot hold healthy instances hostage.
             // Recover by named lifecycle admission or the explicit cleanup CLI.
             await server.startHosts();
-            await state.reconcile();
             this.#state = state;
             this.#server = server;
             server.markReady();
-            this.#scheduleCleanupRecovery(server);
+            this.#scheduleCleanupRecovery(server, state);
             this.#startupDiagnostic("control start completed");
         } catch (error) {
             const cleanupFailures: unknown[] = [];
@@ -174,7 +173,7 @@ export class Control {
         this.#config.reset();
     }
 
-    #scheduleCleanupRecovery(server: ControlServer): void {
+    #scheduleCleanupRecovery(server: ControlServer, state: ControlState): void {
         this.#cancelCleanupRecovery();
         const recovery: {
             controller: AbortController;
@@ -185,17 +184,24 @@ export class Control {
         // has yielded. An unreachable legacy provider must not block Control.
         recovery.timer = setImmediate(() => {
             recovery.timer = undefined;
-            if (
+            const isStale = () =>
                 this.#backgroundCleanup !== recovery ||
                 recovery.controller.signal.aborted ||
-                this.#server !== server
-            )
-                return;
-            void this.#instances
-                .reconcile(recovery.controller.signal)
-                .catch((error: unknown) =>
-                    console.warn("Deferred instance cleanup recovery failed:", error),
-                )
+                this.#server !== server;
+            if (isStale()) return;
+            void (async () => {
+                try {
+                    await state.reconcile();
+                } catch (error: unknown) {
+                    console.warn("Deferred startup context reconciliation failed:", error);
+                }
+                if (isStale()) return;
+                try {
+                    await this.#instances.reconcile(recovery.controller.signal);
+                } catch (error: unknown) {
+                    console.warn("Deferred instance cleanup recovery failed:", error);
+                }
+            })()
                 .finally(() => {
                     if (this.#backgroundCleanup === recovery) this.#backgroundCleanup = undefined;
                 });
