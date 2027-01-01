@@ -365,6 +365,7 @@ export class HarnessDaemon {
             env,
             homeDir: home,
             profilesRootDir: join(this.dataDir, "profiles"),
+            openTerminalTransport: (inst, signal) => this.pool.openTerminalTransport(inst, signal),
             drivers: options.drivers ?? [
                 new AgyDriver(),
                 new ClaudeDriver(),

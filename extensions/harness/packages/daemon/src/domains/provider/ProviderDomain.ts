@@ -26,6 +26,7 @@ import {
     type HarnessDriver,
     type HarnessHandle,
 } from "@portable-devshell/harness-driver-core";
+import type { TerminalTransport } from "@portable-devshell/shared";
 
 import type { ChangeBus } from "../../base/ChangeBus.js";
 import { parseJsonCol, pickNullable } from "../../base/DomainHelpers.js";
@@ -60,6 +61,10 @@ export interface ProviderDomainOptions {
     readonly probeTimeoutMs?: number;
     readonly resolveTextGenDefaults?: () => TextGenDefaultSelection | undefined;
     readonly onCredentialsChanged?: (driverInstanceId: string) => Promise<void> | void;
+    readonly openTerminalTransport?: (
+        instance: string,
+        signal?: AbortSignal,
+    ) => Promise<TerminalTransport>;
 }
 
 export interface CreateDriverInput {
@@ -466,7 +471,11 @@ export class ProviderDomain {
                 ? { minRefreshIntervalMs: options.quotaMinRefreshIntervalMs }
                 : {}),
         });
-        this.authService = new ProviderAuthService();
+        this.authService = new ProviderAuthService({
+            ...(options.openTerminalTransport
+                ? { openTerminalTransport: options.openTerminalTransport }
+                : {}),
+        });
         this.textGen = new TextGenService({
             providers: this,
             ...(options.resolveTextGenDefaults
