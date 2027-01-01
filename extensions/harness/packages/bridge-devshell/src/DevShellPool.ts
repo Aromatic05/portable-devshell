@@ -323,7 +323,11 @@ export class DevShellPool {
         return await this.#wrapControlCall(`starting process on "${trimmed}"`, async () => {
             const endpoint = await this.#ensureEndpoint(signal);
             await this.#ensureInstanceReady(endpoint, trimmed, signal);
-            return await DS.createProcessTransport(endpoint, trimmed).exec(input, signal);
+            const transport = DS.createProcessTransport(endpoint, trimmed);
+            if (transport.exec === undefined) {
+                throw new Error(`Process exec transport is unavailable on "${trimmed}".`);
+            }
+            return await transport.exec(input, signal);
         });
     }
 

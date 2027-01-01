@@ -38,7 +38,7 @@ export interface ProcessExecInput {
 }
 
 export interface ProcessTransport {
-    exec(input: ProcessExecInput, signal?: AbortSignal): Promise<MessageStream>;
+    exec?(input: ProcessExecInput, signal?: AbortSignal): Promise<MessageStream>;
     readLogs(query?: InstanceLogQuery, signal?: AbortSignal): Promise<InstanceLogEntry[]>;
     refresh(signal?: AbortSignal): Promise<InstanceProcessEnvelope>;
     snapshot(signal?: AbortSignal): Promise<InstanceProcessEnvelope>;

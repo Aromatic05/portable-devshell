@@ -201,10 +201,9 @@ export class Control {
                 } catch (error: unknown) {
                     console.warn("Deferred instance cleanup recovery failed:", error);
                 }
-            })()
-                .finally(() => {
-                    if (this.#backgroundCleanup === recovery) this.#backgroundCleanup = undefined;
-                });
+            })().finally(() => {
+                if (this.#backgroundCleanup === recovery) this.#backgroundCleanup = undefined;
+            });
         });
         recovery.timer.unref();
     }
