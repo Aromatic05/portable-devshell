@@ -1939,6 +1939,14 @@ export class SessionDomain {
     ): Promise<HarnessHandle> {
         const t = this.s.requireThread(live.threadId);
         const owned = t.backing.kind === "owned" ? t.backing : undefined;
+        const targetInstance = project.instance?.trim();
+        let spawnProcess: DriverOpenOptions["spawnProcess"];
+        if (this.workspace && targetInstance) {
+            const isRemote = !this.workspace.pool.isLocalInstance(targetInstance);
+            if (isRemote || (await this.workspace.pool.probe(signal))) {
+                spawnProcess = this.workspace.pool.createProcessSpawner(targetInstance);
+            }
+        }
         return this.providers.openHandle(
             compactObject({
                 driverInstanceId: t.driverInstanceId,
@@ -1957,6 +1965,7 @@ export class SessionDomain {
                     t.driverKind === "native"
                         ? this.mcpGateway.createDriverToolExecutor(live.mcpScope.scopeId)
                         : undefined,
+                spawnProcess,
                 signal,
             }) as Omit<DriverOpenOptions, "instanceConfig"> & { readonly driverInstanceId: string },
         );

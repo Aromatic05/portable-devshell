@@ -16,6 +16,7 @@ import type {
     TokenUsage,
     TurnTiming,
 } from "@portable-devshell/harness-contracts";
+import type { ProcessSpawner } from "./ProcessGroup.js";
 
 export interface TurnDispatchInput {
     readonly turnId: string;
@@ -164,6 +165,7 @@ export interface DriverOpenOptions {
     readonly mcpToken?: string;
     readonly systemInstructions?: string;
     readonly toolExecutor?: DriverToolExecutor;
+    readonly spawnProcess?: ProcessSpawner;
     readonly signal?: AbortSignal;
 }
 

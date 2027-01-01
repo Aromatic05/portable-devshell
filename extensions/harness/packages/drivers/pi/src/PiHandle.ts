@@ -1,4 +1,3 @@
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 
 import type {
@@ -14,6 +13,7 @@ import {
     DriverError,
     isRecord,
     killProcessGroup,
+    type ManagedProcess,
     normalizeDriverError,
     pickRecord,
     pickString,
@@ -60,7 +60,7 @@ export class PiHandle implements HarnessHandle {
     readonly driverKind = "pi" as const;
     externalSessionId?: string;
 
-    private readonly child: ChildProcessWithoutNullStreams;
+    private readonly child: ManagedProcess;
     private readonly getStderrTail: () => string;
     private readonly pending = new Map<string, PendingRpc>();
     private nextReqId = 1;
@@ -72,7 +72,7 @@ export class PiHandle implements HarnessHandle {
 
     private constructor(
         private readonly options: DriverOpenOptions,
-        child: ChildProcessWithoutNullStreams,
+        child: ManagedProcess,
     ) {
         this.child = child;
         this.model = options.model;
@@ -124,11 +124,12 @@ export class PiHandle implements HarnessHandle {
             args.push("--no-mcp");
         }
 
-        const child = spawnProcessGroup({
+        const child = await (options.spawnProcess ?? spawnProcessGroup)({
             command,
             args,
             cwd: options.cwd || process.cwd(),
             env,
+            signal: options.signal,
         });
         const handle = new PiHandle(options, child);
         try {

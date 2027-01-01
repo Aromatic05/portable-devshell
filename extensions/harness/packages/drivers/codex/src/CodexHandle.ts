@@ -147,7 +147,13 @@ export class CodexHandle implements HarnessHandle {
             extraArgs: options.instanceConfig.args,
         });
 
-        const child = spawnProcessGroup({ command, args, cwd: options.cwd || process.cwd(), env });
+        const child = await (options.spawnProcess ?? spawnProcessGroup)({
+            command,
+            args,
+            cwd: options.cwd || process.cwd(),
+            env,
+            signal: options.signal,
+        });
         const rpc = new StdioJsonRpcClient(child, 30_000);
         const handle = new CodexHandle(options, rpc);
         try {
