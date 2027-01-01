@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -14,6 +15,8 @@ struct ExecMetadata {
     #[serde(default)]
     args: Vec<String>,
     cwd: Option<String>,
+    #[serde(default)]
+    env: BTreeMap<String, Option<String>>,
     #[serde(default)]
     owned: bool,
 }
@@ -40,6 +43,16 @@ impl ExecService {
         command.args(&metadata.args);
         if let Some(cwd) = metadata.cwd {
             command.current_dir(cwd);
+        }
+        for (key, value) in metadata.env {
+            match value {
+                Some(value) => {
+                    command.env(key, value);
+                }
+                None => {
+                    command.env_remove(key);
+                }
+            }
         }
         command
             .stdin(Stdio::piped())
@@ -198,5 +211,34 @@ impl ExecService {
 impl Drop for ExecService {
     fn drop(&mut self) {
         self.reset();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn exec_applies_env_overrides_and_removals() {
+        let metadata = serde_json::to_vec(&json!({
+            "executable": "/bin/sh",
+            "args": ["-c", "printf '%s|%s' \"$DEVSHELL_EXEC_TEST_SET\" \"${DEVSHELL_EXEC_TEST_UNSET-unset}\""],
+            "env": {
+                "DEVSHELL_EXEC_TEST_SET": "hello-worker",
+                "DEVSHELL_EXEC_TEST_UNSET": null
+            },
+            "owned": true
+        }))
+        .unwrap();
+        let mut service = ExecService::open(&metadata).unwrap();
+        let mut stdout = service.take_stdout().unwrap();
+        let _ = service.take_stdin().unwrap();
+        let mut output = String::new();
+        stdout.read_to_string(&mut output).unwrap();
+        while !service.poll_status().unwrap() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(output, "hello-worker|unset");
     }
 }

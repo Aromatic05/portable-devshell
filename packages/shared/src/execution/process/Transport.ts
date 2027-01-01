@@ -29,7 +29,16 @@ export interface ProcessStartHandle {
     snapshot: Promise<InstanceSnapshot>;
 }
 
+export interface ProcessExecInput {
+    readonly executable: string;
+    readonly args?: readonly string[];
+    readonly cwd?: string;
+    readonly env?: Record<string, string | null>;
+    readonly owned?: boolean;
+}
+
 export interface ProcessTransport {
+    exec(input: ProcessExecInput, signal?: AbortSignal): Promise<MessageStream>;
     readLogs(query?: InstanceLogQuery, signal?: AbortSignal): Promise<InstanceLogEntry[]>;
     refresh(signal?: AbortSignal): Promise<InstanceProcessEnvelope>;
     snapshot(signal?: AbortSignal): Promise<InstanceProcessEnvelope>;
@@ -44,6 +53,7 @@ export function createProcessTransport(endpoint: Endpoint, instance: string): Pr
     const open = (operation: string, payload?: JsonValue): Promise<MessageStream> =>
         port.open(operation, payload);
     return {
+        exec: (input, signal) => port.open("exec", input as unknown as JsonValue, signal),
         readLogs: (query, signal) => port.request<InstanceLogEntry[]>("readLogs", query, signal),
         refresh: (signal) => port.request<InstanceProcessEnvelope>("refresh", undefined, signal),
         snapshot: (signal) => port.request<InstanceProcessEnvelope>("snapshot", undefined, signal),

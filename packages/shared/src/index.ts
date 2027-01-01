@@ -401,6 +401,7 @@ export { readInstanceSnapshot } from "./execution/process/Snapshot.js";
 export {
     createProcessTransport,
     PROCESS_PORT,
+    type ProcessExecInput,
     type ProcessStartOptions,
     type ProcessTransport,
 } from "./execution/process/Transport.js";

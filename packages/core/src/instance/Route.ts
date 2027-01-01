@@ -12,6 +12,7 @@ import {
     type ProcessEvent,
     type JsonValue,
     type ControlStreamMessage,
+    type MessageStream,
     mergeControlPortsByName,
     type ControlHostDefinition,
     type ControlPortDefinition,
@@ -25,6 +26,7 @@ import { createTerminalRouteModule } from "../terminal/Public.js";
 import { ProcessInteractiveSession } from "./runtime/execution/Interactive.js";
 import type { ProcessSubscriptionManager } from "@portable-devshell/shared";
 import type { Instance } from "./model/Instance.js";
+import type { WorkerExecProcessInput } from "./Api.js";
 import type { InstanceState } from "./model/State.js";
 
 const PROCESS_LOG_READ_LIMIT = 100;
@@ -291,6 +293,50 @@ export function createProcessRouteModule(
             },
         },
         {
+            exec: async (stream, request) => {
+                const input = readExecProcessInput(request.payload);
+                if (!instance.supervision.snapshot().ready)
+                    throw createRemoteError({
+                        code: runtimeErrorCodes.instanceNotReady,
+                        details: { instanceName: instance.config.name },
+                        message: `Instance ${instance.config.name} is not ready.`,
+                        retryable: false,
+                    });
+                const lease = instance.lifecycle.acquireLease();
+                const controller = new AbortController();
+                const offRetiring = instance.lifecycle.onRetiring(() =>
+                    controller.abort(new Error("Worker instance retiring.")),
+                );
+                const offCancel = stream.onCancel(() =>
+                    controller.abort(new Error("Process exec stream cancelled.")),
+                );
+                let workerStream: MessageStream | undefined;
+                try {
+                    workerStream = await instance.openWorkerProcess(input, controller.signal);
+                    const activeWorker = workerStream;
+                    const abortWorker = () => {
+                        void activeWorker
+                            .cancel({
+                                message:
+                                    controller.signal.reason instanceof Error
+                                        ? controller.signal.reason.message
+                                        : "Process exec cancelled.",
+                            })
+                            .catch(() => undefined);
+                    };
+                    controller.signal.addEventListener("abort", abortWorker, { once: true });
+                    if (controller.signal.aborted) abortWorker();
+                    try {
+                        await bridgeByteStreams(stream, activeWorker);
+                    } finally {
+                        controller.signal.removeEventListener("abort", abortWorker);
+                    }
+                } finally {
+                    offCancel();
+                    offRetiring();
+                    lease.release();
+                }
+            },
             start: async (stream) => {
                 if (!instance.config.enabled)
                     throw createRemoteError({
@@ -359,6 +405,95 @@ function readString(payload: JsonValue | undefined, field: string, operation: st
     if (!Input.isRecord(payload) || typeof payload[field] !== "string")
         throw invalid(`${operation} requires string ${field}.`);
     return payload[field];
+}
+
+function readExecProcessInput(payload: JsonValue | undefined): WorkerExecProcessInput {
+    const record = readRecord(payload, "process.exec");
+    const executable = readString(record, "executable", "process.exec").trim();
+    if (executable.length === 0) throw invalid("process.exec executable must not be empty.");
+    if (
+        record.args !== undefined &&
+        (!Array.isArray(record.args) || !record.args.every((item) => typeof item === "string"))
+    )
+        throw invalid("process.exec args must be an array of strings.");
+    if (record.cwd !== undefined && (typeof record.cwd !== "string" || record.cwd.length === 0))
+        throw invalid("process.exec cwd must be a non-empty string.");
+    let env: Record<string, string | null> | undefined;
+    if (record.env !== undefined) {
+        if (!Input.isRecord(record.env)) throw invalid("process.exec env must be an object.");
+        env = {};
+        for (const [key, value] of Object.entries(record.env)) {
+            if (value !== null && typeof value !== "string")
+                throw invalid(`process.exec env.${key} must be a string or null.`);
+            env[key] = value;
+        }
+    }
+    if (record.owned !== undefined && typeof record.owned !== "boolean")
+        throw invalid("process.exec owned must be a boolean.");
+    return {
+        executable,
+        ...(record.args === undefined ? {} : { args: record.args as string[] }),
+        ...(record.cwd === undefined ? {} : { cwd: record.cwd }),
+        ...(env === undefined ? {} : { env }),
+        owned: record.owned ?? true,
+    };
+}
+
+async function pumpByteStream(
+    source: MessageStream,
+    target: MessageStream,
+    onClose: (message: string | undefined) => Promise<void>,
+    onError: (error: unknown) => Promise<void>,
+): Promise<void> {
+    try {
+        while (true) {
+            const next = await source.readMessage();
+            if (next.type === "data") {
+                if (next.bytes !== undefined) await target.write(next.bytes);
+            } else if (next.type === "fin") {
+                await target.finish();
+                return;
+            } else {
+                await onClose(typeof next.message === "string" ? next.message : undefined);
+                return;
+            }
+        }
+    } catch (error) {
+        await onError(error);
+    }
+}
+
+async function bridgeByteStreams(client: MessageStream, worker: MessageStream): Promise<void> {
+    await Promise.all([
+        pumpByteStream(
+            client,
+            worker,
+            () => worker.cancel({ message: "Client closed process stream." }),
+            (error) =>
+                worker.cancel({
+                    message: error instanceof Error ? error.message : String(error),
+                }),
+        ),
+        pumpByteStream(
+            worker,
+            client,
+            (message) => client.close(message),
+            (error) => {
+                const cause = error as {
+                    code?: string;
+                    details?: unknown;
+                    message?: string;
+                    retryable?: boolean;
+                };
+                return client.cancel({
+                    message: cause?.message ?? String(error),
+                    ...(cause?.code === undefined ? {} : { code: cause.code }),
+                    ...(cause?.details === undefined ? {} : { details: cause.details }),
+                    ...(cause?.retryable === undefined ? {} : { retryable: cause.retryable }),
+                });
+            },
+        ),
+    ]);
 }
 
 function readRecord(payload: JsonValue | undefined, operation: string): Record<string, JsonValue> {

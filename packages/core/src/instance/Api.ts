@@ -134,6 +134,7 @@ export interface WorkerExecProcessInput {
     executable: string;
     args?: readonly string[];
     cwd?: string;
+    env?: Record<string, string | null>;
     owned?: boolean;
 }
 
