@@ -21,6 +21,8 @@ export function AuthTerminalView({
     const { endpoint, resolvedTheme } = useHarness();
     const { t } = useI18n();
     const hostRef = useRef<HTMLDivElement | null>(null);
+    const onExitedRef = useRef(onExited);
+    onExitedRef.current = onExited;
     const [status, setStatus] = useState<"connecting" | "live" | "exited">("connecting");
     const [exitCode, setExitCode] = useState<number | null>(null);
 
@@ -83,7 +85,7 @@ export function AuthTerminalView({
                     const code = typeof msg.code === "number" ? msg.code : null;
                     setExitCode(code);
                     setStatus("exited");
-                    onExited?.(code);
+                    onExitedRef.current?.(code);
                 }
             } catch {
                 // ignore
@@ -108,7 +110,7 @@ export function AuthTerminalView({
             ws.close();
             term.dispose();
         };
-    }, [endpoint, flowId, onExited, resolvedTheme]);
+    }, [endpoint, flowId, resolvedTheme]);
 
     return (
         <div className={styles.providerInlinePanel} style={{ gap: 8 }}>

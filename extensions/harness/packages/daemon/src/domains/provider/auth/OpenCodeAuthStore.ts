@@ -40,6 +40,40 @@ interface RawOpenCodeConnection {
     readonly active?: unknown;
 }
 
+// eslint-disable-next-line no-control-regex
+const ANSI_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]/gu;
+
+function cleanCliDetail(text: string): string {
+    return text.replace(ANSI_RE, "").trim().slice(0, 300);
+}
+
+async function readOpenCodeActiveMap(
+    command: string,
+    runtimeEnv?: Readonly<Record<string, string>>,
+): Promise<ReadonlyMap<string, boolean>> {
+    const args = buildOpenCodeCliArgs(["auth", "export"], undefined, runtimeEnv);
+    const cap = await runCliCapture(command, args, {
+        env: runtimeEnv,
+        timeoutMs: 15_000,
+    });
+    const activeMap = new Map<string, boolean>();
+    if (!cap.ok) return activeMap;
+    try {
+        const parsed = JSON.parse(cap.stdout.trim()) as unknown;
+        if (!Array.isArray(parsed)) return activeMap;
+        for (const item of parsed) {
+            if (!item || typeof item !== "object") continue;
+            const rec = item as { readonly id?: unknown; readonly active?: unknown };
+            if (typeof rec.id === "string" && typeof rec.active === "boolean") {
+                activeMap.set(rec.id, rec.active);
+            }
+        }
+    } catch {
+        // ignore non-JSON export output
+    }
+    return activeMap;
+}
+
 export async function listOpenCodeConnections(
     command: string,
     runtimeEnv?: Readonly<Record<string, string>>,
@@ -111,7 +145,23 @@ export async function listOpenCodeConnections(
             }
         }
     }
-    return out;
+
+    const needsActive = out.some(
+        (c) => c.source === "credential" && c.credentialId && c.active === undefined,
+    );
+    if (!needsActive) return out;
+
+    const activeMap = await readOpenCodeActiveMap(command, runtimeEnv);
+    if (activeMap.size === 0) return out;
+    return out.map((c) => {
+        if (c.source === "credential" && c.credentialId && c.active === undefined) {
+            const active = activeMap.get(c.credentialId);
+            if (typeof active === "boolean") {
+                return { ...c, active };
+            }
+        }
+        return c;
+    });
 }
 
 export async function importOpenCodeApiKey(
@@ -150,7 +200,7 @@ export async function importOpenCodeApiKey(
     });
     return {
         ok: cap.ok,
-        detail: (cap.stdout || cap.stderr).trim().slice(0, 300) || (cap.ok ? "Imported" : "Failed"),
+        detail: cleanCliDetail(cap.stdout || cap.stderr) || (cap.ok ? "Imported" : "Failed"),
     };
 }
 
@@ -170,8 +220,7 @@ export async function logoutOpenCodeConnection(
     });
     return {
         ok: cap.ok,
-        detail:
-            (cap.stdout || cap.stderr).trim().slice(0, 300) || (cap.ok ? "Signed out" : "Failed"),
+        detail: cleanCliDetail(cap.stdout || cap.stderr) || (cap.ok ? "Signed out" : "Failed"),
     };
 }
 
@@ -190,6 +239,6 @@ export async function switchOpenCodeConnection(
     });
     return {
         ok: cap.ok,
-        detail: (cap.stdout || cap.stderr).trim().slice(0, 300) || (cap.ok ? "Switched" : "Failed"),
+        detail: cleanCliDetail(cap.stdout || cap.stderr) || (cap.ok ? "Switched" : "Failed"),
     };
 }

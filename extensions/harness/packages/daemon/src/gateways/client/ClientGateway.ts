@@ -4,6 +4,7 @@ import type { IncomingMessage, Server as HttpServer, ServerResponse } from "node
 import type { AddressInfo } from "node:net";
 import { extname, join, relative, resolve, sep } from "node:path";
 import { Readable, type Duplex } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 
 import { createAdaptorServer } from "@hono/node-server";
 import {
@@ -655,11 +656,15 @@ export class ClientGateway {
             return;
         }
         this.terminalClients.add(ws);
+        const decoder = new StringDecoder("utf8");
         const detach = session.attach({
             onData: (chunk) => {
-                safeWsSend(ws, JSON.stringify({ type: "data", data: chunk.toString("utf8") }));
+                const text = decoder.write(chunk);
+                if (text) safeWsSend(ws, JSON.stringify({ type: "data", data: text }));
             },
             onExit: (code) => {
+                const tail = decoder.end();
+                if (tail) safeWsSend(ws, JSON.stringify({ type: "data", data: tail }));
                 safeWsSend(ws, JSON.stringify({ type: "exit", code }));
                 safeWsClose(ws, 1000, "auth terminal exited");
             },

@@ -8,7 +8,13 @@ const MAX_REPLAY_BYTES = 64 * 1024;
  * (`{"t":"i","d":"..."}` for input, `{"t":"r","c":120,"l":36}` for TIOCSWINSZ resize).
  */
 const PYTHON_PTY_BRIDGE = `
-import fcntl, json, os, pty, select, signal, struct, sys, termios
+import fcntl, json, os, pty, select, signal, struct, sys, termios, time
+
+def _handle_term(signum, _frame):
+    sys.exit(128 + signum)
+
+signal.signal(signal.SIGTERM, _handle_term)
+signal.signal(signal.SIGINT, _handle_term)
 
 argv = json.loads(sys.argv[1])
 master_fd, slave_fd = pty.openpty()
@@ -82,11 +88,29 @@ finally:
         os.killpg(pid, signal.SIGTERM)
     except OSError:
         pass
-    try:
-        _, status = os.waitpid(pid, 0)
-        exit_code = os.waitstatus_to_exitcode(status)
-    except OSError:
-        pass
+    deadline = time.monotonic() + 1.5
+    reaped = False
+    while time.monotonic() < deadline:
+        try:
+            wpid, status = os.waitpid(pid, os.WNOHANG)
+            if wpid == pid:
+                exit_code = os.waitstatus_to_exitcode(status)
+                reaped = True
+                break
+        except ChildProcessError:
+            reaped = True
+            break
+        time.sleep(0.05)
+    if not reaped:
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            _, status = os.waitpid(pid, 0)
+            exit_code = os.waitstatus_to_exitcode(status)
+        except OSError:
+            pass
 sys.exit(exit_code)
 `;
 
@@ -174,9 +198,23 @@ export class AuthTerminalSession {
     kill(): void {
         if (this.exited) return;
         try {
+            this.child.stdin?.end();
+        } catch {
+            // ignore
+        }
+        try {
             this.child.kill("SIGTERM");
         } catch {
             // ignore
         }
+        const killTimer = setTimeout(() => {
+            if (this.exited) return;
+            try {
+                this.child.kill("SIGKILL");
+            } catch {
+                // ignore
+            }
+        }, 2_000);
+        killTimer.unref?.();
     }
 }

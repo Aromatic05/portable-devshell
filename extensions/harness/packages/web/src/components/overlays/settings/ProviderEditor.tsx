@@ -164,7 +164,7 @@ function supportsProfileIsolation(kind: DriverKind): boolean {
 }
 
 function supportsInAppAuth(kind: DriverKind): boolean {
-    return kind === "codex" || kind === "claude" || kind === "agy" || kind === "opencode";
+    return kind === "codex" || kind === "claude" || kind === "agy";
 }
 
 function resolveAuthBadge(
