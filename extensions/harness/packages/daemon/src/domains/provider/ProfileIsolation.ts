@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import type {
     DriverInstanceConfig,
@@ -16,7 +16,8 @@ export interface ProfilePathOptions {
 const DEFAULT_SUBDIR: Partial<Record<DriverKind, string>> = {
     claude: ".claude",
     codex: ".codex",
-    acp: ".gemini",
+    pi: ".pi/agent",
+    opencode: ".config/opencode",
 };
 
 const SEEDED_DRIVER_IDS = new Set([
@@ -24,27 +25,22 @@ const SEEDED_DRIVER_IDS = new Set([
     "codex-cli",
     "claude-cli",
     "agy-acp",
-    "acp-generic",
+    "opencode-cli",
+    "pi-cli",
 ]);
 
 export function isSeededDriverId(id: string): boolean {
     return SEEDED_DRIVER_IDS.has(id);
 }
 
-export function isAgyCliCommand(command?: string): boolean {
-    const base = basename(command?.trim() || "agy").toLowerCase();
-    return (
-        base === "agy" || base === "agy.exe" || base === "antigravity" || base === "antigravity.exe"
-    );
-}
-
 export function resolveProfileEnvKey(
     kind: DriverKind,
-    command?: string,
-): "CLAUDE_CONFIG_DIR" | "CODEX_HOME" | "GEMINI_HOME" | undefined {
+    _command?: string,
+): "CLAUDE_CONFIG_DIR" | "CODEX_HOME" | "PI_CODING_AGENT_DIR" | "XDG_CONFIG_HOME" | undefined {
     if (kind === "claude") return "CLAUDE_CONFIG_DIR";
     if (kind === "codex") return "CODEX_HOME";
-    if (kind === "acp" && isAgyCliCommand(command)) return "GEMINI_HOME";
+    if (kind === "pi") return "PI_CODING_AGENT_DIR";
+    if (kind === "opencode") return "XDG_CONFIG_HOME";
     return undefined;
 }
 
@@ -179,10 +175,9 @@ export function ensureIsolatedProfileDir(
     } else if (kind === "claude") {
         linkIfPresent(join(defDir, "CLAUDE.md"), join(dirPath, "CLAUDE.md"));
         linkIfPresent(join(defDir, "skills"), join(dirPath, "skills"));
-    } else if (kind === "acp") {
-        linkIfPresent(join(defDir, "config", "AGENTS.md"), join(dirPath, "config", "AGENTS.md"));
-        linkIfPresent(join(defDir, "config", "GEMINI.md"), join(dirPath, "config", "GEMINI.md"));
-        linkIfPresent(join(defDir, "config", "skills"), join(dirPath, "config", "skills"));
+    } else if (kind === "opencode") {
+        mkdirSync(join(dirPath, "config"), { recursive: true, mode: 0o700 });
+        mkdirSync(join(dirPath, "data"), { recursive: true, mode: 0o700 });
     }
 }
 
@@ -237,9 +232,15 @@ export function resolveDriverRuntimeEnv(
 
     if (config.profileMode === "default") {
         delete out[envKey];
+        if (config.kind === "opencode") delete out.XDG_DATA_HOME;
         return out;
     }
 
-    out[envKey] = effective;
+    if (config.kind === "opencode") {
+        out.XDG_CONFIG_HOME = join(effective, "config");
+        out.XDG_DATA_HOME = join(effective, "data");
+    } else {
+        out[envKey] = effective;
+    }
     return out;
 }

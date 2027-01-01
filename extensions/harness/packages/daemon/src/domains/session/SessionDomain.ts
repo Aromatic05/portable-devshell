@@ -30,10 +30,9 @@ import {
     type UiRenderItem,
 } from "@portable-devshell/harness-contracts";
 import {
-    isAgyCommand,
     queryAgySubagentsFromDb,
     readAgySubagentTranscript,
-} from "@portable-devshell/harness-driver-acp";
+} from "@portable-devshell/harness-driver-agy";
 import {
     truncateOutputHeadTail,
     type DriverInteractionRequest,
@@ -696,7 +695,7 @@ export class SessionDomain {
         const thread = this.s.getThread(threadId);
         if (
             !thread ||
-            thread.driverKind !== "acp" ||
+            thread.driverKind !== "agy" ||
             thread.backing.kind !== "owned" ||
             !thread.backing.externalSessionId
         ) {
@@ -709,7 +708,6 @@ export class SessionDomain {
         this.idleNativeSyncAt.set(threadId, nowMs);
 
         const drv = this.providers.getDriverInstance(thread.driverInstanceId);
-        if (drv?.command && !isAgyCommand(drv.command)) return;
         const nodes = queryAgySubagentsFromDb({
             parentSessionId: thread.backing.externalSessionId,
             args: drv?.args,
@@ -732,7 +730,7 @@ export class SessionDomain {
     ): void {
         for (const t of this.s.listThreads(sessionId)) {
             if (
-                t.driverKind === "acp" &&
+                t.driverKind === "agy" &&
                 t.backing.kind === "owned" &&
                 t.backing.externalSessionId
             ) {
@@ -933,25 +931,23 @@ export class SessionDomain {
             if (!thread.backing.externalId)
                 return { threadId, items: [], turns: [], hasMore: false };
             const liveHandle = this.liveRegistry.get(thread.backing.hostThreadId)?.handle;
-            if (!liveHandle && thread.driverKind === "acp") {
+            if (!liveHandle && thread.driverKind === "agy") {
                 const drv = this.providers.getDriverInstance(thread.driverInstanceId);
-                if (!drv?.command || isAgyCommand(drv.command)) {
-                    const items = await readAgySubagentTranscript(
-                        compactObject({
-                            conversationId: thread.backing.externalId,
-                            args: drv?.args,
-                            homeDir: drv?.env?.HOME,
-                            limit: opts.limit,
-                            signal: opts.signal,
-                        }) as Parameters<typeof readAgySubagentTranscript>[0],
-                    );
-                    return {
-                        threadId,
-                        items: previewTranscriptItems(items),
-                        turns: [],
-                        hasMore: false,
-                    };
-                }
+                const items = await readAgySubagentTranscript(
+                    compactObject({
+                        conversationId: thread.backing.externalId,
+                        args: drv?.args,
+                        homeDir: drv?.env?.HOME,
+                        limit: opts.limit,
+                        signal: opts.signal,
+                    }) as Parameters<typeof readAgySubagentTranscript>[0],
+                );
+                return {
+                    threadId,
+                    items: previewTranscriptItems(items),
+                    turns: [],
+                    hasMore: false,
+                };
             }
             const host =
                 liveHandle ??

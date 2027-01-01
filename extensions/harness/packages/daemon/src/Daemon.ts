@@ -13,11 +13,13 @@ import {
     type JsonValue,
     type ThreadStatus,
 } from "@portable-devshell/harness-contracts";
-import { AcpDriver } from "@portable-devshell/harness-driver-acp";
+import { AgyDriver } from "@portable-devshell/harness-driver-agy";
 import { ClaudeDriver } from "@portable-devshell/harness-driver-claude";
 import { CodexDriver } from "@portable-devshell/harness-driver-codex";
 import type { HarnessDriver } from "@portable-devshell/harness-driver-core";
 import { NativeDriver } from "@portable-devshell/harness-driver-native";
+import { OpenCodeDriver } from "@portable-devshell/harness-driver-opencode";
+import { PiDriver } from "@portable-devshell/harness-driver-pi";
 
 import { ChangeBus } from "./base/ChangeBus.js";
 import { commitDomainEvents, type DomainEventSpec } from "./base/DomainHelpers.js";
@@ -117,19 +119,28 @@ function buildDefaultDriverSeeds(
         {
             id: "agy-acp",
             name: "Antigravity (agy)",
-            kind: "acp",
+            kind: "agy",
             enabled: true,
             command: "agy",
             args: ["acp"],
             accountTag: "AG",
         },
         {
-            id: "acp-generic",
-            name: "ACP Generic (OpenCode)",
-            kind: "acp",
-            enabled: false,
+            id: "opencode-cli",
+            name: "OpenCode CLI",
+            kind: "opencode",
+            enabled: true,
             command: "opencode",
             args: ["acp"],
+            accountTag: "OC",
+        },
+        {
+            id: "pi-cli",
+            name: "Pi CLI",
+            kind: "pi",
+            enabled: true,
+            command: "pi",
+            accountTag: "PI",
         },
     ];
 }
@@ -355,10 +366,12 @@ export class HarnessDaemon {
             homeDir: home,
             profilesRootDir: join(this.dataDir, "profiles"),
             drivers: options.drivers ?? [
-                new AcpDriver(),
+                new AgyDriver(),
                 new ClaudeDriver(),
                 new CodexDriver(),
                 new NativeDriver({ env }),
+                new OpenCodeDriver(),
+                new PiDriver(),
             ],
             resolveTextGenDefaults: () => {
                 const s = this.settings.getSettings();

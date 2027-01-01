@@ -112,7 +112,145 @@ export class Store {
         this.db = new DatabaseSync(options.dbPath);
         this.db.exec(V2_SCHEMA_SQL);
         this.ensureColumns();
+        this.migrateLegacyAcpDriverKinds();
         this.initMeta();
+    }
+
+    private migrateLegacyAcpDriverKinds(): void {
+        const ddlRows = this.db
+            .prepare(
+                "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name IN ('drivers', 'threads')",
+            )
+            .all() as { name: string; sql: string | null }[];
+        const driversNeedsMigration = ddlRows.some(
+            (r) => r.name === "drivers" && typeof r.sql === "string" && r.sql.includes("'acp'"),
+        );
+        const threadsNeedsMigration = ddlRows.some(
+            (r) => r.name === "threads" && typeof r.sql === "string" && r.sql.includes("'acp'"),
+        );
+        if (!driversNeedsMigration && !threadsNeedsMigration) return;
+
+        this.db.exec("PRAGMA foreign_keys = OFF;");
+        try {
+            this.db.exec("BEGIN IMMEDIATE;");
+            if (driversNeedsMigration) {
+                this.db.exec(`
+CREATE TABLE drivers_v3 (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('agy', 'opencode', 'pi', 'codex', 'claude', 'native')),
+    enabled INTEGER NOT NULL DEFAULT 1,
+    command TEXT,
+    args_json TEXT,
+    env_json TEXT,
+    api_base_url TEXT,
+    api_key TEXT,
+    protocol TEXT,
+    metadata_json TEXT,
+    models_json TEXT NOT NULL DEFAULT '[]',
+    models_updated_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+INSERT INTO drivers_v3 (
+    id, name, kind, enabled, command, args_json, env_json, api_base_url, api_key,
+    protocol, metadata_json, models_json, models_updated_at, created_at, updated_at
+)
+SELECT
+    id,
+    CASE WHEN name = 'ACP Generic (OpenCode)' THEN 'OpenCode CLI' ELSE name END,
+    CASE
+        WHEN kind = 'acp' AND (id = 'acp-generic' OR lower(coalesce(command, '')) LIKE '%opencode%') THEN 'opencode'
+        WHEN kind = 'acp' THEN 'agy'
+        ELSE kind
+    END,
+    enabled, command, args_json, env_json, api_base_url, api_key,
+    protocol, metadata_json, models_json, models_updated_at, created_at, updated_at
+FROM drivers;
+DROP TABLE drivers;
+ALTER TABLE drivers_v3 RENAME TO drivers;
+`);
+            }
+            if (threadsNeedsMigration) {
+                this.db.exec(`
+CREATE TABLE threads_v3 (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    parent_thread_id TEXT REFERENCES threads(id) ON DELETE CASCADE,
+    segment TEXT NOT NULL,
+    display_name TEXT,
+    agent_type TEXT,
+    spawned_by_json TEXT,
+    role TEXT NOT NULL CHECK (role IN ('main', 'sidechat', 'subagent', 'automation')),
+    status TEXT NOT NULL CHECK (status IN ('idle', 'running', 'waiting', 'frozen', 'failed', 'terminated')),
+    backing_kind TEXT NOT NULL CHECK (backing_kind IN ('owned', 'projected')),
+    backing_json TEXT NOT NULL,
+    external_id TEXT,
+    handoff_json TEXT,
+    driver_instance_id TEXT NOT NULL,
+    driver_kind TEXT NOT NULL CHECK (driver_kind IN ('agy', 'opencode', 'pi', 'codex', 'claude', 'native')),
+    model TEXT,
+    reasoning_effort TEXT,
+    workspace_override_json TEXT,
+    boundary_json TEXT,
+    context_json TEXT,
+    plan_steps_json TEXT,
+    suggested_prompt TEXT,
+    active_tool TEXT,
+    usage_limit_auto_resume INTEGER NOT NULL DEFAULT 0,
+    usage_limit_reset_at TEXT,
+    restart_note TEXT,
+    active_since TEXT,
+    elapsed_ms INTEGER NOT NULL DEFAULT 0,
+    revision INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+INSERT INTO threads_v3 (
+    id, session_id, parent_thread_id, segment, display_name, agent_type, spawned_by_json,
+    role, status, backing_kind, backing_json, external_id, handoff_json,
+    driver_instance_id, driver_kind, model, reasoning_effort, workspace_override_json,
+    boundary_json, context_json, plan_steps_json, suggested_prompt, active_tool,
+    usage_limit_auto_resume, usage_limit_reset_at, restart_note, active_since,
+    elapsed_ms, revision, created_at, updated_at
+)
+SELECT
+    id, session_id, parent_thread_id, segment, display_name, agent_type, spawned_by_json,
+    role, status, backing_kind, backing_json, external_id, handoff_json,
+    driver_instance_id,
+    CASE
+        WHEN driver_kind = 'acp' THEN COALESCE(
+            (SELECT d.kind FROM drivers d WHERE d.id = threads.driver_instance_id),
+            'agy'
+        )
+        ELSE driver_kind
+    END,
+    model, reasoning_effort, workspace_override_json,
+    boundary_json, context_json, plan_steps_json, suggested_prompt, active_tool,
+    usage_limit_auto_resume, usage_limit_reset_at, restart_note, active_since,
+    elapsed_ms, revision, created_at, updated_at
+FROM threads;
+DROP TABLE threads;
+ALTER TABLE threads_v3 RENAME TO threads;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_threads_unique_segment
+    ON threads (session_id, COALESCE(parent_thread_id, ''), segment);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_threads_projected_ext
+    ON threads (session_id, driver_instance_id, external_id)
+    WHERE backing_kind = 'projected' AND external_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_threads_session_created
+    ON threads (session_id, created_at ASC);
+`);
+            }
+            this.db
+                .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)")
+                .run(String(SCHEMA_VERSION));
+            this.db.exec("COMMIT;");
+        } catch (err) {
+            this.db.exec("ROLLBACK;");
+            throw err;
+        } finally {
+            this.db.exec("PRAGMA foreign_keys = ON;");
+        }
     }
 
     private ensureColumns(): void {

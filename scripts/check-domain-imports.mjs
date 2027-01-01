@@ -225,7 +225,14 @@ rules.push(
 );
 
 // Harness multi-package DAG & dual-process isolation boundaries (docs/development/harness-design.md).
-const harnessDriverNames = ["driver-native", "driver-claude", "driver-codex", "driver-acp"];
+const harnessDriverNames = [
+    "driver-native",
+    "driver-claude",
+    "driver-codex",
+    "driver-agy",
+    "driver-opencode",
+    "driver-pi",
+];
 rules.push(
     {
         name: "harness-contracts-browser-safe-and-zero-internal-deps",
@@ -276,9 +283,10 @@ rules.push(
 );
 for (const driverName of harnessDriverNames) {
     const otherDrivers = harnessDriverNames.filter((name) => name !== driverName);
+    const driverDir = driverName.replace(/^driver-/, "");
     rules.push({
         name: `harness-${driverName}-does-not-import-sibling-drivers-or-daemon`,
-        roots: [domain(`extensions/harness/packages/${driverName}/src`)],
+        roots: [domain(`extensions/harness/packages/drivers/${driverDir}/src`)],
         forbidden: anyTarget(
             packageTarget("@portable-devshell/harness-daemon"),
             packageTarget("@portable-devshell/harness-bridge-devshell"),

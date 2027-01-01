@@ -29,7 +29,14 @@ const MAP: Record<string, Record<string, string>> = {
         plan: "Plan",
         ask: "Supervised",
     },
-    drv: { native: "Native", claude: "Claude", codex: "Codex", acp: "ACP" },
+    drv: {
+        native: "Native",
+        claude: "Claude",
+        codex: "Codex",
+        agy: "Antigravity",
+        opencode: "OpenCode",
+        pi: "Pi",
+    },
     reas: { low: "Low", medium: "Medium", high: "High", xhigh: "Extra", max: "Max" },
     execS: { "local-hybrid": "Hybrid", "devshell-strict": "Strict", "local-only": "Off" },
     execL: {
@@ -93,13 +100,17 @@ export function formatShortModelLabel(
 
 const rank = (d: DriverInstanceConfig) => {
     const h = `${d.id} ${d.name} ${d.command ?? ""}`.toLowerCase();
-    return /agy-acp|antigravity/.test(h)
+    return d.kind === "agy" || /agy-acp|antigravity/.test(h)
         ? 0
         : d.kind === "codex" || h.includes("codex")
           ? 1
           : d.kind === "claude" || h.includes("claude")
             ? 2
-            : 3;
+            : d.kind === "opencode" || h.includes("opencode")
+              ? 3
+              : d.kind === "pi" || /\bpi\b/.test(h)
+                ? 4
+                : 5;
 };
 export const pickBestDefaultDriver = (ds: readonly DriverInstanceConfig[]) => {
     const pick = (xs: readonly DriverInstanceConfig[]) =>

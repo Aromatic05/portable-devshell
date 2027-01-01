@@ -2,6 +2,7 @@ packages:
     - "packages/*"
     - "extensions/*"
     - "extensions/harness/packages/*"
+    - "extensions/harness/packages/drivers/*"
 
 injectWorkspacePackages: true
 
