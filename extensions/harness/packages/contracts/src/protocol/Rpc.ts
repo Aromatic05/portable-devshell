@@ -19,6 +19,7 @@ import type {
     MemoryScope,
     PermissionRule,
     ProviderAuthFlowSnapshot,
+    ProviderAuthConnectionsResult,
     ProviderAuthMethod,
     ProviderProbeResult,
     SessionInboxState,
@@ -341,8 +342,14 @@ export interface RpcMethods {
         DriverQuotaSnapshot | null
     >;
     "providers.probe": RpcOpt<Partial<Did>, readonly ProviderProbeResult[]>;
+    "providers.authConnections": RpcReq<Did, ProviderAuthConnectionsResult>;
     "providers.authStart": RpcReq<
-        Did & { readonly method?: ProviderAuthMethod; readonly apiKey?: string },
+        Did & {
+            readonly method?: ProviderAuthMethod;
+            readonly apiKey?: string;
+            readonly targetProvider?: string;
+            readonly label?: string;
+        },
         ProviderAuthFlowSnapshot
     >;
     "providers.authStatus": RpcReq<{ readonly flowId: string }, ProviderAuthFlowSnapshot>;
@@ -351,7 +358,14 @@ export interface RpcMethods {
         ProviderAuthFlowSnapshot
     >;
     "providers.authCancel": RpcReq<{ readonly flowId: string }, { readonly cancelled: boolean }>;
-    "providers.authLogout": RpcReq<Did, { readonly ok: boolean; readonly detail?: string }>;
+    "providers.authLogout": RpcReq<
+        Did & { readonly targetProvider?: string; readonly credentialId?: string },
+        { readonly ok: boolean; readonly detail?: string }
+    >;
+    "providers.authSwitch": RpcReq<
+        Did & { readonly targetProvider: string; readonly credentialId?: string },
+        { readonly ok: boolean; readonly detail?: string }
+    >;
     // workspace
     "workspace.listDirs": RpcOpt<
         { readonly instance?: string; readonly path?: string; readonly includeHidden?: boolean },

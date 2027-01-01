@@ -55,3 +55,8 @@ export function buildTerminalWsUrl(
     if (params.generation !== undefined) qs.set("generation", String(params.generation));
     return resolveWsUrl(endpoint.baseUrl, `/ws/terminal?${qs.toString()}`, endpoint.basePath);
 }
+
+export function buildAuthTerminalWsUrl(endpoint: EndpointConfig, flowId: string): string {
+    const qs = new URLSearchParams({ flowId });
+    return resolveWsUrl(endpoint.baseUrl, `/ws/auth-terminal?${qs.toString()}`, endpoint.basePath);
+}

@@ -701,10 +701,15 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
                 pickOpt(p, [], [], ["force"], { signal: ctx.signal }),
             )) ?? null,
     );
+    q("providers.authConnections", (p) =>
+        providers.listAuthConnections(rpcReqStr(p, "driverInstanceId")),
+    );
     m("providers.authStart", (p) =>
         providers.startAuth(
             rpcReqStr(p, "driverInstanceId"),
-            pickOpt(p, ["method", "apiKey"], [], []) as Parameters<ProviderDomain["startAuth"]>[1],
+            pickOpt(p, ["method", "apiKey", "targetProvider", "label"], [], []) as Parameters<
+                ProviderDomain["startAuth"]
+            >[1],
         ),
     );
     q("providers.authStatus", (p) => providers.getAuthStatus(rpcReqStr(p, "flowId")));
@@ -712,7 +717,21 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
         providers.submitAuth(rpcReqStr(p, "flowId"), rpcReqStr(p, "input")),
     );
     m("providers.authCancel", (p) => providers.cancelAuth(rpcReqStr(p, "flowId")));
-    m("providers.authLogout", (p) => providers.logoutAuth(rpcReqStr(p, "driverInstanceId")));
+    m("providers.authLogout", (p) =>
+        providers.logoutAuth(
+            rpcReqStr(p, "driverInstanceId"),
+            pickOpt(p, ["targetProvider", "credentialId"], [], []) as Parameters<
+                ProviderDomain["logoutAuth"]
+            >[1],
+        ),
+    );
+    m("providers.authSwitch", (p) =>
+        providers.switchAuthCredential(
+            rpcReqStr(p, "driverInstanceId"),
+            rpcReqStr(p, "targetProvider"),
+            rpcOptStr(p, "credentialId"),
+        ),
+    );
 
     // ─── Workspace ───────────────────────────────────────────────────────────
     q("workspace.listDirs", (p, ctx) =>

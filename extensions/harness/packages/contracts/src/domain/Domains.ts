@@ -57,10 +57,35 @@ export interface ProviderAuthFlowSnapshot {
     readonly instructions?: string;
     readonly needsCodeInput?: boolean;
     readonly supportsRedirectPaste?: boolean;
+    readonly terminalAvailable?: boolean;
     readonly outputTail?: string;
     readonly error?: string;
     readonly startedAt: string;
     readonly updatedAt: string;
+}
+
+export interface ProviderUpstreamConnection {
+    readonly id: string;
+    readonly providerId: string;
+    readonly providerName: string;
+    readonly source: "credential" | "env" | "auth_file";
+    readonly method: "api_key" | "oauth" | "env" | "other";
+    readonly label?: string;
+    readonly credentialId?: string;
+    readonly active?: boolean;
+}
+
+export interface ProviderUpstreamCatalogEntry {
+    readonly id: string;
+    readonly name: string;
+    readonly envVar?: string;
+}
+
+export interface ProviderAuthConnectionsResult {
+    readonly connections: readonly ProviderUpstreamConnection[];
+    readonly supportedProviders: readonly ProviderUpstreamCatalogEntry[];
+    readonly supportsSwitch?: boolean;
+    readonly supportsTerminalLogin?: boolean;
 }
 
 export interface DriverInstanceConfig {

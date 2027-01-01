@@ -13,6 +13,7 @@ import {
     type FavoriteModel,
     type JsonValue,
     type ProfileIsolationMode,
+    type ProviderAuthConnectionsResult,
     type ProviderAuthFlowSnapshot,
     type ProviderAuthMethod,
     type ProviderProbeResult,
@@ -38,7 +39,7 @@ import {
     resolveEffectiveProfilePath,
     type ProfilePathOptions,
 } from "./ProfileIsolation.js";
-import { ProviderAuthService } from "./ProviderAuthService.js";
+import { ProviderAuthService, type AuthTerminalSession } from "./auth/index.js";
 import { QuotaCache, type QuotaRefreshOptions } from "./QuotaCache.js";
 import {
     TextGenService,
@@ -1066,7 +1067,12 @@ export class ProviderDomain {
 
     async startAuth(
         driverInstanceId: string,
-        opts: { readonly method?: ProviderAuthMethod; readonly apiKey?: string } = {},
+        opts: {
+            readonly method?: ProviderAuthMethod;
+            readonly apiKey?: string;
+            readonly targetProvider?: string;
+            readonly label?: string;
+        } = {},
     ): Promise<ProviderAuthFlowSnapshot> {
         const instance = this.getDriverInstance(driverInstanceId);
         if (!instance) throw new Error(`Driver instance "${driverInstanceId}" not found`);
@@ -1092,8 +1098,11 @@ export class ProviderDomain {
         return this.authService.start({
             instance,
             runtimeEnv: this.resolveRuntimeEnv(instance),
+            homeDir: this.profileOpts.homeDir,
             ...(opts.method ? { method: opts.method } : {}),
             ...(opts.apiKey ? { apiKey: opts.apiKey } : {}),
+            ...(opts.targetProvider ? { targetProvider: opts.targetProvider } : {}),
+            ...(opts.label ? { label: opts.label } : {}),
             onCompleted: async () => {
                 this.notifyCredentialsChanged(driverInstanceId);
                 await this.probe(driverInstanceId).catch(() => {});
@@ -1101,6 +1110,41 @@ export class ProviderDomain {
                 await this.refreshModels(driverInstanceId).catch(() => {});
             },
         });
+    }
+
+    async listAuthConnections(driverInstanceId: string): Promise<ProviderAuthConnectionsResult> {
+        const instance = this.getDriverInstance(driverInstanceId);
+        if (!instance) throw new Error(`Driver instance "${driverInstanceId}" not found`);
+        return this.authService.listConnections(
+            instance,
+            this.resolveRuntimeEnv(instance),
+            this.profileOpts.homeDir,
+        );
+    }
+
+    getAuthTerminalSession(flowId: string): AuthTerminalSession | undefined {
+        return this.authService.getTerminalSession(flowId);
+    }
+
+    async switchAuthCredential(
+        driverInstanceId: string,
+        targetProvider: string,
+        credentialId?: string,
+    ): Promise<{ readonly ok: boolean; readonly detail?: string }> {
+        const instance = this.getDriverInstance(driverInstanceId);
+        if (!instance) throw new Error(`Driver instance "${driverInstanceId}" not found`);
+        const res = await this.authService.switchCredential(
+            instance,
+            this.resolveRuntimeEnv(instance),
+            targetProvider,
+            credentialId,
+        );
+        if (res.ok) {
+            this.notifyCredentialsChanged(driverInstanceId);
+            await this.refreshQuota(driverInstanceId, { force: true }).catch(() => {});
+            await this.refreshModels(driverInstanceId).catch(() => {});
+        }
+        return res;
     }
 
     getAuthStatus(flowId: string): ProviderAuthFlowSnapshot {
@@ -1119,6 +1163,7 @@ export class ProviderDomain {
 
     async logoutAuth(
         driverInstanceId: string,
+        opts: { readonly targetProvider?: string; readonly credentialId?: string } = {},
     ): Promise<{ readonly ok: boolean; readonly detail?: string }> {
         const instance = this.getDriverInstance(driverInstanceId);
         if (!instance) throw new Error(`Driver instance "${driverInstanceId}" not found`);
@@ -1127,7 +1172,10 @@ export class ProviderDomain {
             await this.probe(driverInstanceId).catch(() => {});
             return { ok: true, detail: "API key cleared." };
         }
-        const res = await this.authService.logout(instance, this.resolveRuntimeEnv(instance));
+        const res = await this.authService.logout(instance, this.resolveRuntimeEnv(instance), {
+            ...opts,
+            homeDir: this.profileOpts.homeDir,
+        });
         let clearedEnvSecret = false;
         let nextEnv: Record<string, string> | null | undefined;
         if (instance.env && (instance.kind === "claude" || instance.kind === "codex")) {
@@ -1147,7 +1195,11 @@ export class ProviderDomain {
             }
         }
         this.notifyCredentialsChanged(driverInstanceId);
-        if (res.ok || clearedEnvSecret) {
+        if (
+            (res.ok || clearedEnvSecret) &&
+            instance.kind !== "opencode" &&
+            instance.kind !== "pi"
+        ) {
             this.updateDriver(driverInstanceId, {
                 ...(nextEnv !== undefined ? { env: nextEnv } : {}),
                 authStatus: "unauthenticated",
@@ -1158,6 +1210,10 @@ export class ProviderDomain {
             });
         }
         await this.probe(driverInstanceId).catch(() => {});
+        if (instance.kind === "opencode" || instance.kind === "pi") {
+            await this.refreshQuota(driverInstanceId, { force: true }).catch(() => {});
+            await this.refreshModels(driverInstanceId).catch(() => {});
+        }
         return res.ok || !clearedEnvSecret
             ? res
             : { ok: true, detail: "Cleared API key environment variables." };

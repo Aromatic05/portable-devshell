@@ -49,6 +49,7 @@ import {
     Switch,
     Tag,
 } from "../../ui/Primitives.js";
+import { MultiUpstreamAuthPanel } from "./provider/MultiUpstreamAuthPanel.js";
 
 const CAPABILITY_DEFS: readonly (readonly [
     string,
@@ -1105,303 +1106,340 @@ export function ProviderEditor({
                             </div>
                         ) : null}
 
-                        {draft.kind !== "native" && (
-                            <div className={styles.providerSection}>
-                                <div className="h-between" style={{ flexWrap: "wrap", gap: 8 }}>
-                                    <div className={styles.row} style={{ flexWrap: "wrap" }}>
-                                        <span className={styles.providerSectionTitle}>
-                                            {t("Account & Sign-In")}
-                                        </span>
-                                        {!ui.creating && active?.authIdentity?.accountKey ? (
-                                            <span
-                                                title={
-                                                    active.authIdentity.accountKey.includes("@")
-                                                        ? t("Click to show or hide account")
-                                                        : undefined
-                                                }
-                                                className={
-                                                    active.authIdentity.accountKey.includes("@") &&
-                                                    !revealEmail
-                                                        ? styles.providerBlurred
-                                                        : undefined
-                                                }
-                                                onClick={() =>
-                                                    active.authIdentity?.accountKey?.includes(
-                                                        "@",
-                                                    ) && setRevealEmail((v) => !v)
-                                                }
-                                            >
-                                                <Tag variant="emerald" mono>
-                                                    {active.authIdentity.accountKey}
-                                                </Tag>
-                                            </span>
-                                        ) : (
-                                            <span className={styles.muted}>
-                                                {canSignIn
-                                                    ? t("No verified account identity yet.")
-                                                    : t(
-                                                          "Configure provider API keys in Environment Variables or run `pi auth login <provider>` in a terminal.",
-                                                      )}
-                                            </span>
-                                        )}
-                                        {!ui.creating && active?.authIdentity?.authMethod && (
-                                            <Tag variant="blue">
-                                                {active.authIdentity.authMethod === "api_key"
-                                                    ? t("API Key")
-                                                    : t("Subscription")}
-                                            </Tag>
-                                        )}
-                                        {!ui.creating && active?.authIdentity?.plan && (
-                                            <span className={styles.muted}>
-                                                {active.authIdentity.plan}
-                                            </span>
-                                        )}
-                                    </div>
-                                    <div className={styles.row}>
-                                        {canSignIn && (
-                                            <Btn
-                                                size="xs"
-                                                variant="primary"
-                                                disabled={ui.busy === "auth" || ui.busy === "save"}
-                                                onClick={() => void startSignIn("oauth_browser")}
-                                            >
-                                                {t("Sign in")}
-                                            </Btn>
-                                        )}
-                                        {draft.kind === "codex" && (
-                                            <Btn
-                                                size="xs"
-                                                variant="ghost"
-                                                disabled={ui.busy === "auth" || ui.busy === "save"}
-                                                onClick={() => void startSignIn("device_code")}
-                                            >
-                                                {t("Device Code")}
-                                            </Btn>
-                                        )}
-                                        {(draft.kind === "codex" || draft.kind === "claude") && (
-                                            <Btn
-                                                size="xs"
-                                                variant={showApiKeyAuth ? "primary" : "ghost"}
-                                                onClick={() => setShowApiKeyAuth((prev) => !prev)}
-                                            >
-                                                {t("Use API Key")}
-                                            </Btn>
-                                        )}
-                                        {!ui.creating && active && canSignIn && (
-                                            <ConfirmButton
-                                                label={t("Sign out")}
-                                                confirmLabel={t("Confirm Sign out")}
-                                                onConfirm={() => void signOutAccount()}
-                                            />
-                                        )}
-                                    </div>
-                                </div>
+                        {(draft.kind === "opencode" || draft.kind === "pi") && (
+                            <MultiUpstreamAuthPanel
+                                driver={!ui.creating ? active : undefined}
+                                busy={ui.busy === "auth" || ui.busy === "save"}
+                                onEnsureSaved={async () => {
+                                    if (!ui.creating && !dirty && active) return active;
+                                    return saveProvider(true);
+                                }}
+                            />
+                        )}
 
-                                {showApiKeyAuth && draft.kind === "codex" && (
-                                    <div className={styles.providerInlinePanel}>
-                                        <div className={styles.row}>
-                                            <Input
-                                                type="password"
-                                                placeholder={t("Enter OpenAI API key (sk-...)...")}
-                                                value={cliApiKey}
-                                                onChange={(e) => setCliApiKey(e.target.value)}
-                                            />
-                                            <Btn
-                                                size="xs"
-                                                variant="primary"
-                                                disabled={ui.busy === "auth" || !cliApiKey.trim()}
-                                                onClick={() => {
-                                                    const key = cliApiKey.trim();
-                                                    setCliApiKey("");
-                                                    setShowApiKeyAuth(false);
-                                                    void startSignIn("api_key", key);
-                                                }}
-                                            >
-                                                {t("Apply Key")}
-                                            </Btn>
-                                        </div>
-                                    </div>
-                                )}
-
-                                {showApiKeyAuth && draft.kind === "claude" && (
-                                    <div className={styles.providerInlinePanel}>
-                                        <div className={styles.settingsGrid2}>
-                                            <Field label={t("API Key / Auth Token")}>
-                                                <Input
-                                                    type="password"
-                                                    placeholder="sk-ant-... / sk-or-..."
-                                                    value={cliApiKey}
-                                                    onChange={(e) => setCliApiKey(e.target.value)}
-                                                />
-                                            </Field>
-                                            <Field label={t("Custom Base URL (optional)")}>
-                                                <Input
-                                                    placeholder="https://openrouter.ai/api"
-                                                    value={claudeBaseUrl}
-                                                    onChange={(e) =>
-                                                        setClaudeBaseUrl(e.target.value)
+                        {draft.kind !== "native" &&
+                            draft.kind !== "opencode" &&
+                            draft.kind !== "pi" && (
+                                <div className={styles.providerSection}>
+                                    <div className="h-between" style={{ flexWrap: "wrap", gap: 8 }}>
+                                        <div className={styles.row} style={{ flexWrap: "wrap" }}>
+                                            <span className={styles.providerSectionTitle}>
+                                                {t("Account & Sign-In")}
+                                            </span>
+                                            {!ui.creating && active?.authIdentity?.accountKey ? (
+                                                <span
+                                                    title={
+                                                        active.authIdentity.accountKey.includes("@")
+                                                            ? t("Click to show or hide account")
+                                                            : undefined
                                                     }
-                                                />
-                                            </Field>
+                                                    className={
+                                                        active.authIdentity.accountKey.includes(
+                                                            "@",
+                                                        ) && !revealEmail
+                                                            ? styles.providerBlurred
+                                                            : undefined
+                                                    }
+                                                    onClick={() =>
+                                                        active.authIdentity?.accountKey?.includes(
+                                                            "@",
+                                                        ) && setRevealEmail((v) => !v)
+                                                    }
+                                                >
+                                                    <Tag variant="emerald" mono>
+                                                        {active.authIdentity.accountKey}
+                                                    </Tag>
+                                                </span>
+                                            ) : (
+                                                <span className={styles.muted}>
+                                                    {canSignIn
+                                                        ? t("No verified account identity yet.")
+                                                        : t(
+                                                              "Configure provider API keys in Environment Variables or run `pi auth login <provider>` in a terminal.",
+                                                          )}
+                                                </span>
+                                            )}
+                                            {!ui.creating && active?.authIdentity?.authMethod && (
+                                                <Tag variant="blue">
+                                                    {active.authIdentity.authMethod === "api_key"
+                                                        ? t("API Key")
+                                                        : t("Subscription")}
+                                                </Tag>
+                                            )}
+                                            {!ui.creating && active?.authIdentity?.plan && (
+                                                <span className={styles.muted}>
+                                                    {active.authIdentity.plan}
+                                                </span>
+                                            )}
                                         </div>
-                                        <div className="h-between">
-                                            <span className={styles.muted}>
-                                                {claudeBaseUrl.trim()
-                                                    ? t(
-                                                          "Sets ANTHROPIC_BASE_URL + ANTHROPIC_AUTH_TOKEN and clears ANTHROPIC_API_KEY.",
-                                                      )
-                                                    : t("Sets ANTHROPIC_API_KEY on this account.")}
-                                            </span>
-                                            <Btn
-                                                size="xs"
-                                                variant="primary"
-                                                disabled={ui.busy === "auth" || !cliApiKey.trim()}
-                                                onClick={() => void applyClaudeApiKeyAuth()}
-                                            >
-                                                {t("Apply Key")}
-                                            </Btn>
-                                        </div>
-                                    </div>
-                                )}
-
-                                {activeAuthFlow && (
-                                    <div className={styles.providerInlinePanel}>
-                                        <div className="h-between">
-                                            <Tag
-                                                variant={
-                                                    activeAuthFlow.status === "completed"
-                                                        ? "emerald"
-                                                        : activeAuthFlow.status === "failed"
-                                                          ? "amber"
-                                                          : "blue"
-                                                }
-                                            >
-                                                {formatFlowStatus(activeAuthFlow.status, t)}
-                                            </Tag>
-                                            {activeAuthFlow.status === "completed" ||
-                                            activeAuthFlow.status === "failed" ||
-                                            activeAuthFlow.status === "cancelled" ? (
+                                        <div className={styles.row}>
+                                            {canSignIn && (
+                                                <Btn
+                                                    size="xs"
+                                                    variant="primary"
+                                                    disabled={
+                                                        ui.busy === "auth" || ui.busy === "save"
+                                                    }
+                                                    onClick={() =>
+                                                        void startSignIn("oauth_browser")
+                                                    }
+                                                >
+                                                    {t("Sign in")}
+                                                </Btn>
+                                            )}
+                                            {draft.kind === "codex" && (
                                                 <Btn
                                                     size="xs"
                                                     variant="ghost"
-                                                    onClick={() => setAuthFlow(undefined)}
+                                                    disabled={
+                                                        ui.busy === "auth" || ui.busy === "save"
+                                                    }
+                                                    onClick={() => void startSignIn("device_code")}
                                                 >
-                                                    {t("Dismiss")}
+                                                    {t("Device Code")}
                                                 </Btn>
-                                            ) : (
-                                                <Btn size="xs" onClick={() => void cancelSignIn()}>
-                                                    {t("Cancel")}
+                                            )}
+                                            {(draft.kind === "codex" ||
+                                                draft.kind === "claude") && (
+                                                <Btn
+                                                    size="xs"
+                                                    variant={showApiKeyAuth ? "primary" : "ghost"}
+                                                    onClick={() =>
+                                                        setShowApiKeyAuth((prev) => !prev)
+                                                    }
+                                                >
+                                                    {t("Use API Key")}
                                                 </Btn>
+                                            )}
+                                            {!ui.creating && active && canSignIn && (
+                                                <ConfirmButton
+                                                    label={t("Sign out")}
+                                                    confirmLabel={t("Confirm Sign out")}
+                                                    onConfirm={() => void signOutAccount()}
+                                                />
                                             )}
                                         </div>
-                                        {activeAuthFlow.instructions &&
-                                            activeAuthFlow.status !== "completed" && (
-                                                <span className={styles.muted}>
-                                                    {activeAuthFlow.instructions}
-                                                </span>
-                                            )}
-                                        {activeAuthFlow.userCode &&
-                                            activeAuthFlow.status !== "completed" && (
-                                                <div className={styles.row}>
-                                                    <span className={styles.muted}>
-                                                        {t("Device Code:")}
-                                                    </span>
-                                                    <Tag variant="violet" mono>
-                                                        {activeAuthFlow.userCode}
-                                                    </Tag>
-                                                    <IconBtn
-                                                        label={t("Copy")}
-                                                        onClick={() =>
-                                                            copyText(
-                                                                "code",
-                                                                activeAuthFlow.userCode!,
-                                                            )
-                                                        }
-                                                    >
-                                                        {copiedKey === "code" ? (
-                                                            <CheckIcon size={12} />
-                                                        ) : (
-                                                            <CopyIcon size={12} />
-                                                        )}
-                                                    </IconBtn>
-                                                </div>
-                                            )}
-                                        {(activeAuthFlow.authUrl ||
-                                            activeAuthFlow.verificationUri) &&
-                                            activeAuthFlow.status !== "completed" && (
-                                                <div className={styles.row}>
-                                                    <Btn
-                                                        size="xs"
-                                                        variant="primary"
-                                                        onClick={() =>
-                                                            window.open(
-                                                                activeAuthFlow.authUrl ??
-                                                                    activeAuthFlow.verificationUri,
-                                                                "_blank",
-                                                                "noopener,noreferrer",
-                                                            )
-                                                        }
-                                                    >
-                                                        {t("Open Sign-In Page")}
-                                                    </Btn>
-                                                    <IconBtn
-                                                        label={t("Copy link")}
-                                                        onClick={() =>
-                                                            copyText(
-                                                                "url",
-                                                                (activeAuthFlow.authUrl ??
-                                                                    activeAuthFlow.verificationUri)!,
-                                                            )
-                                                        }
-                                                    >
-                                                        {copiedKey === "url" ? (
-                                                            <CheckIcon size={12} />
-                                                        ) : (
-                                                            <CopyIcon size={12} />
-                                                        )}
-                                                    </IconBtn>
-                                                </div>
-                                            )}
-                                        {activeAuthFlow.needsCodeInput &&
-                                            activeAuthFlow.status !== "completed" &&
-                                            activeAuthFlow.status !== "failed" &&
-                                            activeAuthFlow.status !== "cancelled" && (
-                                                <div className={styles.row}>
+                                    </div>
+
+                                    {showApiKeyAuth && draft.kind === "codex" && (
+                                        <div className={styles.providerInlinePanel}>
+                                            <div className={styles.row}>
+                                                <Input
+                                                    type="password"
+                                                    placeholder={t(
+                                                        "Enter OpenAI API key (sk-...)...",
+                                                    )}
+                                                    value={cliApiKey}
+                                                    onChange={(e) => setCliApiKey(e.target.value)}
+                                                />
+                                                <Btn
+                                                    size="xs"
+                                                    variant="primary"
+                                                    disabled={
+                                                        ui.busy === "auth" || !cliApiKey.trim()
+                                                    }
+                                                    onClick={() => {
+                                                        const key = cliApiKey.trim();
+                                                        setCliApiKey("");
+                                                        setShowApiKeyAuth(false);
+                                                        void startSignIn("api_key", key);
+                                                    }}
+                                                >
+                                                    {t("Apply Key")}
+                                                </Btn>
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    {showApiKeyAuth && draft.kind === "claude" && (
+                                        <div className={styles.providerInlinePanel}>
+                                            <div className={styles.settingsGrid2}>
+                                                <Field label={t("API Key / Auth Token")}>
                                                     <Input
-                                                        placeholder={t(
-                                                            "Paste auth code or http://localhost:... redirect URL",
-                                                        )}
-                                                        value={authInput}
+                                                        type="password"
+                                                        placeholder="sk-ant-... / sk-or-..."
+                                                        value={cliApiKey}
                                                         onChange={(e) =>
-                                                            setAuthInput(e.target.value)
-                                                        }
-                                                        onKeyDown={(e) =>
-                                                            e.key === "Enter" &&
-                                                            (e.preventDefault(),
-                                                            void submitAuthInput())
+                                                            setCliApiKey(e.target.value)
                                                         }
                                                     />
+                                                </Field>
+                                                <Field label={t("Custom Base URL (optional)")}>
+                                                    <Input
+                                                        placeholder="https://openrouter.ai/api"
+                                                        value={claudeBaseUrl}
+                                                        onChange={(e) =>
+                                                            setClaudeBaseUrl(e.target.value)
+                                                        }
+                                                    />
+                                                </Field>
+                                            </div>
+                                            <div className="h-between">
+                                                <span className={styles.muted}>
+                                                    {claudeBaseUrl.trim()
+                                                        ? t(
+                                                              "Sets ANTHROPIC_BASE_URL + ANTHROPIC_AUTH_TOKEN and clears ANTHROPIC_API_KEY.",
+                                                          )
+                                                        : t(
+                                                              "Sets ANTHROPIC_API_KEY on this account.",
+                                                          )}
+                                                </span>
+                                                <Btn
+                                                    size="xs"
+                                                    variant="primary"
+                                                    disabled={
+                                                        ui.busy === "auth" || !cliApiKey.trim()
+                                                    }
+                                                    onClick={() => void applyClaudeApiKeyAuth()}
+                                                >
+                                                    {t("Apply Key")}
+                                                </Btn>
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    {activeAuthFlow && (
+                                        <div className={styles.providerInlinePanel}>
+                                            <div className="h-between">
+                                                <Tag
+                                                    variant={
+                                                        activeAuthFlow.status === "completed"
+                                                            ? "emerald"
+                                                            : activeAuthFlow.status === "failed"
+                                                              ? "amber"
+                                                              : "blue"
+                                                    }
+                                                >
+                                                    {formatFlowStatus(activeAuthFlow.status, t)}
+                                                </Tag>
+                                                {activeAuthFlow.status === "completed" ||
+                                                activeAuthFlow.status === "failed" ||
+                                                activeAuthFlow.status === "cancelled" ? (
                                                     <Btn
                                                         size="xs"
-                                                        variant="primary"
-                                                        disabled={
-                                                            ui.busy === "auth" || !authInput.trim()
-                                                        }
-                                                        onClick={() => void submitAuthInput()}
+                                                        variant="ghost"
+                                                        onClick={() => setAuthFlow(undefined)}
                                                     >
-                                                        {t("Submit")}
+                                                        {t("Dismiss")}
                                                     </Btn>
+                                                ) : (
+                                                    <Btn
+                                                        size="xs"
+                                                        onClick={() => void cancelSignIn()}
+                                                    >
+                                                        {t("Cancel")}
+                                                    </Btn>
+                                                )}
+                                            </div>
+                                            {activeAuthFlow.instructions &&
+                                                activeAuthFlow.status !== "completed" && (
+                                                    <span className={styles.muted}>
+                                                        {activeAuthFlow.instructions}
+                                                    </span>
+                                                )}
+                                            {activeAuthFlow.userCode &&
+                                                activeAuthFlow.status !== "completed" && (
+                                                    <div className={styles.row}>
+                                                        <span className={styles.muted}>
+                                                            {t("Device Code:")}
+                                                        </span>
+                                                        <Tag variant="violet" mono>
+                                                            {activeAuthFlow.userCode}
+                                                        </Tag>
+                                                        <IconBtn
+                                                            label={t("Copy")}
+                                                            onClick={() =>
+                                                                copyText(
+                                                                    "code",
+                                                                    activeAuthFlow.userCode!,
+                                                                )
+                                                            }
+                                                        >
+                                                            {copiedKey === "code" ? (
+                                                                <CheckIcon size={12} />
+                                                            ) : (
+                                                                <CopyIcon size={12} />
+                                                            )}
+                                                        </IconBtn>
+                                                    </div>
+                                                )}
+                                            {(activeAuthFlow.authUrl ||
+                                                activeAuthFlow.verificationUri) &&
+                                                activeAuthFlow.status !== "completed" && (
+                                                    <div className={styles.row}>
+                                                        <Btn
+                                                            size="xs"
+                                                            variant="primary"
+                                                            onClick={() =>
+                                                                window.open(
+                                                                    activeAuthFlow.authUrl ??
+                                                                        activeAuthFlow.verificationUri,
+                                                                    "_blank",
+                                                                    "noopener,noreferrer",
+                                                                )
+                                                            }
+                                                        >
+                                                            {t("Open Sign-In Page")}
+                                                        </Btn>
+                                                        <IconBtn
+                                                            label={t("Copy link")}
+                                                            onClick={() =>
+                                                                copyText(
+                                                                    "url",
+                                                                    (activeAuthFlow.authUrl ??
+                                                                        activeAuthFlow.verificationUri)!,
+                                                                )
+                                                            }
+                                                        >
+                                                            {copiedKey === "url" ? (
+                                                                <CheckIcon size={12} />
+                                                            ) : (
+                                                                <CopyIcon size={12} />
+                                                            )}
+                                                        </IconBtn>
+                                                    </div>
+                                                )}
+                                            {activeAuthFlow.needsCodeInput &&
+                                                activeAuthFlow.status !== "completed" &&
+                                                activeAuthFlow.status !== "failed" &&
+                                                activeAuthFlow.status !== "cancelled" && (
+                                                    <div className={styles.row}>
+                                                        <Input
+                                                            placeholder={t(
+                                                                "Paste auth code or http://localhost:... redirect URL",
+                                                            )}
+                                                            value={authInput}
+                                                            onChange={(e) =>
+                                                                setAuthInput(e.target.value)
+                                                            }
+                                                            onKeyDown={(e) =>
+                                                                e.key === "Enter" &&
+                                                                (e.preventDefault(),
+                                                                void submitAuthInput())
+                                                            }
+                                                        />
+                                                        <Btn
+                                                            size="xs"
+                                                            variant="primary"
+                                                            disabled={
+                                                                ui.busy === "auth" ||
+                                                                !authInput.trim()
+                                                            }
+                                                            onClick={() => void submitAuthInput()}
+                                                        >
+                                                            {t("Submit")}
+                                                        </Btn>
+                                                    </div>
+                                                )}
+                                            {activeAuthFlow.error && (
+                                                <div className="h-field-error">
+                                                    {activeAuthFlow.error}
                                                 </div>
                                             )}
-                                        {activeAuthFlow.error && (
-                                            <div className="h-field-error">
-                                                {activeAuthFlow.error}
-                                            </div>
-                                        )}
-                                    </div>
-                                )}
-                            </div>
-                        )}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
 
                         {!ui.creating && active && active.kind !== "native" && (
                             <div className={styles.providerSection}>

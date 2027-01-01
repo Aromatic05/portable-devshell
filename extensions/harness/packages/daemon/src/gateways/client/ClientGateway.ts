@@ -634,9 +634,59 @@ export class ClientGateway {
             this.terminalWss.handleUpgrade(req, socket, head, (ws) => {
                 void this.attachTerminalSocket(ws, url);
             });
+        } else if (path === "/ws/auth-terminal") {
+            this.terminalWss.handleUpgrade(req, socket, head, (ws) => {
+                this.attachAuthTerminalSocket(ws, url);
+            });
         } else {
             rejectUpgrade(socket, 404, "Not Found");
         }
+    }
+
+    private attachAuthTerminalSocket(ws: WebSocket, url: URL): void {
+        const flowId = url.searchParams.get("flowId")?.trim();
+        if (!flowId) {
+            safeWsClose(ws, 1008, "flowId is required");
+            return;
+        }
+        const session = this.domains.providers.getAuthTerminalSession(flowId);
+        if (!session) {
+            safeWsClose(ws, 1008, "Auth terminal session not found");
+            return;
+        }
+        this.terminalClients.add(ws);
+        const detach = session.attach({
+            onData: (chunk) => {
+                safeWsSend(ws, JSON.stringify({ type: "data", data: chunk.toString("utf8") }));
+            },
+            onExit: (code) => {
+                safeWsSend(ws, JSON.stringify({ type: "exit", code }));
+                safeWsClose(ws, 1000, "auth terminal exited");
+            },
+        });
+        const cleanup = () => {
+            this.terminalClients.delete(ws);
+            detach();
+        };
+        ws.on("close", cleanup);
+        ws.on("error", cleanup);
+        ws.on("message", (raw) => {
+            let msg: Record<string, unknown>;
+            try {
+                msg = JSON.parse(decodeWsData(raw)) as Record<string, unknown>;
+            } catch {
+                return;
+            }
+            if (msg.type === "input" && typeof msg.data === "string") {
+                session.write(msg.data);
+            } else if (
+                msg.type === "resize" &&
+                typeof msg.cols === "number" &&
+                typeof msg.rows === "number"
+            ) {
+                session.resize(msg.cols, msg.rows);
+            }
+        });
     }
 
     private attachRpcSocket(ws: WebSocket): void {
