@@ -13,9 +13,23 @@ import {
     useI18n,
 } from "../../context/HarnessContext.js";
 import { resolveTerminalWsUrl } from "../../lib/endpoint.js";
+import {
+    MAX_QUOTE_CHARS,
+    countLines,
+    focusComposerInput,
+    formatFencedQuote,
+} from "../../lib/quote.js";
 import { resolveTheme } from "../../lib/theme.js";
 import styles from "../../styles/Inspector.module.css";
-import { PlusIcon, RefreshIcon, StopIcon, TerminalIcon, TrashIcon, XIcon } from "../ui/Icons.js";
+import {
+    PlusIcon,
+    QuoteIcon,
+    RefreshIcon,
+    StopIcon,
+    TerminalIcon,
+    TrashIcon,
+    XIcon,
+} from "../ui/Icons.js";
 import { IconBtn, type BadgeVariant } from "../ui/Primitives.js";
 
 type TermConnState = "connecting" | "connected" | "unavailable" | "closed";
@@ -119,8 +133,8 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
     readonly visible: boolean;
     readonly onClose?: () => void;
 }) {
-    const { endpoint } = useHarnessClient();
-    const { project, worktreePath, resolvedTheme } = useHarnessSelector((s) => {
+    const { client, endpoint, notify } = useHarnessClient();
+    const { project, worktreePath, resolvedTheme, activeThreadId } = useHarnessSelector((s) => {
         const sess = s.server.sessions[sessionId];
         const thr =
             (threadId ? s.server.threads[threadId] : undefined) ??
@@ -129,9 +143,14 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
             project: sess ? s.server.projects[sess.projectId] : undefined,
             worktreePath: thr?.workspaceOverride?.path,
             resolvedTheme: resolveTheme(s.server.settings.theme),
+            activeThreadId: thr?.id ?? threadId ?? sess?.activeThreadId,
         };
     }, shallowEqual);
     const { t } = useI18n();
+    const [selectionInfo, setSelectionInfo] = useState<{
+        readonly text: string;
+        readonly lines: number;
+    } | null>(null);
 
     const hostRef = useRef<HTMLDivElement | null>(null);
     const termRef = useRef<Terminal | null>(null);
@@ -260,6 +279,19 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
 
         const dataSub = term.onData((data) => sendWs({ type: "input", data }));
         const resizeSub = term.onResize(({ cols, rows }) => emitResize(cols, rows));
+        const selSub = term.onSelectionChange(() => {
+            if (disposed) return;
+            const trimmed = term.getSelection().trim();
+            if (!trimmed) {
+                setSelectionInfo((prev) => (prev === null ? prev : null));
+                return;
+            }
+            const text =
+                trimmed.length > MAX_QUOTE_CHARS + 1
+                    ? trimmed.slice(0, MAX_QUOTE_CHARS + 1)
+                    : trimmed;
+            setSelectionInfo({ text, lines: countLines(trimmed) });
+        });
         const ro = new ResizeObserver(scheduleResize);
         ro.observe(host);
         sendResize();
@@ -272,11 +304,13 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
             disposed = true;
             if (rafId !== undefined) window.cancelAnimationFrame(rafId);
             ro.disconnect();
+            selSub.dispose();
             resizeSub.dispose();
             dataSub.dispose();
             term.dispose();
             termRef.current = null;
             fitRef.current = null;
+            setSelectionInfo(null);
         };
     }, [emitResize, sendResize, sendWs, sessionId]);
 
@@ -465,6 +499,22 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
         return () => window.cancelAnimationFrame(raf);
     }, [visible, sendResize, onClose, connectWs]);
 
+    const handleQuoteSelection = useCallback(() => {
+        if (!selectionInfo || !activeThreadId) return;
+        client.setDraftQuote(activeThreadId, {
+            itemId: `terminal:${Date.now()}`,
+            source: t("Terminal"),
+            text: formatFencedQuote(selectionInfo.text),
+        });
+        termRef.current?.clearSelection();
+        setSelectionInfo(null);
+        window.requestAnimationFrame(() => focusComposerInput(true));
+        notify(
+            t("Quoted terminal selection ({count} lines)", { count: selectionInfo.lines }),
+            "info",
+        );
+    }, [activeThreadId, client, notify, selectionInfo, t]);
+
     const effectiveCwd = worktreePath ?? project?.path;
     const cwdLabel = effectiveCwd ? `${project?.instance ?? "local"}:${effectiveCwd}` : undefined;
 
@@ -493,6 +543,20 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
                     )}
                 </div>
                 <div className={styles.inlineActions}>
+                    {selectionInfo && activeThreadId && (
+                        <button
+                            type="button"
+                            className="h-btn h-btn-secondary h-btn-xs"
+                            data-testid="terminal-quote-btn"
+                            aria-label={t("Quote to Chat")}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={handleQuoteSelection}
+                        >
+                            <QuoteIcon size={11} />
+                            <span>{t("Quote to Chat")}</span>
+                            <span className={styles.quoteLineBadge}>{selectionInfo.lines}L</span>
+                        </button>
+                    )}
                     <button
                         ref={ctrlCRef}
                         type="button"

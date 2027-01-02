@@ -12,7 +12,8 @@ import {
 import type { ChangeBus } from "../../base/index.js";
 import type { ProviderDomain } from "../provider/ProviderDomain.js";
 import type { WorkspaceDomain } from "../workspace/WorkspaceDomain.js";
-import { buildContextHandoff } from "./ContextHandoff.js";
+import type { BackgroundPrewarm } from "./BackgroundPrewarm.js";
+import { buildContextHandoff, findLastFinalizedSeq } from "./ContextHandoff.js";
 import type { LiveRegistry } from "./LiveRegistry.js";
 import {
     ev,
@@ -37,6 +38,7 @@ export interface EraHandoffDeps {
     readonly providers: ProviderDomain;
     readonly liveRegistry: LiveRegistry;
     readonly workspace?: WorkspaceDomain;
+    readonly prewarm?: BackgroundPrewarm;
     readonly resolveDriverInstance: (preferredId?: string) => DriverInstanceConfig;
     readonly collectHandoffNotes: (
         project: Project,
@@ -57,7 +59,7 @@ export class EraHandoffController {
         readonly handoff?: ContextHandoff;
         readonly summary: string;
     }> {
-        const { s, bus, providers, liveRegistry } = this.deps;
+        const { s, bus, liveRegistry } = this.deps;
 
         // P1-3: Serialize against active turns / overlapping compact or rollback under threadMutex
         const { thread, live, compactFn } = await liveRegistry.threadMutex.run(
@@ -112,18 +114,13 @@ export class EraHandoffController {
                 };
             }
 
-            const handoff = await buildContextHandoff({
-                store: s.store,
-                providers,
-                project,
+            const handoff = await this.resolveHandoff(
+                thread,
                 session,
-                fromThread: thread,
-                fromPath: s.resolveThreadPath(thread.id),
-                reason: "compact",
-                handoffNotes: await this.deps.collectHandoffNotes(project, session, thread),
-                ...(opts.signal ? { signal: opts.signal } : {}),
-                now: s.nowIso(),
-            });
+                project,
+                "compact",
+                opts.signal,
+            );
             const updated = this.recordCompactionInTx(thread, handoff.summary, tokensBefore, {
                 resetSession: true,
                 nextContext: null,
@@ -146,25 +143,14 @@ export class EraHandoffController {
         reason: ContextHandoffReason = "overflow",
         opts: { readonly signal?: AbortSignal } = {},
     ): Promise<EraHandoffResult> {
-        const { s, providers, liveRegistry } = this.deps;
+        const { s, liveRegistry } = this.deps;
         const thread = s.requireThread(threadId);
         const session = s.requireSession(thread.sessionId);
         if (thread.role !== "main" || session.activeThreadId !== thread.id) {
             throw new Error(`Era handoff requires the active main thread (got "${threadId}")`);
         }
         const project = s.requireProject(session.projectId);
-        const handoff = await buildContextHandoff({
-            store: s.store,
-            providers,
-            project,
-            session,
-            fromThread: thread,
-            fromPath: s.resolveThreadPath(thread.id),
-            reason,
-            handoffNotes: await this.deps.collectHandoffNotes(project, session, thread),
-            ...(opts.signal ? { signal: opts.signal } : {}),
-            now: s.nowIso(),
-        });
+        const handoff = await this.resolveHandoff(thread, session, project, reason, opts.signal);
 
         const result = await this.executeEraHandoffTx({
             sessionId: session.id,
@@ -184,24 +170,14 @@ export class EraHandoffController {
     }
 
     async materializePendingSwitch(sessionId: string): Promise<EraHandoffResult | undefined> {
-        const { s, providers, liveRegistry } = this.deps;
+        const { s, liveRegistry } = this.deps;
         const session = s.getSession(sessionId);
         if (!session?.pendingSwitch || !session.activeThreadId) return undefined;
         const oldMain = s.getThread(session.activeThreadId);
         if (!oldMain) return undefined;
         const project = s.requireProject(session.projectId);
 
-        const handoff = await buildContextHandoff({
-            store: s.store,
-            providers,
-            project,
-            session,
-            fromThread: oldMain,
-            fromPath: s.resolveThreadPath(oldMain.id),
-            reason: "driver_switch",
-            handoffNotes: await this.deps.collectHandoffNotes(project, session, oldMain),
-            now: s.nowIso(),
-        });
+        const handoff = await this.resolveHandoff(oldMain, session, project, "driver_switch");
 
         const result = await this.executeEraHandoffTx({
             sessionId,
@@ -340,6 +316,7 @@ export class EraHandoffController {
                 const oldThread = s.getThread(oldMain.id)!;
                 const newThread = s.getThread(newThreadId)!;
                 const freshSession = s.getSession(params.sessionId)!;
+                this.deps.prewarm?.invalidate(oldMain.id);
 
                 return {
                     result: {
@@ -578,6 +555,7 @@ export class EraHandoffController {
             });
 
             if (live && !nativeRolledBack) live.needsHandleReset = true;
+            this.deps.prewarm?.invalidate(threadId);
             return updated;
         } finally {
             await liveRegistry.threadMutex.run(threadId, async () => {
@@ -586,6 +564,33 @@ export class EraHandoffController {
                 }
             });
         }
+    }
+
+    private async resolveHandoff(
+        thread: Thread,
+        session: Session,
+        project: Project,
+        reason: ContextHandoffReason,
+        signal?: AbortSignal,
+    ): Promise<ContextHandoff> {
+        const { s, providers, prewarm } = this.deps;
+        if (prewarm) {
+            const seq = findLastFinalizedSeq(s.store, thread.id);
+            const hit = await prewarm.consume(thread.id, seq, reason, signal);
+            if (hit) return hit;
+        }
+        return buildContextHandoff({
+            store: s.store,
+            providers,
+            project,
+            session,
+            fromThread: thread,
+            fromPath: s.resolveThreadPath(thread.id),
+            reason,
+            handoffNotes: await this.deps.collectHandoffNotes(project, session, thread),
+            ...(signal ? { signal } : {}),
+            now: s.nowIso(),
+        });
     }
 
     private recordCompactionInTx(
@@ -599,6 +604,7 @@ export class EraHandoffController {
         },
     ): Thread {
         const { s } = this.deps;
+        this.deps.prewarm?.invalidate(thread.id);
         const now = s.nowIso();
         return s.commitEvents(() => {
             const compItem: CompactionItem = {

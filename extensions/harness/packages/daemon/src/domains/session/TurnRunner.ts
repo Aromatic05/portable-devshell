@@ -28,6 +28,7 @@ import {
 import type { ChangeBus, DomainEventSpec } from "../../base/index.js";
 import type { AllocateMcpScopeInput, McpGateway } from "../../gateways/mcp/McpGateway.js";
 import type { WorkspaceDomain } from "../workspace/WorkspaceDomain.js";
+import type { BackgroundPrewarm } from "./BackgroundPrewarm.js";
 import type { ContextPolicyConfig } from "./ContextHandoff.js";
 import type { EraHandoffResult } from "./EraHandoff.js";
 import type { LiveRegistry } from "./LiveRegistry.js";
@@ -53,6 +54,7 @@ export interface TurnRunnerDeps {
     readonly liveRegistry: LiveRegistry;
     readonly projectedSync: ProjectedSync;
     readonly workspace?: WorkspaceDomain;
+    readonly prewarm?: BackgroundPrewarm;
     readonly getContextPolicy: () => ContextPolicyConfig;
     readonly resolveModelContextWindow: (
         driverInstanceId: string,
@@ -380,6 +382,7 @@ export class TurnRunner {
             if (committed.kind === "idempotent") return committed;
 
             liveRegistry.setBusy(threadId, "turn");
+            this.deps.prewarm?.invalidate(threadId);
             live.activeTurnId = committed.turn.id;
             live.activeAbort = abortController;
             live.activeToolIds.clear();
@@ -1090,11 +1093,11 @@ export class TurnRunner {
                         ? compactObject({
                               window:
                                   latestUsage.contextWindow ??
-                                  cur.context?.window ??
                                   this.deps.resolveModelContextWindow(
                                       cur.driverInstanceId,
                                       cur.model,
-                                  ),
+                                  ) ??
+                                  cur.context?.window,
                               inputTokens: latestUsage.inputTokens,
                               cachedTokens: latestUsage.cachedTokens,
                               cacheExpiresAt:
@@ -1149,12 +1152,16 @@ export class TurnRunner {
                 lastFinalizedAssistantText,
             );
         }
-        if (!drained && outcome.status === "completed")
+        if (!drained && outcome.status === "completed") {
+            const fresh = s.getThread(threadId);
+            if (fresh) this.deps.prewarm?.maybeSchedule(fresh);
             await this.deps.maybeWakeLiveParent(threadId);
+        }
         return settledTurn;
     }
 
     private persistItem(item: StepItem): void {
+        this.deps.prewarm?.invalidate(item.threadId);
         this.deps.s.commitEvents(() => {
             const { item: saved, event } = this.deps.s.appendItemInTx(item);
             return { result: saved, events: [event] };

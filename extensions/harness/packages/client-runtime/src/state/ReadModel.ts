@@ -571,7 +571,9 @@ export function selectVisibleModels(
 export const selectDraftCanSend = (draft: ThreadDraft | undefined): boolean =>
     Boolean(draft) &&
     !draft!.attachments.some((a) => a.uploadStatus === "uploading") &&
-    (draft!.text.trim().length > 0 || draft!.attachments.some((a) => a.uploadStatus === "ready"));
+    (draft!.text.trim().length > 0 ||
+        Boolean(draft!.quote?.text.trim()) ||
+        draft!.attachments.some((a) => a.uploadStatus === "ready"));
 
 /** Groups sessions by project with pinned / unread / snoozed inbox metadata. */
 export function selectGroupedSessions(

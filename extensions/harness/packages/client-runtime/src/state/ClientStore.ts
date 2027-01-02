@@ -102,6 +102,7 @@ export interface DraftQuote {
     readonly itemId: string;
     readonly text: string;
     readonly author?: "user" | "assistant";
+    readonly source?: string;
 }
 
 export interface ThreadDraft {

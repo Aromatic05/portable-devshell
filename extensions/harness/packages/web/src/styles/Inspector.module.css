@@ -674,6 +674,14 @@
     background: var(--accent-amber-soft);
     border-bottom: 1px solid var(--accent-amber-border);
 }
+.quoteLineBadge {
+    padding: 0 4px;
+    border-radius: var(--radius-xs);
+    background: var(--accent-blue-soft);
+    color: var(--accent-blue-text);
+    font: 500 10px var(--font-mono);
+    font-variant-numeric: tabular-nums;
+}
 .terminalScriptsLabel {
     font-size: 11px;
     color: var(--text-muted);
