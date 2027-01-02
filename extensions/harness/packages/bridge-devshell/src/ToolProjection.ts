@@ -5,7 +5,6 @@ import { InstanceAccessDeniedError } from "./Errors.js";
 
 export const BRIDGE_TOOL_PREFIX = "ds_";
 export const BRIDGE_INSTANCE_LIST_TOOL = "ds_instance_list";
-export const BRIDGE_CODE_EVAL_TOOL = "ds_code_eval";
 
 export interface DevShellInstanceInfo {
     readonly name: string;

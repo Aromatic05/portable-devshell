@@ -119,11 +119,8 @@ export async function killProcessGroup(child: ManagedProcess, graceMs = 1500): P
             try {
                 process.kill(-pid, sig);
                 return;
-            } catch (err) {
-                const code = (err as NodeJS.ErrnoException | undefined)?.code;
-                if (code !== "ESRCH" && code !== "EPERM") {
-                    // Fall through to direct child.kill below
-                }
+            } catch {
+                // Fall through to direct child.kill below
             }
         }
         try {
@@ -191,7 +188,7 @@ export class StdioJsonRpcClient {
         child.stdout.setEncoding("utf8");
         child.stdout.on("data", (chunk: string) => this.splitter.push(chunk));
         child.stdout.on("end", () => this.splitter.flush());
-        child.on("exit", (code, signal) => {
+        child.on("close", (code, signal) => {
             this.splitter.flush();
             this.failAll(
                 new DriverError(
@@ -228,7 +225,15 @@ export class StdioJsonRpcClient {
 
     sendNotification(method: string, params?: unknown): void {
         if (this.closed) return;
-        this.writeFrame({ jsonrpc: "2.0", method, ...(params !== undefined ? { params } : {}) });
+        try {
+            this.writeFrame({
+                jsonrpc: "2.0",
+                method,
+                ...(params !== undefined ? { params } : {}),
+            });
+        } catch {
+            // Ignore closed/destroyed stdin on fire-and-forget notifications
+        }
     }
 
     request<T = unknown>(

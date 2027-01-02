@@ -1,5 +1,3 @@
-import { createInterface } from "node:readline";
-
 import type {
     ApprovalProfile,
     ReasoningEffort,
@@ -9,17 +7,20 @@ import {
     asBoolean,
     asNumber,
     asString,
+    attachLineSplitter,
     attachStderrTail,
+    buildErrorTurnOutcome,
+    composeTurnPrompt,
     DriverError,
+    emitTruncatedToolResult,
     isRecord,
-    killProcessGroup,
+    type LineSplitter,
     type ManagedProcess,
-    normalizeDriverError,
     pickRecord,
     pickString,
+    shutdownManagedProcess,
     spawnProcessGroup,
     toJsonValue,
-    truncateOutputHeadTail,
     TurnTimingTracker,
     type DriverEventSink,
     type DriverOpenOptions,
@@ -61,6 +62,7 @@ export class PiHandle implements HarnessHandle {
     externalSessionId?: string;
 
     private readonly child: ManagedProcess;
+    private readonly stdoutSplitter: LineSplitter;
     private readonly getStderrTail: () => string;
     private readonly pending = new Map<string, PendingRpc>();
     private nextReqId = 1;
@@ -68,6 +70,7 @@ export class PiHandle implements HarnessHandle {
     private model?: string;
     private reasoningEffort?: ReasoningEffort;
     private activeTurn?: ActiveTurn;
+    private exited = false;
     private closed = false;
 
     private constructor(
@@ -80,24 +83,34 @@ export class PiHandle implements HarnessHandle {
         this.externalSessionId = options.externalSessionId;
         this.getStderrTail = attachStderrTail(child.stderr);
 
-        const rl = createInterface({ input: child.stdout });
-        rl.on("line", (line) => this.handleLine(line));
-        child.on("exit", (code, sig) => {
-            const msg = `pi exited (${code !== null ? `code ${code}` : `signal ${sig ?? "unknown"}`})`;
-            const err = new DriverError("driver.process_exited", msg);
-            for (const p of this.pending.values()) {
-                if (p.timer) clearTimeout(p.timer);
-                p.reject(err);
-            }
-            this.pending.clear();
-            if (this.activeTurn && !this.activeTurn.settled) {
-                this.activeTurn.settled = true;
-                this.activeTurn.resolveDone({
-                    aborted: this.activeTurn.abortCtrl.signal.aborted,
-                    error: msg,
-                });
-            }
-        });
+        this.stdoutSplitter = attachLineSplitter(child.stdout, (line) => this.handleLine(line));
+        child.once("error", (err) => this.onProcessExit(null, null, err));
+        child.once("close", (code, sig) => this.onProcessExit(code, sig));
+    }
+
+    private onProcessExit(code: number | null, sig: NodeJS.Signals | null, err?: Error): void {
+        if (this.exited) return;
+        this.exited = true;
+        if (!err) this.stdoutSplitter.flush();
+        const msg = err
+            ? `pi process error: ${err.message}`
+            : `pi exited (${code !== null ? `code ${code}` : `signal ${sig ?? "unknown"}`})`;
+        const driverErr = new DriverError(
+            err ? "driver.process_error" : "driver.process_exited",
+            msg,
+        );
+        for (const p of this.pending.values()) {
+            if (p.timer) clearTimeout(p.timer);
+            p.reject(driverErr);
+        }
+        this.pending.clear();
+        if (this.activeTurn && !this.activeTurn.settled) {
+            this.activeTurn.settled = true;
+            this.activeTurn.resolveDone({
+                aborted: this.activeTurn.abortCtrl.signal.aborted,
+                error: msg,
+            });
+        }
     }
 
     static async open(options: DriverOpenOptions): Promise<PiHandle> {
@@ -282,14 +295,11 @@ export class PiHandle implements HarnessHandle {
             turn.activeTools.delete(callId);
             if (turn.activeTools.size === 0) turn.timing.onToolEnd();
             const rawOut = formatPiToolResult(msg.result);
-            const trunc = rawOut !== undefined ? truncateOutputHeadTail(rawOut, 16_000) : undefined;
-            turn.sink.onToolResult({
+            emitTruncatedToolResult(turn.sink, {
                 callId,
                 toolName,
-                ...(trunc ? { output: trunc.text } : {}),
-                ...(trunc?.truncated ? { truncated: true } : {}),
-                ...(trunc?.artifactPath ? { artifactPath: trunc.artifactPath } : {}),
-                ...(msg.isError === true ? { isError: true } : {}),
+                rawOutput: rawOut,
+                isError: msg.isError === true,
             });
             return;
         }
@@ -418,16 +428,16 @@ export class PiHandle implements HarnessHandle {
             }
 
             const { images, extraNotes } = buildPiImages(input.attachments);
-            const parts: string[] = [];
-            if (input.handoff?.summary) parts.push(`[Context Handoff]\n${input.handoff.summary}`);
-            parts.push(input.prompt);
-            if (extraNotes.length > 0) parts.push(extraNotes.join("\n"));
+            const message = composeTurnPrompt(input, {
+                staticSystemInstructions: this.options.systemInstructions,
+                trailingNotes: extraNotes,
+            });
 
             sink.onStartupPhase?.("waiting_model");
             await this.sendCommand(
                 "prompt",
                 {
-                    message: parts.filter(Boolean).join("\n\n"),
+                    message,
                     ...(images.length > 0 ? { images } : {}),
                 },
                 30_000,
@@ -459,21 +469,13 @@ export class PiHandle implements HarnessHandle {
                 timing: turn.timing.finish(),
             };
         } catch (err) {
-            const norm = normalizeDriverError(err);
-            const isAborted =
-                abortCtrl.signal.aborted || signal.aborted || norm.code === "driver.aborted";
-            const stderr = this.getStderrTail().trim();
-            const errMsg =
-                stderr && norm.code === "driver.process_exited"
-                    ? `${norm.message}: ${stderr.slice(-500)}`
-                    : norm.message;
-            return {
-                status: isAborted ? "aborted" : "failed",
+            return buildErrorTurnOutcome(err, {
+                aborted: abortCtrl.signal.aborted || signal.aborted,
                 externalSessionId: this.externalSessionId,
-                ...(turn.usage ? { usage: turn.usage } : {}),
-                timing: turn.timing.finish(),
-                ...(!isAborted ? { error: errMsg } : {}),
-            };
+                usage: turn.usage,
+                timing: turn.timing,
+                stderrTail: this.getStderrTail(),
+            });
         } finally {
             if (abortTimer) clearTimeout(abortTimer);
             signal.removeEventListener("abort", onSignalAbort);
@@ -538,11 +540,6 @@ export class PiHandle implements HarnessHandle {
         if (this.closed) return;
         this.closed = true;
         await this.interrupt().catch(() => undefined);
-        try {
-            this.child.stdin.end();
-        } catch {
-            // ignore
-        }
-        await killProcessGroup(this.child);
+        await shutdownManagedProcess(this.child);
     }
 }

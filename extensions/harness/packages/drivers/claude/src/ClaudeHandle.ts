@@ -8,17 +8,20 @@ import type {
     TokenUsage,
 } from "@portable-devshell/harness-contracts";
 import {
+    appendStderrTail,
+    attachLineSplitter,
     attachStderrTail,
+    composeTurnPrompt,
     DriverError,
+    emitTruncatedToolResult,
     isRecord,
-    killProcessGroup,
-    LineSplitter,
+    type LineSplitter,
     type ManagedProcess,
     pickString,
     raceInteraction,
+    shutdownManagedProcess,
     spawnProcessGroup,
     toJsonValue,
-    truncateOutputHeadTail,
     TurnTimingTracker,
     type DriverEventSink,
     type DriverOpenOptions,
@@ -30,7 +33,6 @@ import {
 
 import {
     BASE_STREAM_ARGS,
-    buildProbeEnv,
     CLAUDE_STRICT_DISALLOWED,
     CLAUDE_STRICT_TOOLS,
     ClaudePlanTracker,
@@ -43,7 +45,7 @@ import {
     mapPermissionMode,
     parseClaudeStreamLine,
     prepareUserPayload,
-    PROBE_ARGS,
+    runClaudeProbe,
     type ClaudeControlRequest,
 } from "./ClaudeProtocol.js";
 import { ClaudeSubagentTracker, readClaudeSubagentTranscript } from "./ClaudeSubagents.js";
@@ -106,10 +108,7 @@ export class ClaudeHandle implements HarnessHandle {
         this.approvalProfile = options.approvalProfile;
         this.externalSessionId = options.externalSessionId;
 
-        this.stdoutSplitter = new LineSplitter((line) => this.handleLine(line));
-        child.stdout.setEncoding("utf8");
-        child.stdout.on("data", (chunk: string) => this.stdoutSplitter.push(chunk));
-        child.stdout.on("end", () => this.stdoutSplitter.flush());
+        this.stdoutSplitter = attachLineSplitter(child.stdout, (line) => this.handleLine(line));
         this.getStderrTail = attachStderrTail(child.stderr);
 
         child.stdin.on("error", () => undefined);
@@ -198,14 +197,8 @@ export class ClaudeHandle implements HarnessHandle {
             return { status: "aborted", externalSessionId: this.externalSessionId };
         }
 
-        // P2-7: respect per-turn input.systemInstructions when provided
-        const promptParts: string[] = [];
-        if (input.systemInstructions?.trim()) promptParts.push(input.systemInstructions.trim());
-        if (input.turnContext?.trim()) promptParts.push(input.turnContext.trim());
-        if (input.handoff?.summary) promptParts.push(`[Context Handoff]\n${input.handoff.summary}`);
-        promptParts.push(input.prompt);
         const payload = prepareUserPayload(
-            promptParts.filter(Boolean).join("\n\n"),
+            composeTurnPrompt(input, { staticSystemInstructions: this.options.systemInstructions }),
             input.attachments,
         );
 
@@ -345,63 +338,30 @@ export class ClaudeHandle implements HarnessHandle {
     async fork(): Promise<{ externalSessionId: string } | undefined> {
         const sid = this.externalSessionId;
         if (!sid || this.closed) return undefined;
-        const command = this.options.instanceConfig.command?.trim() || "claude";
-        const managed = await hasClaudeManagedMcpConfig();
-        const child = spawnProcessGroup({
-            command,
-            args: [
-                ...PROBE_ARGS,
-                "--resume",
-                sid,
-                "--fork-session",
-                ...(managed ? [] : ["--strict-mcp-config"]),
-            ],
+        const nextId = await runClaudeProbe<string | undefined>({
+            command: this.options.instanceConfig.command?.trim() || "claude",
+            env: this.env,
             cwd: this.options.cwd || process.cwd(),
-            env: buildProbeEnv(this.env),
-        });
-        return new Promise((resolve) => {
-            let settled = false;
-            const done = (nextId?: string) => {
-                if (settled) return;
-                settled = true;
-                clearTimeout(timer);
-                void killProcessGroup(child);
-                resolve(nextId && nextId !== sid ? { externalSessionId: nextId } : undefined);
-            };
-            const timer = setTimeout(() => done(undefined), 15_000);
-            timer.unref?.();
-            const splitter = new LineSplitter((line) => {
-                if (settled) return;
-                const ev = parseClaudeStreamLine(line, this.model);
-                if (ev?.kind === "init" && ev.sessionId && ev.sessionId !== sid) {
-                    return done(ev.sessionId);
+            extraArgs: ["--resume", sid, "--fork-session"],
+            initRequestId: "fork-init-1",
+            model: this.model,
+            fallback: undefined,
+            onEvent: (ev, { child, finish }) => {
+                if (ev.kind === "init" && ev.sessionId && ev.sessionId !== sid) {
+                    return finish(ev.sessionId);
                 }
-                if (ev?.kind === "control_response" && ev.requestId === "fork-init-1") {
+                if (ev.kind === "control_response" && ev.requestId === "fork-init-1") {
                     const next = ev.response
                         ? pickString(ev.response, "session_id", "sessionId")
                         : undefined;
-                    if (next && next !== sid) return done(next);
-                    if (ev.subtype === "error") return done(undefined);
+                    if (next && next !== sid) return finish(next);
+                    if (ev.subtype === "error") return finish(undefined);
                     child.stdin.end();
                 }
-                if (ev?.kind === "result") return done(ev.isError ? undefined : ev.sessionId);
-            });
-            child.stdout.setEncoding("utf8");
-            child.stdout.on("data", (chunk: string) => splitter.push(chunk));
-            child.stdout.on("end", () => splitter.flush());
-            child.once("error", () => done(undefined));
-            child.once("close", () => {
-                splitter.flush();
-                done(undefined);
-            });
-            try {
-                child.stdin.write(
-                    formatClaudeControlRequest("fork-init-1", { subtype: "initialize" }),
-                );
-            } catch {
-                done(undefined);
-            }
+                if (ev.kind === "result") return finish(ev.isError ? undefined : ev.sessionId);
+            },
         });
+        return nextId && nextId !== sid ? { externalSessionId: nextId } : undefined;
     }
 
     watchNativeSubagents(onSnapshot: (nodes: readonly NativeSubagentSnapshot[]) => void): {
@@ -429,12 +389,7 @@ export class ClaudeHandle implements HarnessHandle {
         this.closed = true;
         this.activeCompact?.onExit();
         if (this.activeTurn) this.finishTurn(this.activeTurn, "aborted");
-        try {
-            this.child.stdin.end();
-        } catch {
-            // ignore
-        }
-        await killProcessGroup(this.child);
+        await shutdownManagedProcess(this.child);
         if (this.mcpDir)
             await rm(this.mcpDir, { recursive: true, force: true }).catch(() => undefined);
     }
@@ -481,12 +436,12 @@ export class ClaudeHandle implements HarnessHandle {
             this.finishTurn(turn, "aborted");
             return;
         }
-        const stderr = this.getStderrTail().trim();
         const detail =
             err?.message ??
-            (stderr
-                ? `Claude exited (code=${code ?? "null"}, signal=${sig ?? "null"}): ${stderr.slice(-500)}`
-                : `Claude exited (code=${code ?? "null"}, signal=${sig ?? "null"})`);
+            appendStderrTail(
+                `Claude exited (code=${code ?? "null"}, signal=${sig ?? "null"})`,
+                this.getStderrTail(),
+            );
         this.finishTurn(turn, "failed", detail);
     }
 
@@ -588,14 +543,11 @@ export class ClaudeHandle implements HarnessHandle {
                 );
                 if (steps) turn.sink.onPlanUpdate?.(steps);
                 this.subagents.markAgentToolEnded(tr.toolUseId, tr.isError, tr.content);
-                const trunc = truncateOutputHeadTail(tr.content, 16_000);
-                turn.sink.onToolResult({
+                emitTruncatedToolResult(turn.sink, {
                     callId: tr.toolUseId,
                     toolName,
-                    output: trunc.text,
-                    ...(trunc.truncated ? { truncated: true } : {}),
-                    ...(trunc.artifactPath ? { artifactPath: trunc.artifactPath } : {}),
-                    ...(tr.isError ? { isError: true } : {}),
+                    rawOutput: tr.content,
+                    isError: tr.isError,
                 });
             }
             return;

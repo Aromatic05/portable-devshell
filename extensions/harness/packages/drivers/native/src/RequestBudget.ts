@@ -200,16 +200,21 @@ export function fitMessagesToBudget(input: BudgetFitInput): BudgetFitResult {
         };
     }
 
-    // Phase 1: Evict oldest complete historical units down to hysteresis watermark (keeps subsequent steps KV-Cache stable)
+    // Phase 1: Evict oldest complete historical units down to hysteresis watermark,
+    // advancing past any leading non-user units so the compiled conversation starts with a user turn.
     const targetAfterEviction = Math.floor(budgetTokens * EVICTION_HYSTERESIS_RATIO);
     let dropUnits = 0;
-    while (dropUnits < units.length && totalTokens > targetAfterEviction) {
-        historyTokens -= units[dropUnits].tokens;
+    while (
+        dropUnits < units.length &&
+        (totalTokens > targetAfterEviction ||
+            input.messages[units[dropUnits]!.start]!.role !== "user")
+    ) {
+        historyTokens -= units[dropUnits]!.tokens;
         totalTokens = fixedTokens + historyTokens + activeTokens;
         dropUnits += 1;
     }
 
-    const keptHistoryStart = dropUnits < units.length ? units[dropUnits].start : boundary;
+    const keptHistoryStart = dropUnits < units.length ? units[dropUnits]!.start : boundary;
     const evictedCount = keptHistoryStart;
     const workingMessages: NativeMessage[] = [
         ...input.messages.slice(keptHistoryStart, boundary),
@@ -217,11 +222,11 @@ export function fitMessagesToBudget(input: BudgetFitInput): BudgetFitResult {
     ];
 
     // Phase 2: If active turn alone still exceeds budget, clip older tool outputs in the compiled copy
-    let clippedToolCount = 0;
+    const clippedToolIndices = new Set<number>();
     if (totalTokens > budgetTokens) {
         for (const secondaryCap of [2_000, 800, 400]) {
             for (let i = 0; i < workingMessages.length && totalTokens > budgetTokens; i++) {
-                const msg = workingMessages[i];
+                const msg = workingMessages[i]!;
                 if (msg.role === "tool" && msg.content.length > secondaryCap) {
                     const before = estimateMessageTokens(msg);
                     const clipped = truncateOutputHeadTail(msg.content, secondaryCap).text;
@@ -229,11 +234,12 @@ export function fitMessagesToBudget(input: BudgetFitInput): BudgetFitResult {
                     const after = estimateMessageTokens(nextMsg);
                     workingMessages[i] = nextMsg;
                     totalTokens -= Math.max(0, before - after);
-                    clippedToolCount += 1;
+                    clippedToolIndices.add(i);
                 }
             }
         }
     }
+    const clippedToolCount = clippedToolIndices.size;
 
     const compiled = input.systemMessage
         ? [input.systemMessage, ...workingMessages]

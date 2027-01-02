@@ -253,18 +253,6 @@ export class NativeContext {
         this.messages = [{ role: "user", content: `[Compacted Conversation Summary]\n\n${clean}` }];
     }
 
-    compileMessages(extraSystem?: string): readonly NativeMessage[] {
-        const out: NativeMessage[] = [];
-        const base = this.systemInstructions?.trim();
-        const extra = extraSystem?.trim();
-        const sysParts: string[] = [];
-        if (base) sysParts.push(base);
-        if (extra && extra !== base) sysParts.push(extra);
-        if (sysParts.length > 0) out.push({ role: "system", content: sysParts.join("\n\n") });
-        out.push(...this.messages);
-        return out;
-    }
-
     formatTranscriptForCompaction(): string {
         const lines: string[] = [];
         for (const msg of this.messages) {

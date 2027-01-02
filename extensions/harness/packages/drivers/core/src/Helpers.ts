@@ -1,10 +1,44 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import type { JsonValue, TurnTiming } from "@portable-devshell/harness-contracts";
+import type { JsonValue, TokenUsage, TurnTiming } from "@portable-devshell/harness-contracts";
 
-import type { DriverInteractionRequest, DriverInteractionResolution } from "./HarnessHandle.js";
-import { killProcessGroup, spawnProcessGroup } from "./ProcessGroup.js";
+import { normalizeDriverError } from "./Errors.js";
+import type {
+    DriverEventSink,
+    DriverInteractionRequest,
+    DriverInteractionResolution,
+    TurnDispatchInput,
+    TurnOutcome,
+} from "./HarnessHandle.js";
+import {
+    killProcessGroup,
+    LineSplitter,
+    type ManagedProcess,
+    spawnProcessGroup,
+    truncateOutputHeadTail,
+} from "./ProcessGroup.js";
+
+export function composeTurnPrompt(
+    input: Pick<TurnDispatchInput, "prompt" | "systemInstructions" | "turnContext" | "handoff">,
+    opts: {
+        readonly staticSystemInstructions?: string;
+        readonly includeStaticSystem?: boolean;
+        readonly trailingNotes?: readonly string[];
+    } = {},
+): string {
+    const parts: string[] = [];
+    const staticSys = opts.staticSystemInstructions?.trim();
+    const extraSys = input.systemInstructions?.trim();
+    const turnCtx = input.turnContext?.trim();
+    if (opts.includeStaticSystem && staticSys) parts.push(staticSys);
+    if (extraSys && extraSys !== staticSys) parts.push(extraSys);
+    if (turnCtx && turnCtx !== staticSys && turnCtx !== extraSys) parts.push(turnCtx);
+    if (input.handoff?.summary) parts.push(`[Context Handoff]\n${input.handoff.summary}`);
+    parts.push(input.prompt);
+    if (opts.trailingNotes?.length) parts.push(opts.trailingNotes.join("\n"));
+    return parts.filter(Boolean).join("\n\n");
+}
 
 export function isRecord(v: unknown): v is Record<string, unknown> {
     return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -214,6 +248,87 @@ export function attachStderrTail(stream: NodeJS.ReadableStream, maxBytes = 8_192
         tail = (tail + text).slice(-maxBytes);
     });
     return () => tail;
+}
+
+export function attachLineSplitter(
+    stream: NodeJS.ReadableStream,
+    onLine: (line: string) => void,
+    maxLineLength?: number,
+): LineSplitter {
+    const splitter = new LineSplitter(onLine, maxLineLength);
+    stream.setEncoding("utf8");
+    stream.on("data", (chunk: string | Buffer) => {
+        splitter.push(typeof chunk === "string" ? chunk : chunk.toString("utf8"));
+    });
+    stream.on("end", () => splitter.flush());
+    return splitter;
+}
+
+export async function shutdownManagedProcess(
+    child: ManagedProcess,
+    graceMs?: number,
+): Promise<void> {
+    try {
+        child.stdin.end();
+    } catch {
+        // ignore
+    }
+    await killProcessGroup(child, graceMs);
+}
+
+export function emitTruncatedToolResult(
+    sink: DriverEventSink,
+    input: {
+        readonly callId: string;
+        readonly toolName: string;
+        readonly rawOutput?: string;
+        readonly isError?: boolean;
+        readonly maxChars?: number;
+    },
+): void {
+    const trunc =
+        input.rawOutput !== undefined
+            ? truncateOutputHeadTail(input.rawOutput, input.maxChars ?? 16_000)
+            : undefined;
+    sink.onToolResult({
+        callId: input.callId,
+        toolName: input.toolName,
+        ...(trunc ? { output: trunc.text } : {}),
+        ...(trunc?.truncated ? { truncated: true } : {}),
+        ...(trunc?.artifactPath ? { artifactPath: trunc.artifactPath } : {}),
+        ...(input.isError ? { isError: true } : {}),
+    });
+}
+
+export function appendStderrTail(message: string, stderrTail?: string, maxChars = 500): string {
+    const trimmed = stderrTail?.trim();
+    return trimmed ? `${message}: ${trimmed.slice(-maxChars)}` : message;
+}
+
+export function buildErrorTurnOutcome(
+    err: unknown,
+    ctx: {
+        readonly aborted: boolean;
+        readonly externalSessionId?: string;
+        readonly usage?: TokenUsage;
+        readonly timing?: TurnTimingTracker;
+        readonly stderrTail?: string;
+    },
+): TurnOutcome {
+    const norm = normalizeDriverError(err);
+    const isAborted = ctx.aborted || norm.code === "driver.aborted";
+    const errMsg =
+        norm.code === "driver.process_exited"
+            ? appendStderrTail(norm.message, ctx.stderrTail)
+            : norm.message;
+    return {
+        status: isAborted ? "aborted" : "failed",
+        externalSessionId: ctx.externalSessionId,
+        ...(ctx.usage ? { usage: ctx.usage } : {}),
+        ...(ctx.timing ? { timing: ctx.timing.finish() } : {}),
+        ...(!isAborted ? { error: errMsg } : {}),
+        ...(norm.usageLimitResetAt ? { usageLimitResetAt: norm.usageLimitResetAt } : {}),
+    };
 }
 
 export function loadImageBase64(
