@@ -824,11 +824,22 @@ export type RpcNamespace<Prefix extends string, Opts = unknown> = {
             : never;
 };
 
-export const ZERO_ARG_RPC_METHODS: ReadonlySet<RpcMethodName> = new Set([
-    "sync.bootstrap",
-    "providers.listQuotas",
-    "workspace.listInstances",
-    "settings.get",
-    "settings.reset",
-    "channels.listBots",
-]);
+export type ZeroArgRpcMethod = {
+    [K in RpcMethodName]: RpcMethods[K] extends RpcNoArg<unknown> ? K : never;
+}[RpcMethodName];
+
+const ZERO_ARG_RPC_METHOD_MAP: Record<ZeroArgRpcMethod, true> = {
+    "sync.bootstrap": true,
+    "providers.listQuotas": true,
+    "workspace.listInstances": true,
+    "memory.listScopes": true,
+    "settings.get": true,
+    "settings.reset": true,
+    "channels.listBots": true,
+    "channels.listProfiles": true,
+    "channels.endpointInfo": true,
+};
+
+export const ZERO_ARG_RPC_METHODS: ReadonlySet<RpcMethodName> = new Set(
+    Object.keys(ZERO_ARG_RPC_METHOD_MAP) as ZeroArgRpcMethod[],
+);
