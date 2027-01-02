@@ -29,6 +29,7 @@ import {
     renderMarkdownCardPng,
     shouldAutoRenderCard,
 } from "../egress/MarkdownCardRenderer.js";
+import { asObj, optBool, optStr, rawStr } from "../internal/ParseUtils.js";
 
 export const CHAT_CHANNELS_SCHEMA = {
     type: "object",
@@ -190,13 +191,6 @@ export interface BotToolsHost {
 }
 
 const MAX_MEDIA_BYTES = 50 * 1024 * 1024;
-
-const asObj = (v: unknown): Record<string, unknown> | undefined =>
-    v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
-const optStr = (v: unknown): string | undefined =>
-    typeof v === "string" && v.trim() ? v.trim() : undefined;
-const rawStr = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
-const optBool = (v: unknown): boolean | undefined => (typeof v === "boolean" ? v : undefined);
 
 const okJson = (data: unknown): BotToolResult => ({
     output: JSON.stringify(data),

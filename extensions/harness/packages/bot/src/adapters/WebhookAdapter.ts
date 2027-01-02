@@ -1,4 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { isIP } from "node:net";
 
 import type { AdapterCapabilities } from "./ChannelAdapter.js";
 
@@ -40,30 +41,53 @@ function safeEqualSecret(a: string, b: string): boolean {
     return timingSafeEqual(digestA, digestB);
 }
 
+function isPrivateIpv4(ip: string): boolean {
+    const parts = ip.split(".").map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+        return true;
+    }
+    const [a, b, c] = parts as [number, number, number, number];
+    return (
+        a === 0 ||
+        a === 10 ||
+        (a === 100 && b >= 64 && b <= 127) ||
+        a === 127 ||
+        (a === 169 && b === 254) ||
+        (a === 172 && b >= 16 && b <= 31) ||
+        (a === 192 && b === 0 && c === 0) ||
+        (a === 192 && b === 168) ||
+        (a === 198 && (b === 18 || b === 19)) ||
+        a >= 224
+    );
+}
+
 function isPrivateOrLocalHost(hostname: string): boolean {
     const h = hostname
         .trim()
         .toLowerCase()
-        .replace(/^\[|\]$/gu, "");
-    if (
-        h === "localhost" ||
-        h.endsWith(".localhost") ||
-        h === "::1" ||
-        h === "0.0.0.0" ||
-        h.startsWith("127.") ||
-        h.startsWith("10.") ||
-        h.startsWith("169.254.") ||
-        h.startsWith("192.168.") ||
-        h.startsWith("fc") ||
-        h.startsWith("fd") ||
-        h.startsWith("fe80:")
-    ) {
-        return true;
-    }
-    const m = /^172\.(\d+)\./u.exec(h);
-    if (m) {
-        const second = Number(m[1]);
-        if (second >= 16 && second <= 31) return true;
+        .replace(/^\[|\]$/gu, "")
+        .replace(/\.+$/u, "")
+        .split("%")[0]!;
+    if (!h || h === "localhost" || h.endsWith(".localhost")) return true;
+    const family = isIP(h);
+    if (family === 4) return isPrivateIpv4(h);
+    if (family === 6) {
+        if (h === "::" || h === "::1") return true;
+        const v4Dotted = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/u.exec(h);
+        if (v4Dotted) return isPrivateIpv4(v4Dotted[1]!);
+        const v4Hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/u.exec(h);
+        if (v4Hex) {
+            const hi = parseInt(v4Hex[1]!, 16);
+            const lo = parseInt(v4Hex[2]!, 16);
+            return isPrivateIpv4(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
+        }
+        const first = parseInt(h.split(":")[0] || "0", 16);
+        return (
+            (first & 0xfe00) === 0xfc00 ||
+            (first & 0xffc0) === 0xfe80 ||
+            (first & 0xffc0) === 0xfec0 ||
+            (first & 0xff00) === 0xff00
+        );
     }
     return false;
 }

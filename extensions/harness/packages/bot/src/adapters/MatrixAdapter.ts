@@ -8,6 +8,7 @@ import {
 
 import { chunkMarkdownFenceSafe } from "../formatting/FenceSafeChunker.js";
 import { formatForPlatform } from "../formatting/MarkdownFormatter.js";
+import { asObj } from "../internal/ParseUtils.js";
 import {
     decryptMatrixMediaFile,
     encryptMatrixMediaFile,
@@ -16,6 +17,7 @@ import {
 } from "./MatrixE2ee.js";
 import {
     readResponseBytesCapped,
+    sleepAbortable,
     type AdapterCapabilities,
     type ChannelAdapter,
     type InboundAttachment,
@@ -119,15 +121,29 @@ function parseMatrixRetryAfterMs(
     return undefined;
 }
 
-function asRec(val: unknown): Record<string, unknown> | undefined {
-    return val && typeof val === "object" && !Array.isArray(val)
-        ? (val as Record<string, unknown>)
-        : undefined;
+function buildMatrixRelatesTo(
+    topicId?: string,
+    replyToMessageId?: string,
+): Record<string, unknown> | undefined {
+    if (topicId) {
+        return {
+            rel_type: "m.thread",
+            event_id: topicId,
+            is_falling_back: true,
+            "m.in_reply_to": { event_id: replyToMessageId || topicId },
+        };
+    }
+    return replyToMessageId ? { "m.in_reply_to": { event_id: replyToMessageId } } : undefined;
+}
+
+function extractEventList(container: unknown): unknown[] {
+    const events = asObj(container)?.events;
+    return Array.isArray(events) ? events : [];
 }
 
 function extractMatrixAttachments(content: Record<string, unknown>): readonly InboundAttachment[] {
     const msgtype = typeof content.msgtype === "string" ? content.msgtype : "";
-    const encFile = asRec(content.file);
+    const encFile = asObj(content.file);
     const url =
         typeof content.url === "string"
             ? content.url
@@ -143,7 +159,7 @@ function extractMatrixAttachments(content: Record<string, unknown>): readonly In
     };
     const kind = kindMap[msgtype];
     if (!kind) return [];
-    const info = asRec(content.info);
+    const info = asObj(content.info);
     const parsed = parseMxcUrl(url);
     return [
         compactObject({
@@ -165,7 +181,7 @@ function extractMatrixAttachments(content: Record<string, unknown>): readonly In
 
 function isMatrixMentioned(content: Record<string, unknown>, userId?: string): boolean {
     if (!userId) return false;
-    const mentions = asRec(content["m.mentions"]);
+    const mentions = asObj(content["m.mentions"]);
     if (Array.isArray(mentions?.user_ids) && mentions.user_ids.includes(userId)) {
         return true;
     }
@@ -244,7 +260,7 @@ export class MatrixAdapter implements ChannelAdapter {
                 signal: signal ?? AbortSignal.timeout(5_000),
             });
             if (!res.ok) return false;
-            const hs = asRec(asRec(await res.json())?.["m.homeserver"]);
+            const hs = asObj(asObj(await res.json())?.["m.homeserver"]);
             const discovered = typeof hs?.base_url === "string" ? hs.base_url.trim() : "";
             if (discovered && /^https?:\/\//iu.test(discovered)) {
                 const next = discovered.replace(/\/+$/u, "");
@@ -323,16 +339,7 @@ export class MatrixAdapter implements ChannelAdapter {
         const chunks = payload.formattedText
             ? [payload.text]
             : chunkMarkdownFenceSafe(payload.text, this.capabilities.maxMessageLength);
-        const relatesTo = payload.topicId
-            ? {
-                  rel_type: "m.thread",
-                  event_id: payload.topicId,
-                  is_falling_back: true,
-                  "m.in_reply_to": { event_id: payload.replyToMessageId ?? payload.topicId },
-              }
-            : payload.replyToMessageId
-              ? { "m.in_reply_to": { event_id: payload.replyToMessageId } }
-              : undefined;
+        const relatesTo = buildMatrixRelatesTo(payload.topicId, payload.replyToMessageId);
 
         let lastEventId: string | undefined;
         for (let i = 0; i < chunks.length; i++) {
@@ -503,16 +510,7 @@ export class MatrixAdapter implements ChannelAdapter {
               : input.file.mimeType.startsWith("video/")
                 ? "m.video"
                 : "m.file";
-        const relatesTo = input.topicId
-            ? {
-                  rel_type: "m.thread",
-                  event_id: input.topicId,
-                  is_falling_back: true,
-                  "m.in_reply_to": { event_id: input.replyToMessageId || input.topicId },
-              }
-            : input.replyToMessageId
-              ? { "m.in_reply_to": { event_id: input.replyToMessageId } }
-              : undefined;
+        const relatesTo = buildMatrixRelatesTo(input.topicId, input.replyToMessageId);
         const body: Record<string, unknown> = {
             msgtype,
             body: input.caption?.trim() || input.file.fileName,
@@ -712,7 +710,7 @@ export class MatrixAdapter implements ChannelAdapter {
                     `matrix:sync:${this.botId}`,
                 );
                 const delay = res.retryAfterMs ?? retryMs;
-                await this.sleepAbortable(delay, signal);
+                await sleepAbortable(delay, signal);
                 retryMs = Math.min(RETRY_MAX_MS, retryMs * 2);
                 continue;
             }
@@ -743,19 +741,17 @@ export class MatrixAdapter implements ChannelAdapter {
                 }
             } catch (err) {
                 this.onError?.(err, `matrix:process:${this.botId}`);
-                await this.sleepAbortable(retryMs, signal);
+                await sleepAbortable(retryMs, signal);
                 retryMs = Math.min(RETRY_MAX_MS, retryMs * 2);
             }
         }
     }
 
     private updateDirectRooms(syncData: Record<string, unknown>): void {
-        const acct = asRec(syncData.account_data);
-        const events = Array.isArray(acct?.events) ? acct.events : [];
-        for (const rawEv of events) {
-            const ev = asRec(rawEv);
+        for (const rawEv of extractEventList(syncData.account_data)) {
+            const ev = asObj(rawEv);
             if (!ev || ev.type !== "m.direct") continue;
-            const content = asRec(ev.content);
+            const content = asObj(ev.content);
             if (!content) continue;
             this.directRoomIds.clear();
             for (const val of Object.values(content)) {
@@ -777,7 +773,7 @@ export class MatrixAdapter implements ChannelAdapter {
             return false;
         }
         if (this.directRoomIds.has(roomId)) return true;
-        const summary = asRec(room?.summary);
+        const summary = asObj(room?.summary);
         const joinedCount = summary?.["m.joined_member_count"];
         const invitedCount = summary?.["m.invited_member_count"];
         if (typeof joinedCount === "number") {
@@ -804,14 +800,10 @@ export class MatrixAdapter implements ChannelAdapter {
         syncData: Record<string, unknown>,
         signal: AbortSignal,
     ): Promise<void> {
-        const rooms = asRec(syncData.rooms);
-        const invited = asRec(rooms?.invite);
+        const invited = asObj(asObj(syncData.rooms)?.invite);
         if (!invited) return;
         for (const [roomId, rawInvite] of Object.entries(invited)) {
-            const inviteEvents = Array.isArray(asRec(asRec(rawInvite)?.invite_state)?.events)
-                ? (asRec(asRec(rawInvite)?.invite_state)?.events as unknown[])
-                : [];
-            this.trackRoomStateEvents(roomId, inviteEvents);
+            this.trackRoomStateEvents(roomId, extractEventList(asObj(rawInvite)?.invite_state));
             const res = await this.requestJson(
                 "POST",
                 `/_matrix/client/v3/join/${encodeURIComponent(roomId)}`,
@@ -830,9 +822,9 @@ export class MatrixAdapter implements ChannelAdapter {
     private trackRoomStateEvents(roomId: string, events: readonly unknown[]): void {
         let members = this.roomMembers.get(roomId);
         for (const item of events) {
-            const ev = asRec(item);
+            const ev = asObj(item);
             if (!ev) continue;
-            const content = asRec(ev.content);
+            const content = asObj(ev.content);
             if (ev.type === "m.room.encryption") {
                 this.encryptedRooms.add(roomId);
             } else if (ev.type === "m.room.name" && typeof content?.name === "string") {
@@ -858,18 +850,22 @@ export class MatrixAdapter implements ChannelAdapter {
         }
     }
 
+    private trackJoinedRoomState(
+        roomId: string,
+        room: Record<string, unknown> | undefined,
+    ): { readonly timeline?: Record<string, unknown>; readonly timelineEvents: unknown[] } {
+        const stateEvents = extractEventList(room?.state);
+        const timeline = asObj(room?.timeline);
+        const timelineEvents = extractEventList(timeline);
+        this.trackRoomStateEvents(roomId, [...stateEvents, ...timelineEvents]);
+        return { timeline, timelineEvents };
+    }
+
     private scanRoomEncryptionState(syncData: Record<string, unknown>): void {
-        const joined = asRec(asRec(syncData.rooms)?.join);
+        const joined = asObj(asObj(syncData.rooms)?.join);
         if (!joined) return;
         for (const [roomId, rawRoom] of Object.entries(joined)) {
-            const room = asRec(rawRoom);
-            const stateEvents = Array.isArray(asRec(room?.state)?.events)
-                ? (asRec(room?.state)?.events as unknown[])
-                : [];
-            const timelineEvents = Array.isArray(asRec(room?.timeline)?.events)
-                ? (asRec(room?.timeline)?.events as unknown[])
-                : [];
-            this.trackRoomStateEvents(roomId, [...stateEvents, ...timelineEvents]);
+            this.trackJoinedRoomState(roomId, asObj(rawRoom));
         }
     }
 
@@ -878,18 +874,12 @@ export class MatrixAdapter implements ChannelAdapter {
         isColdStart: boolean,
         signal: AbortSignal,
     ): Promise<void> {
-        const rooms = asRec(syncData.rooms);
-        const joined = asRec(rooms?.join);
+        const joined = asObj(asObj(syncData.rooms)?.join);
         if (!joined) return;
 
         for (const [roomId, rawRoom] of Object.entries(joined)) {
-            const room = asRec(rawRoom);
-            const stateEvents = Array.isArray(asRec(room?.state)?.events)
-                ? (asRec(room?.state)?.events as unknown[])
-                : [];
-            const timeline = asRec(room?.timeline);
-            const rawEvents = Array.isArray(timeline?.events) ? timeline.events : [];
-            this.trackRoomStateEvents(roomId, [...stateEvents, ...rawEvents]);
+            const room = asObj(rawRoom);
+            const { timeline, timelineEvents: rawEvents } = this.trackJoinedRoomState(roomId, room);
             const chatType = (await this.isDirectRoom(roomId, room)) ? "dm" : "room";
             const limited = timeline?.limited === true;
             const prevBatch =
@@ -905,7 +895,7 @@ export class MatrixAdapter implements ChannelAdapter {
 
             const seenIds = new Set<string>();
             for (const item of combined) {
-                const rawEv = asRec(item);
+                const rawEv = asObj(item);
                 if (!rawEv) continue;
                 const eventId = typeof rawEv.event_id === "string" ? rawEv.event_id : undefined;
                 const sender = typeof rawEv.sender === "string" ? rawEv.sender : undefined;
@@ -927,7 +917,7 @@ export class MatrixAdapter implements ChannelAdapter {
                     this.e2ee &&
                     (ev.type?.toString().startsWith("m.key.verification.") ||
                         (ev.type === "m.room.message" &&
-                            asRec(ev.content)?.msgtype === "m.key.verification.request"))
+                            asObj(ev.content)?.msgtype === "m.key.verification.request"))
                 ) {
                     await this.e2ee
                         .onRoomVerificationEvent(roomId, ev, signal, (n) =>
@@ -938,16 +928,16 @@ export class MatrixAdapter implements ChannelAdapter {
                 }
                 if (ev.type !== "m.room.message") continue;
 
-                const content = asRec(ev.content);
+                const content = asObj(ev.content);
                 if (!content) continue;
-                const relates = asRec(content["m.relates_to"]);
+                const relates = asObj(content["m.relates_to"]);
                 if (relates?.rel_type === "m.replace") continue;
 
                 const topicId =
                     relates?.rel_type === "m.thread" && typeof relates.event_id === "string"
                         ? relates.event_id
                         : "";
-                const inReply = asRec(relates?.["m.in_reply_to"]);
+                const inReply = asObj(relates?.["m.in_reply_to"]);
                 const replyToMessageId =
                     typeof inReply?.event_id === "string" ? inReply.event_id : undefined;
                 const attachments = extractMatrixAttachments(content);
@@ -1138,20 +1128,5 @@ export class MatrixAdapter implements ChannelAdapter {
                 errorMessage: err instanceof Error ? err.message : String(err),
             };
         }
-    }
-
-    private sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
-        return new Promise((resolve) => {
-            if (signal.aborted) return resolve();
-            const timer = setTimeout(() => {
-                signal.removeEventListener("abort", onAbort);
-                resolve();
-            }, ms);
-            const onAbort = () => {
-                clearTimeout(timer);
-                resolve();
-            };
-            signal.addEventListener("abort", onAbort, { once: true });
-        });
     }
 }

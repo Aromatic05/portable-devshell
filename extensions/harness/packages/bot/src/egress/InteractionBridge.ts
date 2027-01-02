@@ -64,43 +64,41 @@ export function isInteractionCallbackData(data?: string): boolean {
     return typeof data === "string" && data.startsWith(CALLBACK_PREFIX);
 }
 
+const ALLOW_DECISION_TEXTS = new Set([
+    "allow",
+    "yes",
+    "y",
+    "ok",
+    "approve",
+    "同意",
+    "允许",
+    "通过",
+    "好",
+]);
+const ALLOW_SESSION_DECISION_TEXTS = new Set([
+    "allow session",
+    "allow_session",
+    "always",
+    "session",
+    "本会话允许",
+    "总是允许",
+]);
+const DENY_DECISION_TEXTS = new Set([
+    "deny",
+    "no",
+    "n",
+    "reject",
+    "cancel",
+    "拒绝",
+    "不允许",
+    "取消",
+]);
+
 function parseApprovalDecisionText(raw: string): "allow" | "allow_session" | "deny" | null {
     const norm = raw.trim().toLowerCase().replace(/\s+/gu, " ");
-    if (
-        norm === "allow" ||
-        norm === "yes" ||
-        norm === "y" ||
-        norm === "ok" ||
-        norm === "approve" ||
-        norm === "同意" ||
-        norm === "允许" ||
-        norm === "通过" ||
-        norm === "好"
-    ) {
-        return "allow";
-    }
-    if (
-        norm === "allow session" ||
-        norm === "allow_session" ||
-        norm === "always" ||
-        norm === "session" ||
-        norm === "本会话允许" ||
-        norm === "总是允许"
-    ) {
-        return "allow_session";
-    }
-    if (
-        norm === "deny" ||
-        norm === "no" ||
-        norm === "n" ||
-        norm === "reject" ||
-        norm === "cancel" ||
-        norm === "拒绝" ||
-        norm === "不允许" ||
-        norm === "取消"
-    ) {
-        return "deny";
-    }
+    if (ALLOW_DECISION_TEXTS.has(norm)) return "allow";
+    if (ALLOW_SESSION_DECISION_TEXTS.has(norm)) return "allow_session";
+    if (DENY_DECISION_TEXTS.has(norm)) return "deny";
     return null;
 }
 
@@ -369,23 +367,8 @@ export class InteractionBridge {
                         ? "deny"
                         : null;
             if (!decision) return { handled: true, toast: "Unknown approval action." };
-            card.inFlight = true;
-            card.resolved = true;
-            try {
-                await this.onResolve(card.interaction.id, { decision });
-                if (this.byInteractionId.has(card.interaction.id)) {
-                    await this.updateTerminalCard(card, `Resolved: ${decision}`);
-                }
-                return { handled: true, toast: `Submitted: ${decision}` };
-            } catch (err) {
-                if (this.byInteractionId.has(card.interaction.id)) card.resolved = false;
-                return {
-                    handled: true,
-                    toast: err instanceof Error ? err.message.slice(0, 120) : "Failed to submit",
-                };
-            } finally {
-                card.inFlight = false;
-            }
+            const res = await this.resolveCard(card, { decision }, `Resolved: ${decision}`);
+            return { handled: true, toast: res.ok ? `Submitted: ${decision}` : res.error };
         }
 
         const canAnswer =
@@ -441,55 +424,17 @@ export class InteractionBridge {
         readonly text: string;
     }): Promise<boolean> {
         this.sweepExpired();
-        const topic = input.topicId ?? "";
-        const isDm = input.chatType === "dm";
         const canApprove = input.role === "owner" || input.capabilities?.approvals === true;
         const parsedApproval = canApprove ? parseExplicitApprovalCommand(input.text) : null;
         if (parsedApproval) {
-            const approvalCards = [...this.byInteractionId.values()].reverse().filter((card) => {
-                if (card.resolved || card.inFlight || card.interaction.kind !== "approval") {
-                    return false;
-                }
-                if (
-                    card.botId !== input.botId ||
-                    card.externalChatId !== input.externalChatId ||
-                    card.topicId !== topic
-                ) {
-                    return false;
-                }
-                if (parsedApproval.shortId) return card.shortId === parsedApproval.shortId;
-                if (isDm) return true;
-                // In group chats (even on non-button platforms like QQ/Matrix), require replying
-                // to the approval card or passing explicit `allow <shortId>` so casual "ok"/"好" never approves.
-                return Boolean(input.replyToMessageId && card.messageId === input.replyToMessageId);
-            });
-            const orderedApprovals = input.replyToMessageId
-                ? [
-                      ...approvalCards.filter((c) => c.messageId === input.replyToMessageId),
-                      ...approvalCards.filter((c) => c.messageId !== input.replyToMessageId),
-                  ]
-                : approvalCards;
-            const target = orderedApprovals[0];
+            const target = this.findActiveCards("approval", input, parsedApproval.shortId)[0];
             if (target) {
-                target.inFlight = true;
-                target.resolved = true;
-                try {
-                    await this.onResolve(target.interaction.id, {
-                        decision: parsedApproval.decision,
-                    });
-                    if (this.byInteractionId.has(target.interaction.id)) {
-                        await this.updateTerminalCard(
-                            target,
-                            `Resolved: ${parsedApproval.decision}`,
-                        );
-                    }
-                    return true;
-                } catch {
-                    if (this.byInteractionId.has(target.interaction.id)) target.resolved = false;
-                    return false;
-                } finally {
-                    target.inFlight = false;
-                }
+                const res = await this.resolveCard(
+                    target,
+                    { decision: parsedApproval.decision },
+                    `Resolved: ${parsedApproval.decision}`,
+                );
+                return res.ok;
             }
         }
 
@@ -498,25 +443,7 @@ export class InteractionBridge {
             input.role === "trusted" ||
             input.capabilities?.approvals === true;
         if (!canAnswer) return false;
-        const candidates = [...this.byInteractionId.values()].reverse().filter((card) => {
-            if (card.resolved || card.inFlight || card.interaction.kind !== "question")
-                return false;
-            if (
-                card.botId !== input.botId ||
-                card.externalChatId !== input.externalChatId ||
-                card.topicId !== topic
-            ) {
-                return false;
-            }
-            if (isDm) return true;
-            return Boolean(input.replyToMessageId && card.messageId === input.replyToMessageId);
-        });
-        const ordered = input.replyToMessageId
-            ? [
-                  ...candidates.filter((c) => c.messageId === input.replyToMessageId),
-                  ...candidates.filter((c) => c.messageId !== input.replyToMessageId),
-              ]
-            : candidates;
+        const ordered = this.findActiveCards("question", input);
         for (const card of ordered) {
             const q = card.interaction.questions?.[card.questionIndex];
             if (q?.options?.length) {
@@ -536,20 +463,8 @@ export class InteractionBridge {
                 const res = await this.recordQuestionAnswer(card, q.id, input.text.trim());
                 return res.handled;
             }
-            card.inFlight = true;
-            card.resolved = true;
-            try {
-                await this.onResolve(card.interaction.id, { text: input.text.trim() });
-                if (this.byInteractionId.has(card.interaction.id)) {
-                    await this.updateTerminalCard(card, "Answered");
-                }
-                return true;
-            } catch {
-                if (this.byInteractionId.has(card.interaction.id)) card.resolved = false;
-                return false;
-            } finally {
-                card.inFlight = false;
-            }
+            const res = await this.resolveCard(card, { text: input.text.trim() }, "Answered");
+            return res.ok;
         }
         return false;
     }
@@ -572,6 +487,70 @@ export class InteractionBridge {
         }
     }
 
+    private findActiveCards(
+        kind: Interaction["kind"],
+        input: {
+            readonly botId: string;
+            readonly externalChatId: string;
+            readonly topicId?: string;
+            readonly chatType?: ChannelChatType;
+            readonly replyToMessageId?: string;
+        },
+        shortId?: string,
+    ): TrackedInteractionCard[] {
+        const topic = input.topicId ?? "";
+        const isDm = input.chatType === "dm";
+        const matched = [...this.byInteractionId.values()].reverse().filter((card) => {
+            if (card.resolved || card.inFlight || card.interaction.kind !== kind) return false;
+            if (
+                card.botId !== input.botId ||
+                card.externalChatId !== input.externalChatId ||
+                card.topicId !== topic
+            ) {
+                return false;
+            }
+            if (shortId) return card.shortId === shortId;
+            if (isDm) return true;
+            // In group chats (even on non-button platforms like QQ/Matrix), require replying
+            // to the card or passing explicit `allow <shortId>` so casual "ok"/"好" never approves.
+            return Boolean(input.replyToMessageId && card.messageId === input.replyToMessageId);
+        });
+        return input.replyToMessageId
+            ? [
+                  ...matched.filter((c) => c.messageId === input.replyToMessageId),
+                  ...matched.filter((c) => c.messageId !== input.replyToMessageId),
+              ]
+            : matched;
+    }
+
+    private async resolveCard(
+        card: TrackedInteractionCard,
+        payload: InteractionResolutionPayload,
+        label: string,
+        onError?: () => void,
+    ): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }> {
+        card.inFlight = true;
+        card.resolved = true;
+        try {
+            await this.onResolve(card.interaction.id, payload);
+            if (this.byInteractionId.has(card.interaction.id)) {
+                await this.updateTerminalCard(card, label);
+            }
+            return { ok: true };
+        } catch (err) {
+            if (this.byInteractionId.has(card.interaction.id)) {
+                card.resolved = false;
+                onError?.();
+            }
+            return {
+                ok: false,
+                error: err instanceof Error ? err.message.slice(0, 120) : "Failed to submit",
+            };
+        } finally {
+            card.inFlight = false;
+        }
+    }
+
     private async recordQuestionAnswer(
         card: TrackedInteractionCard,
         questionId: string,
@@ -580,10 +559,10 @@ export class InteractionBridge {
         const hadPrev = Object.prototype.hasOwnProperty.call(card.answers, questionId);
         const prevAnswer = card.answers[questionId];
         const prevSelected = new Set(card.selectedIndices);
-        card.inFlight = true;
         card.answers[questionId] = answer;
         const questions = card.interaction.questions ?? [];
         if (card.questionIndex + 1 < questions.length) {
+            card.inFlight = true;
             try {
                 card.selectedIndices.clear();
                 card.questionIndex += 1;
@@ -593,28 +572,18 @@ export class InteractionBridge {
                 card.inFlight = false;
             }
         }
-        card.resolved = true;
-        try {
-            await this.onResolve(card.interaction.id, { answers: { ...card.answers } });
-            card.selectedIndices.clear();
-            if (this.byInteractionId.has(card.interaction.id)) {
-                await this.updateTerminalCard(card, "Answered");
-            }
-            return { handled: true, toast: "Answer submitted." };
-        } catch (err) {
-            if (this.byInteractionId.has(card.interaction.id)) {
-                card.resolved = false;
+        card.selectedIndices.clear();
+        const res = await this.resolveCard(
+            card,
+            { answers: { ...card.answers } },
+            "Answered",
+            () => {
                 if (hadPrev && prevAnswer !== undefined) card.answers[questionId] = prevAnswer;
                 else delete card.answers[questionId];
                 card.selectedIndices = prevSelected;
-            }
-            return {
-                handled: true,
-                toast: err instanceof Error ? err.message.slice(0, 120) : "Failed to submit",
-            };
-        } finally {
-            card.inFlight = false;
-        }
+            },
+        );
+        return { handled: true, toast: res.ok ? "Answer submitted." : res.error };
     }
 
     private renderCard(card: TrackedInteractionCard): RenderedInteractionCard {
@@ -630,30 +599,32 @@ export class InteractionBridge {
         );
     }
 
-    private async refreshCard(card: TrackedInteractionCard): Promise<void> {
+    private async pushCardUpdate(
+        card: TrackedInteractionCard,
+        terminalFooter?: string,
+    ): Promise<void> {
         if (!card.messageId || !this.onUpdateCard) return;
         const rendered = this.renderCard(card);
-        await this.onUpdateCard({
+        const op = this.onUpdateCard({
             botId: card.botId,
             externalChatId: card.externalChatId,
             topicId: card.topicId,
             messageId: card.messageId,
-            text: rendered.text,
-            buttons: rendered.buttons,
+            text:
+                terminalFooter !== undefined
+                    ? `${rendered.text}\n\n[${terminalFooter}]`
+                    : rendered.text,
+            buttons: terminalFooter !== undefined ? [] : rendered.buttons,
         });
+        await (terminalFooter !== undefined ? op.catch(() => undefined) : op);
     }
 
-    private async updateTerminalCard(card: TrackedInteractionCard, footer: string): Promise<void> {
-        if (!card.messageId || !this.onUpdateCard) return;
-        const rendered = this.renderCard(card);
-        await this.onUpdateCard({
-            botId: card.botId,
-            externalChatId: card.externalChatId,
-            topicId: card.topicId,
-            messageId: card.messageId,
-            text: `${rendered.text}\n\n[${footer}]`,
-            buttons: [],
-        }).catch(() => undefined);
+    private refreshCard(card: TrackedInteractionCard): Promise<void> {
+        return this.pushCardUpdate(card);
+    }
+
+    private updateTerminalCard(card: TrackedInteractionCard, footer: string): Promise<void> {
+        return this.pushCardUpdate(card, footer);
     }
 
     private sweepExpired(): void {
