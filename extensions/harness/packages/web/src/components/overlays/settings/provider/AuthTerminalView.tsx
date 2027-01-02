@@ -8,7 +8,7 @@ import {
     useHarnessSelector,
     useI18n,
 } from "../../../../context/HarnessContext.js";
-import { buildAuthTerminalWsUrl } from "../../../../lib/endpoint.js";
+import { resolveAuthTerminalWsUrl } from "../../../../lib/endpoint.js";
 import { resolveTheme } from "../../../../lib/theme.js";
 import styles from "../../../../styles/Overlays.module.css";
 import { Btn, Tag } from "../../../ui/Primitives.js";
@@ -61,8 +61,9 @@ export function AuthTerminalView({
         fit.fit();
         term.focus();
 
-        const wsUrl = buildAuthTerminalWsUrl(endpoint, flowId);
-        const ws = new WebSocket(wsUrl);
+        let disposed = false;
+        let ws: WebSocket | null = null;
+        const ac = new AbortController();
 
         const sendResize = () => {
             try {
@@ -70,40 +71,58 @@ export function AuthTerminalView({
             } catch {
                 // ignore
             }
-            if (ws.readyState === WebSocket.OPEN) {
+            if (ws?.readyState === WebSocket.OPEN) {
                 ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
             }
         };
 
-        ws.addEventListener("open", () => {
-            setStatus("live");
-            sendResize();
-        });
-        ws.addEventListener("message", (ev) => {
+        const openSocket = (wsUrl: string) => {
+            if (disposed) return;
+            let socket: WebSocket;
             try {
-                const msg = JSON.parse(String(ev.data)) as {
-                    type?: string;
-                    data?: string;
-                    code?: number | null;
-                };
-                if (msg.type === "data" && typeof msg.data === "string") {
-                    term.write(msg.data);
-                } else if (msg.type === "exit") {
-                    const code = typeof msg.code === "number" ? msg.code : null;
-                    setExitCode(code);
-                    setStatus("exited");
-                    onExitedRef.current?.(code);
-                }
+                socket = new WebSocket(wsUrl);
             } catch {
-                // ignore
+                setStatus("exited");
+                return;
             }
-        });
-        ws.addEventListener("close", () => {
-            setStatus((prev) => (prev === "exited" ? prev : "exited"));
+            ws = socket;
+
+            socket.addEventListener("open", () => {
+                if (disposed) return;
+                setStatus("live");
+                sendResize();
+            });
+            socket.addEventListener("message", (ev) => {
+                if (disposed) return;
+                try {
+                    const msg = JSON.parse(String(ev.data)) as {
+                        type?: string;
+                        data?: string;
+                        code?: number | null;
+                    };
+                    if (msg.type === "data" && typeof msg.data === "string") {
+                        term.write(msg.data);
+                    } else if (msg.type === "exit") {
+                        const code = typeof msg.code === "number" ? msg.code : null;
+                        setExitCode(code);
+                        setStatus("exited");
+                        onExitedRef.current?.(code);
+                    }
+                } catch {
+                    // ignore
+                }
+            });
+            socket.addEventListener("close", () => {
+                if (!disposed) setStatus((prev) => (prev === "exited" ? prev : "exited"));
+            });
+        };
+
+        void resolveAuthTerminalWsUrl(endpoint, flowId, ac.signal).then(openSocket, () => {
+            if (!disposed) setStatus("exited");
         });
 
         const inputDisp = term.onData((data) => {
-            if (ws.readyState === WebSocket.OPEN) {
+            if (ws?.readyState === WebSocket.OPEN) {
                 ws.send(JSON.stringify({ type: "input", data }));
             }
         });
@@ -112,9 +131,11 @@ export function AuthTerminalView({
         ro.observe(container);
 
         return () => {
+            disposed = true;
+            ac.abort();
             ro.disconnect();
             inputDisp.dispose();
-            ws.close();
+            ws?.close();
             term.dispose();
         };
     }, [endpoint, flowId, resolvedTheme]);

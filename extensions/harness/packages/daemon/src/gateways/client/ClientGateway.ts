@@ -29,8 +29,22 @@ import { WebSocket, WebSocketServer } from "ws";
 import { safeTokenEquals, truncateUtf8Bytes, type ChangeBus } from "../../base/index.js";
 import type { McpGateway } from "../mcp/McpGateway.js";
 import { AttachmentStore } from "./Attachments.js";
-import { DomainRouteRegistry, RpcRouteError, toRpcErrorShape } from "./DomainRouteRegistry.js";
+import {
+    DomainRouteRegistry,
+    hasRequiredScope,
+    RpcRouteError,
+    toRpcErrorShape,
+    type RpcScope,
+} from "./DomainRouteRegistry.js";
 import { registerClientRpcRoutes, type DaemonDomains } from "./RpcHandlers.js";
+import {
+    parseWsTicketPurpose,
+    WS_PATH_PURPOSE,
+    WsTicketStore,
+    type WsTicketPurpose,
+} from "./WsTicketStore.js";
+
+type GatewayHonoEnv = { Variables: { authScope: RpcScope } };
 
 export interface DrainResult {
     readonly ok: boolean;
@@ -44,6 +58,8 @@ export interface ClientGatewayOptions {
     readonly host?: string;
     readonly port?: number;
     readonly token?: string;
+    readonly scopedTokens?: ReadonlyMap<string, RpcScope> | Readonly<Record<string, RpcScope>>;
+    readonly wsTicketTtlMs?: number;
     readonly webDistDir?: string;
     readonly attachmentsDir: string;
     readonly attachmentMaxBytes?: number;
@@ -88,6 +104,8 @@ const ACTIVE_ATTACHMENT_MIMES = new Set([
 
 const DEFAULT_ATTACHMENT_MAX_BYTES = 50 * 1024 * 1024;
 const MAX_WS_PAYLOAD_BYTES = 16 * 1024 * 1024;
+const TERMINAL_WS_HIGH_WATER_BYTES = 1024 * 1024;
+const TERMINAL_WS_LOW_WATER_BYTES = 256 * 1024;
 const WS_HEARTBEAT_INTERVAL_MS = 30_000;
 const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const SIGNAL_TO_PTY_BYTE: Readonly<Record<string, string>> = {
@@ -220,14 +238,20 @@ const injectBaseHref = (html: string, prefix: string): string =>
           );
 
 const errJson = (
-    c: Context,
+    c: Context<GatewayHonoEnv>,
     code: string,
     message: string,
     status: 400 | 401 | 403 | 404 | 413 | 415 | 503,
 ) => c.json({ error: { code, message } }, status);
 
-async function readJsonBody<T>(c: Context, fallback: T): Promise<T> {
-    return c.req.json<T>().catch(() => fallback);
+async function readJsonBody<T extends Record<string, unknown>>(
+    c: Context<GatewayHonoEnv>,
+    fallback: T,
+): Promise<T> {
+    const parsed = await c.req.json<unknown>().catch(() => fallback);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as T)
+        : fallback;
 }
 
 function serializeTerminalMessage(msg: TerminalStreamMessage): string {
@@ -241,6 +265,41 @@ function serializeTerminalMessage(msg: TerminalStreamMessage): string {
         });
     }
     return JSON.stringify(msg);
+}
+
+function waitForWsDrain(ws: WebSocket, signal: AbortSignal): Promise<void> {
+    if (
+        signal.aborted ||
+        ws.readyState !== WebSocket.OPEN ||
+        ws.bufferedAmount < TERMINAL_WS_HIGH_WATER_BYTES
+    ) {
+        return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+            if (done) return;
+            done = true;
+            clearInterval(timer);
+            ws.off("close", finish);
+            ws.off("error", finish);
+            signal.removeEventListener("abort", finish);
+            resolve();
+        };
+        const timer = setInterval(() => {
+            if (
+                signal.aborted ||
+                ws.readyState !== WebSocket.OPEN ||
+                ws.bufferedAmount <= TERMINAL_WS_LOW_WATER_BYTES
+            ) {
+                finish();
+            }
+        }, 15);
+        timer.unref();
+        ws.once("close", finish);
+        ws.once("error", finish);
+        signal.addEventListener("abort", finish, { once: true });
+    });
 }
 
 function rejectUpgrade(socket: Duplex, status: number, text: string): void {
@@ -262,10 +321,11 @@ function rejectUpgrade(socket: Duplex, status: number, text: string): void {
 export class ClientGateway {
     readonly routes = new DomainRouteRegistry();
     readonly attachments: AttachmentStore;
+    readonly wsTickets: WsTicketStore;
 
     private readonly host: string;
     private readonly requestedPort: number;
-    private readonly token?: string;
+    private readonly authEntries: readonly { readonly token: string; readonly scope: RpcScope }[];
     private readonly mcpGateway: McpGateway;
     private readonly domains: DaemonDomains;
     private readonly bus: ChangeBus;
@@ -283,6 +343,7 @@ export class ClientGateway {
     private readonly rpcClients = new Set<WebSocket>();
     private readonly terminalClients = new Set<WebSocket>();
     private readonly wsAlive = new WeakMap<WebSocket, boolean>();
+    private readonly rpcScopeBySocket = new WeakMap<WebSocket, RpcScope>();
     private readonly inflightRpc = new Set<AbortController>();
     private readonly rpcAbortBySocket = new WeakMap<WebSocket, Set<AbortController>>();
     private readonly attachmentMaxBytes: number;
@@ -293,7 +354,21 @@ export class ClientGateway {
     constructor(options: ClientGatewayOptions) {
         this.host = options.host ?? "127.0.0.1";
         this.requestedPort = options.port ?? 4190;
-        this.token = options.token?.trim() || undefined;
+        const rawPairs: [string, RpcScope][] = options.token ? [[options.token, "admin"]] : [];
+        if (options.scopedTokens) {
+            rawPairs.push(
+                ...(options.scopedTokens instanceof Map
+                    ? options.scopedTokens.entries()
+                    : Object.entries(options.scopedTokens)),
+            );
+        }
+        this.authEntries = rawPairs.flatMap(([rawTok, scope]) => {
+            const token = rawTok.trim();
+            return token ? [{ token, scope }] : [];
+        });
+        this.wsTickets = new WsTicketStore(
+            options.wsTicketTtlMs !== undefined ? { ttlMs: options.wsTicketTtlMs } : undefined,
+        );
         this.webDistDir = options.webDistDir ? resolve(options.webDistDir) : undefined;
         this.mcpGateway = options.mcpGateway;
         this.domains = options.domains;
@@ -427,6 +502,7 @@ export class ClientGateway {
         }
         this.rpcClients.clear();
         this.terminalClients.clear();
+        this.wsTickets.clear();
         this.rpcWss.close();
         this.terminalWss.close();
         const server = this.httpServer;
@@ -440,22 +516,57 @@ export class ClientGateway {
         }
     }
 
+    private hasAuth(): boolean {
+        return this.authEntries.length > 0;
+    }
+
+    private resolveTokenScope(provided: string | undefined): RpcScope | undefined {
+        if (!provided) return undefined;
+        let matched: RpcScope | undefined;
+        for (const entry of this.authEntries) {
+            if (safeTokenEquals(entry.token, provided)) {
+                if (!matched || hasRequiredScope(entry.scope, matched)) matched = entry.scope;
+            }
+        }
+        return matched;
+    }
+
     // ─── Hono HTTP Routes ────────────────────────────────────────────────────
 
-    private buildHonoApp(): Hono {
-        const app = new Hono();
+    private buildHonoApp(): Hono<GatewayHonoEnv> {
+        const app = new Hono<GatewayHonoEnv>();
+
+        const requireScope = (c: Context<GatewayHonoEnv>, required: RpcScope) => {
+            const actual = c.get("authScope");
+            if (!actual) return errJson(c, "auth.unauthorized", "Unauthorized", 401);
+            if (!hasRequiredScope(actual, required)) {
+                return errJson(
+                    c,
+                    "auth.forbidden",
+                    `Forbidden: insufficient scope "${actual}" (requires "${required}")`,
+                    403,
+                );
+            }
+            return undefined;
+        };
 
         app.use("*", async (c, next) => {
             const url = new URL(c.req.url);
             const path = resolvedPath(url.pathname, c.req.header("x-forwarded-prefix"));
             const isPublicHook =
                 path.startsWith("/api/webhooks/") || path.startsWith("/api/callbacks/");
-            if (this.token) {
-                if (isPublicHook) return next();
-                const provided = extractGatewayToken(c.req.raw.headers, url);
-                if (!provided || !safeTokenEquals(this.token, provided)) {
+            const isPublicWebShell =
+                (c.req.method === "GET" || c.req.method === "HEAD") &&
+                !path.startsWith("/api/") &&
+                !path.startsWith("/ws/") &&
+                path !== "/rpc";
+            if (this.hasAuth()) {
+                if (isPublicHook || isPublicWebShell) return next();
+                const scope = this.resolveTokenScope(extractGatewayToken(c.req.raw.headers, url));
+                if (!scope) {
                     return errJson(c, "auth.unauthorized", "Unauthorized", 401);
                 }
+                c.set("authScope", scope);
                 return next();
             }
             // Tokenless local mode: harden all mutating endpoints against cross-origin CSRF
@@ -478,12 +589,30 @@ export class ClientGateway {
                     }
                 }
             }
+            c.set("authScope", "admin");
             return next();
         });
 
         app.get("/api/health", (c) => c.json(this.getHealth(), 200));
 
+        app.post("/api/auth/ws-ticket", async (c) => {
+            const scope = c.get("authScope");
+            if (!scope) return errJson(c, "auth.unauthorized", "Unauthorized", 401);
+            const body = await readJsonBody<{ purpose?: unknown }>(c, {});
+            let purpose: WsTicketPurpose | undefined;
+            if (body.purpose !== undefined) {
+                purpose = parseWsTicketPurpose(body.purpose);
+                if (!purpose) {
+                    return errJson(c, "auth.invalid_purpose", "Invalid WS ticket purpose", 400);
+                }
+            }
+            c.header("cache-control", "no-store");
+            return c.json(this.wsTickets.issue(scope, purpose), 200);
+        });
+
         app.post("/api/admin/drain", async (c) => {
+            const denied = requireScope(c, "admin");
+            if (denied) return denied;
             const body = await readJsonBody<{ timeoutMs?: unknown }>(c, {});
             const timeoutMs =
                 typeof body.timeoutMs === "number" && Number.isFinite(body.timeoutMs)
@@ -493,11 +622,15 @@ export class ClientGateway {
         });
 
         app.post("/api/admin/reload-web-dist", (c) => {
+            const denied = requireScope(c, "admin");
+            if (denied) return denied;
             // Never allow request body to override configured webDistDir
             return c.json({ ok: true, ...this.reloadWebDist() }, 200);
         });
 
         app.post("/api/attachments", async (c) => {
+            const denied = requireScope(c, "operate");
+            if (denied) return denied;
             if (this.draining) return errJson(c, "daemon.draining", "Daemon is draining", 503);
             try {
                 const ct = c.req.header("content-type") ?? "";
@@ -549,6 +682,8 @@ export class ClientGateway {
         });
 
         app.get("/api/attachments/:id", async (c) => {
+            const denied = requireScope(c, "read");
+            if (denied) return denied;
             const found = await this.attachments.get(c.req.param("id"));
             if (!found) return errJson(c, "attachments.not_found", "Not found", 404);
             const baseMime = found.meta.mimeType.split(";")[0]!.trim().toLowerCase();
@@ -586,7 +721,7 @@ export class ClientGateway {
             return c.json(res, res.status as 200 | 202 | 400 | 401 | 404 | 409 | 503);
         });
 
-        app.post("/api/callbacks/:callbackId", async (c: Context) => {
+        app.post("/api/callbacks/:callbackId", async (c) => {
             if (this.draining) return c.json({ ok: false, error: "daemon.draining" }, 503);
             let payload: JsonValue | undefined;
             try {
@@ -678,22 +813,40 @@ export class ClientGateway {
     private handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
         if (this.closed) return rejectUpgrade(socket, 503, "Service Unavailable");
         const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
-        if (this.token) {
-            const provided = extractGatewayToken(req.headers, url);
-            if (!provided || !safeTokenEquals(this.token, provided)) {
-                return rejectUpgrade(socket, 401, "Unauthorized");
-            }
-        } else if (!isAllowedLocalOrigin(req.headers.origin, req.headers.host)) {
+        const path = resolvedPath(url.pathname, req.headers["x-forwarded-prefix"]);
+        const purpose = WS_PATH_PURPOSE[path];
+        const rawTicket = url.searchParams.get("ticket")?.trim() || undefined;
+        if (!this.hasAuth() && !isAllowedLocalOrigin(req.headers.origin, req.headers.host)) {
             return rejectUpgrade(socket, 403, "Forbidden origin");
         }
-        const path = resolvedPath(url.pathname, req.headers["x-forwarded-prefix"]);
+        let authScope: RpcScope;
+        if (rawTicket) {
+            if (!purpose) return rejectUpgrade(socket, 404, "Not Found");
+            const consumed = this.wsTickets.consume(rawTicket, purpose);
+            if (!consumed) return rejectUpgrade(socket, 401, "Unauthorized");
+            authScope = consumed.scope;
+        } else if (this.hasAuth()) {
+            const scope = this.resolveTokenScope(extractGatewayToken(req.headers, url));
+            if (!scope) return rejectUpgrade(socket, 401, "Unauthorized");
+            authScope = scope;
+        } else {
+            authScope = "admin";
+        }
         if (path === "/rpc") {
-            this.rpcWss.handleUpgrade(req, socket, head, (ws) => this.attachRpcSocket(ws));
+            this.rpcWss.handleUpgrade(req, socket, head, (ws) =>
+                this.attachRpcSocket(ws, authScope),
+            );
         } else if (path === "/ws/terminal") {
+            if (!hasRequiredScope(authScope, "operate")) {
+                return rejectUpgrade(socket, 403, "Forbidden");
+            }
             this.terminalWss.handleUpgrade(req, socket, head, (ws) => {
                 void this.attachTerminalSocket(ws, url);
             });
         } else if (path === "/ws/auth-terminal") {
+            if (!hasRequiredScope(authScope, "admin")) {
+                return rejectUpgrade(socket, 403, "Forbidden");
+            }
             this.terminalWss.handleUpgrade(req, socket, head, (ws) => {
                 this.attachAuthTerminalSocket(ws, url);
             });
@@ -779,8 +932,9 @@ export class ClientGateway {
             }
         }
     }
-    private attachRpcSocket(ws: WebSocket): void {
+    private attachRpcSocket(ws: WebSocket, scope: RpcScope): void {
         this.rpcClients.add(ws);
+        this.rpcScopeBySocket.set(ws, scope);
         this.trackHeartbeat(ws);
         const inflight = new Set<AbortController>();
         this.rpcAbortBySocket.set(ws, inflight);
@@ -818,9 +972,11 @@ export class ClientGateway {
 
         let response: RpcResponseEnvelope;
         try {
+            const scope = this.rpcScopeBySocket.get(ws) ?? "read";
             const result = await this.routes.dispatch(env.method, env.params, {
                 signal: ctrl.signal,
                 requestId: env.id,
+                scope,
             });
             response = {
                 type: "res",
@@ -976,7 +1132,12 @@ export class ClientGateway {
                 return;
             }
             while (!closed && ws.readyState === WebSocket.OPEN) {
+                if (ws.bufferedAmount >= TERMINAL_WS_HIGH_WATER_BYTES) {
+                    await waitForWsDrain(ws, abort.signal);
+                    if (closed || ws.readyState !== WebSocket.OPEN) break;
+                }
                 const msg = await attachment.next();
+                if (closed || ws.readyState !== WebSocket.OPEN) break;
                 if (msg.kind === "seed" || msg.kind === "controlChanged") {
                     terminalId = msg.session.terminalId;
                     generation = msg.session.generation;

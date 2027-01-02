@@ -64,6 +64,8 @@ export interface HarnessDaemonOptions {
     readonly dbPath?: string;
     readonly webDistDir?: string;
     readonly token?: string;
+    readonly scopedTokens?: ClientGatewayOptions["scopedTokens"];
+    readonly wsTicketTtlMs?: number;
     readonly controlUrl?: string;
     readonly controlToken?: string;
     readonly socketPath?: string;
@@ -661,6 +663,8 @@ export class HarnessDaemon {
                 host: options.host,
                 port: options.port,
                 token: options.token,
+                scopedTokens: options.scopedTokens,
+                wsTicketTtlMs: options.wsTicketTtlMs,
                 webDistDir: options.webDistDir,
                 attachmentsDir: join(this.dataDir, "attachments"),
                 attachmentGracePeriodMs: options.attachmentGracePeriodMs,

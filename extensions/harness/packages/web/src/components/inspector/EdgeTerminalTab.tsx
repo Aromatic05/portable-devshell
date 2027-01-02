@@ -1,3 +1,4 @@
+import { WsTicketAuthError } from "@portable-devshell/harness-client-runtime";
 import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
@@ -11,7 +12,7 @@ import {
     useHarnessSelector,
     useI18n,
 } from "../../context/HarnessContext.js";
-import { buildTerminalWsUrl } from "../../lib/endpoint.js";
+import { resolveTerminalWsUrl } from "../../lib/endpoint.js";
 import { resolveTheme } from "../../lib/theme.js";
 import styles from "../../styles/Inspector.module.css";
 import { PlusIcon, RefreshIcon, StopIcon, TerminalIcon, TrashIcon, XIcon } from "../ui/Icons.js";
@@ -142,6 +143,8 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
     const reconnectTimerRef = useRef<number | null>(null);
     const reconnectAttemptsRef = useRef(0);
     const intentionalCloseRef = useRef(false);
+    const connectSeqRef = useRef(0);
+    const connectAbortRef = useRef<AbortController | null>(null);
     const visibleRef = useRef(visible);
     visibleRef.current = visible;
     const terminalIdentityRef = useRef<{
@@ -289,116 +292,148 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
             reconnectTimerRef.current = null;
         }
         intentionalCloseRef.current = false;
+        const seq = ++connectSeqRef.current;
+        connectAbortRef.current?.abort();
+        const ctrl = new AbortController();
+        connectAbortRef.current = ctrl;
         if (wsRef.current) {
             const prev = wsRef.current;
             wsRef.current = null;
             prev.close();
         }
-        const wsUrl = buildTerminalWsUrl(endpoint, {
-            sessionId,
-            ...(project?.instance ? { instance: project.instance } : {}),
-            ...(worktreePath ? { workspace: worktreePath } : {}),
-            ...(terminalIdentityRef.current
-                ? {
-                      terminalId: terminalIdentityRef.current.terminalId,
-                      ...(terminalIdentityRef.current.generation !== undefined
-                          ? { generation: terminalIdentityRef.current.generation }
-                          : {}),
-                      ...(lastSeqRef.current > 0 ? { fromSeq: lastSeqRef.current } : {}),
-                  }
-                : {}),
-        });
         syncConnUi("connecting");
-        let ws: WebSocket;
-        try {
-            ws = new WebSocket(wsUrl);
-        } catch {
-            syncConnUi("unavailable");
-            return;
-        }
-        wsRef.current = ws;
 
-        ws.addEventListener("open", () => {
-            if (wsRef.current !== ws) return;
-            reconnectAttemptsRef.current = 0;
-            lastSizeRef.current = { cols: 0, rows: 0 };
-            syncConnUi("connected");
-            sendResize(true);
-        });
-        ws.addEventListener("message", (ev) => {
-            const term = termRef.current;
-            if (wsRef.current !== ws || !term || typeof ev.data !== "string") return;
-            try {
-                const msg = JSON.parse(ev.data) as {
-                    kind?: string;
-                    session?: { terminalId?: string; generation?: number };
-                    snapshot?: { data?: string; seq?: number };
-                    frame?: { data?: string; seq?: number };
-                    data?: string;
-                    error?: unknown;
-                };
-                const ackSeq = (seq?: number) => {
-                    if (typeof seq === "number" && seq > lastSeqRef.current) {
-                        lastSeqRef.current = seq;
-                        sendWs({ type: "ack", throughSeq: seq });
-                    }
-                };
-                if (msg.kind === "seed") {
-                    if (msg.session?.terminalId) {
-                        terminalIdentityRef.current = {
-                            terminalId: msg.session.terminalId,
-                            ...(typeof msg.session.generation === "number"
-                                ? { generation: msg.session.generation }
-                                : {}),
-                        };
-                    }
-                    if (msg.snapshot?.data) {
-                        term.reset();
-                        term.write(msg.snapshot.data);
-                    }
-                    ackSeq(msg.snapshot?.seq);
-                } else if (msg.kind === "output" && msg.frame) {
-                    if (msg.frame.data) term.write(msg.frame.data);
-                    ackSeq(msg.frame.seq);
-                } else if (typeof msg.data === "string") term.write(msg.data);
-                else if (msg.kind === "closed" || msg.kind === "exit") {
-                    if (!(msg.kind === "closed" && msg.error && terminalIdentityRef.current)) {
-                        intentionalCloseRef.current = true;
-                    }
-                    terminalIdentityRef.current = null;
-                    lastSeqRef.current = 0;
-                    syncConnUi("closed");
-                }
-            } catch {
-                term.write(ev.data);
-            }
-        });
-        ws.addEventListener("error", () => {
-            if (wsRef.current === ws) syncConnUi("unavailable");
-        });
-        ws.addEventListener("close", () => {
-            if (wsRef.current !== ws) return;
-            const wasConnecting = connStateRef.current === "connecting";
-            syncConnUi(wasConnecting ? "unavailable" : "closed");
+        const scheduleReconnect = () => {
             if (
-                !intentionalCloseRef.current &&
-                visibleRef.current &&
-                reconnectAttemptsRef.current < MAX_RECONNECT_ATTEMPTS
+                intentionalCloseRef.current ||
+                !visibleRef.current ||
+                reconnectAttemptsRef.current >= MAX_RECONNECT_ATTEMPTS
             ) {
-                const delay = Math.min(1000 * 2 ** reconnectAttemptsRef.current, 10_000);
-                reconnectAttemptsRef.current += 1;
-                reconnectTimerRef.current = window.setTimeout(() => {
-                    reconnectTimerRef.current = null;
-                    connectWs();
-                }, delay);
+                return;
             }
-        });
+            const delay = Math.min(1000 * 2 ** reconnectAttemptsRef.current, 10_000);
+            reconnectAttemptsRef.current += 1;
+            reconnectTimerRef.current = window.setTimeout(() => {
+                reconnectTimerRef.current = null;
+                connectWs();
+            }, delay);
+        };
+
+        const openSocket = (wsUrl: string) => {
+            if (connectSeqRef.current !== seq || intentionalCloseRef.current) return;
+            let ws: WebSocket;
+            try {
+                ws = new WebSocket(wsUrl);
+            } catch {
+                syncConnUi("unavailable");
+                return;
+            }
+            wsRef.current = ws;
+
+            ws.addEventListener("open", () => {
+                if (wsRef.current !== ws) return;
+                reconnectAttemptsRef.current = 0;
+                lastSizeRef.current = { cols: 0, rows: 0 };
+                syncConnUi("connected");
+                sendResize(true);
+            });
+            ws.addEventListener("message", (ev) => {
+                const term = termRef.current;
+                if (wsRef.current !== ws || !term || typeof ev.data !== "string") return;
+                try {
+                    const msg = JSON.parse(ev.data) as {
+                        kind?: string;
+                        session?: { terminalId?: string; generation?: number };
+                        snapshot?: { data?: string; seq?: number };
+                        frame?: { data?: string; seq?: number };
+                        data?: string;
+                        error?: unknown;
+                    };
+                    const ackSeq = (seqNum?: number) => {
+                        if (typeof seqNum === "number" && seqNum > lastSeqRef.current) {
+                            lastSeqRef.current = seqNum;
+                            sendWs({ type: "ack", throughSeq: seqNum });
+                        }
+                    };
+                    if (msg.kind === "seed") {
+                        if (msg.session?.terminalId) {
+                            terminalIdentityRef.current = {
+                                terminalId: msg.session.terminalId,
+                                ...(typeof msg.session.generation === "number"
+                                    ? { generation: msg.session.generation }
+                                    : {}),
+                            };
+                        }
+                        if (msg.snapshot?.data) {
+                            term.reset();
+                            term.write(msg.snapshot.data);
+                        }
+                        ackSeq(msg.snapshot?.seq);
+                    } else if (msg.kind === "output" && msg.frame) {
+                        if (msg.frame.data) term.write(msg.frame.data);
+                        ackSeq(msg.frame.seq);
+                    } else if (typeof msg.data === "string") term.write(msg.data);
+                    else if (msg.kind === "closed" || msg.kind === "exit") {
+                        if (!(msg.kind === "closed" && msg.error && terminalIdentityRef.current)) {
+                            intentionalCloseRef.current = true;
+                        }
+                        terminalIdentityRef.current = null;
+                        lastSeqRef.current = 0;
+                        syncConnUi("closed");
+                    }
+                } catch {
+                    term.write(ev.data);
+                }
+            });
+            ws.addEventListener("error", () => {
+                if (wsRef.current === ws) syncConnUi("unavailable");
+            });
+            ws.addEventListener("close", () => {
+                if (wsRef.current !== ws) return;
+                const wasConnecting = connStateRef.current === "connecting";
+                syncConnUi(wasConnecting ? "unavailable" : "closed");
+                scheduleReconnect();
+            });
+        };
+
+        void resolveTerminalWsUrl(
+            endpoint,
+            {
+                sessionId,
+                ...(project?.instance ? { instance: project.instance } : {}),
+                ...(worktreePath ? { workspace: worktreePath } : {}),
+                ...(terminalIdentityRef.current
+                    ? {
+                          terminalId: terminalIdentityRef.current.terminalId,
+                          ...(terminalIdentityRef.current.generation !== undefined
+                              ? { generation: terminalIdentityRef.current.generation }
+                              : {}),
+                          ...(lastSeqRef.current > 0 ? { fromSeq: lastSeqRef.current } : {}),
+                      }
+                    : {}),
+            },
+            ctrl.signal,
+        ).then(
+            (wsUrl) => {
+                if (connectAbortRef.current === ctrl) connectAbortRef.current = null;
+                openSocket(wsUrl);
+            },
+            (err) => {
+                if (connectAbortRef.current === ctrl) connectAbortRef.current = null;
+                if (connectSeqRef.current !== seq || intentionalCloseRef.current) return;
+                syncConnUi("unavailable");
+                if (!(err instanceof WsTicketAuthError)) scheduleReconnect();
+            },
+        );
     }, [endpoint, project?.instance, worktreePath, sendResize, sendWs, sessionId, syncConnUi]);
 
     useEffect(() => {
         connectWs();
         return () => {
             intentionalCloseRef.current = true;
+            connectSeqRef.current += 1;
+            connectAbortRef.current?.abort();
+            connectAbortRef.current = null;
             if (reconnectTimerRef.current !== null) {
                 window.clearTimeout(reconnectTimerRef.current);
                 reconnectTimerRef.current = null;
@@ -417,6 +452,7 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
         if (!visible) return undefined;
         if (
             !intentionalCloseRef.current &&
+            !connectAbortRef.current &&
             (!wsRef.current || wsRef.current.readyState === WebSocket.CLOSED)
         ) {
             reconnectAttemptsRef.current = 0;

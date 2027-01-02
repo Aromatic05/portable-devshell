@@ -32,25 +32,12 @@ import { selectDraftCanSend, selectSessionSheet, selectThreadDraft } from "../st
 import {
     RpcTransport,
     resolveHttpUrl,
+    type FetchLike,
     type RpcRequestOptions,
     type RpcTransportOptions,
 } from "../transport/RpcTransport.js";
 
-export type FetchLike = (
-    input: string,
-    init?: {
-        readonly method?: string;
-        readonly headers?: Readonly<Record<string, string>>;
-        readonly body?: FormData | Blob | string;
-        readonly signal?: AbortSignal;
-    },
-) => Promise<{
-    readonly ok: boolean;
-    readonly status: number;
-    readonly statusText: string;
-    json(): Promise<unknown>;
-    text(): Promise<string>;
-}>;
+export type { FetchLike };
 
 export interface UploadFileInput {
     readonly name: string;
@@ -100,6 +87,7 @@ export class HarnessClient {
 
     private readonly baseUrl: string;
     private readonly basePath: string | undefined;
+    private readonly token: string | undefined;
     private readonly fetchImpl: FetchLike;
     private readonly uploadCtrls = new Map<
         string,
@@ -112,10 +100,12 @@ export class HarnessClient {
         const { store, storeOptions, fetchImpl, ...transportOptions } = options;
         this.baseUrl = options.baseUrl;
         this.basePath = options.basePath;
+        this.token = options.token?.trim() || undefined;
         this.fetchImpl = fetchImpl ?? defaultFetchImpl();
         this.store = store ?? new ClientStore(storeOptions);
         this.transport = new RpcTransport({
             ...transportOptions,
+            ...(fetchImpl ? { fetchImpl } : {}),
             callbacks: {
                 onConnectionState: (state, error) => {
                     this.store.dispatch({
@@ -268,6 +258,7 @@ export class HarnessClient {
         const url = resolveHttpUrl(this.baseUrl, "/api/attachments", this.basePath);
         const res = await this.fetchImpl(url, {
             method: "POST",
+            ...(this.token ? { headers: { Authorization: `Bearer ${this.token}` } } : {}),
             body: formData,
             ...(signal ? { signal } : {}),
         });

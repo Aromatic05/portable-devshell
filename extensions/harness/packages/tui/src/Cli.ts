@@ -209,6 +209,7 @@ export async function runCli(
 
     const client = new HarnessClient({
         baseUrl: options.url,
+        ...(options.token ? { token: options.token } : {}),
         webSocketFactory: createNodeWebSocketFactory(options.token),
         fetchImpl: createNodeFetchImpl(options.token),
         autoReconnect: !options.nonInteractive,

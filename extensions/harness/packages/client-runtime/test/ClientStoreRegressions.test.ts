@@ -493,4 +493,163 @@ describe("client-runtime real incident regressions (R06 / R08 / R31 / R33 / R38)
         assert.deepEqual(sentMethods, ["sync.bootstrap", "sync.since", "sync.bootstrap"]);
         transport.dispose();
     });
+
+    it("RpcTransport exchanges bearer token for ?ticket= on WS connect (and falls back on 404, stops on 401)", async () => {
+        const openedUrls: string[] = [];
+        const ticketRequests: { url: string; auth?: string; body?: string }[] = [];
+        let ticketStatus = 200;
+
+        const fakeWs = (url: string): WebSocketLike => {
+            openedUrls.push(url);
+            const listeners: Record<string, ((arg?: unknown) => void)[]> = {};
+            const ws: WebSocketLike = {
+                readyState: 1,
+                send(raw: string) {
+                    const req = JSON.parse(raw) as { id: string; method: string };
+                    queueMicrotask(() => {
+                        for (const fn of listeners.message ?? []) {
+                            fn(
+                                JSON.stringify({
+                                    type: "res",
+                                    id: req.id,
+                                    ok: true,
+                                    result: makeBootstrap([], []),
+                                }),
+                            );
+                        }
+                    });
+                },
+                close() {},
+                on(ev, fn) {
+                    (listeners[ev] ??= []).push(fn);
+                },
+                off(ev, fn) {
+                    listeners[ev] = (listeners[ev] ?? []).filter((x) => x !== fn);
+                },
+            };
+            queueMicrotask(() => {
+                for (const fn of listeners.open ?? []) fn();
+            });
+            return ws;
+        };
+
+        const fakeFetch = async (
+            input: string,
+            init?: { headers?: Readonly<Record<string, string>>; body?: unknown },
+        ) => {
+            ticketRequests.push({
+                url: input,
+                ...(init?.headers?.Authorization ? { auth: init.headers.Authorization } : {}),
+                ...(typeof init?.body === "string" ? { body: init.body } : {}),
+            });
+            return {
+                ok: ticketStatus >= 200 && ticketStatus < 300,
+                status: ticketStatus,
+                statusText: ticketStatus === 200 ? "OK" : "Error",
+                async json() {
+                    return { ticket: "ot_ticket_abc", expiresAt: Date.now() + 30_000 };
+                },
+                async text() {
+                    return "";
+                },
+            };
+        };
+
+        // 1. Happy path: exchanges bearer token for ?ticket= and never puts ?token= in WS URL
+        const t1 = new RpcTransport({
+            baseUrl: "http://127.0.0.1:4190",
+            token: "secret-bearer-token",
+            autoReconnect: false,
+            fetchImpl: fakeFetch,
+            webSocketFactory: fakeWs,
+        });
+        t1.connect();
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal(ticketRequests.length, 1);
+        assert.equal(ticketRequests[0]?.url, "http://127.0.0.1:4190/api/auth/ws-ticket");
+        assert.equal(ticketRequests[0]?.auth, "Bearer secret-bearer-token");
+        assert.equal(ticketRequests[0]?.body, JSON.stringify({ purpose: "rpc" }));
+        assert.equal(openedUrls[0], "ws://127.0.0.1:4190/rpc?ticket=ot_ticket_abc");
+        assert.ok(!openedUrls[0]?.includes("token="));
+        assert.equal(t1.getConnectionState(), "connected");
+        t1.dispose();
+
+        // 2. Older daemon returning 404 gracefully falls back to ?token=
+        ticketStatus = 404;
+        const t2 = new RpcTransport({
+            baseUrl: "http://127.0.0.1:4190",
+            token: "secret-bearer-token",
+            autoReconnect: false,
+            fetchImpl: fakeFetch,
+            webSocketFactory: fakeWs,
+        });
+        t2.connect();
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal(openedUrls[1], "ws://127.0.0.1:4190/rpc?token=secret-bearer-token");
+        t2.dispose();
+
+        // 3. 401 surfaces auth error cleanly and does not tight-retry even with autoReconnect: true
+        ticketStatus = 401;
+        const states: { state: string; error?: string }[] = [];
+        const beforeCount = ticketRequests.length;
+        const t3 = new RpcTransport({
+            baseUrl: "http://127.0.0.1:4190",
+            token: "bad-token",
+            autoReconnect: true,
+            reconnectInitialDelayMs: 10,
+            fetchImpl: fakeFetch,
+            webSocketFactory: fakeWs,
+            callbacks: {
+                onConnectionState: (state, error) =>
+                    states.push({ state, ...(error ? { error } : {}) }),
+            },
+        });
+        t3.connect();
+        await new Promise((r) => setTimeout(r, 45));
+        assert.equal(ticketRequests.length - beforeCount, 1);
+        assert.equal(t3.getConnectionState(), "disconnected");
+        assert.match(states[states.length - 1]?.error ?? "", /401/);
+        t3.dispose();
+
+        // 4. Rapid disconnect + reconnect during async ticket exchange drops stale ticket safely
+        ticketStatus = 200;
+        const resolvers: Array<() => void> = [];
+        let callIdx = 0;
+        const raceUrls: string[] = [];
+        const slowFetch = async () => {
+            const idx = ++callIdx;
+            await new Promise<void>((resolve) => resolvers.push(resolve));
+            return {
+                ok: true,
+                status: 200,
+                statusText: "OK",
+                async json() {
+                    return { ticket: `ticket_${idx}`, expiresAt: Date.now() + 30_000 };
+                },
+                async text() {
+                    return "";
+                },
+            };
+        };
+        const t4 = new RpcTransport({
+            baseUrl: "http://127.0.0.1:4190",
+            token: "secret-bearer-token",
+            autoReconnect: false,
+            fetchImpl: slowFetch,
+            webSocketFactory: (url) => {
+                raceUrls.push(url);
+                return fakeWs(url);
+            },
+        });
+        t4.connect();
+        t4.disconnect("cancelled");
+        t4.connect();
+        resolvers[0]?.();
+        await new Promise((r) => setTimeout(r, 10));
+        assert.equal(raceUrls.length, 0);
+        resolvers[1]?.();
+        await new Promise((r) => setTimeout(r, 20));
+        assert.deepEqual(raceUrls, ["ws://127.0.0.1:4190/rpc?ticket=ticket_2"]);
+        t4.dispose();
+    });
 });

@@ -1,7 +1,7 @@
 import {
     normalizeBasePath,
+    resolveAuthenticatedWsUrl,
     resolveHttpUrl,
-    resolveWsUrl,
 } from "@portable-devshell/harness-client-runtime";
 
 export interface EndpointConfig {
@@ -56,31 +56,55 @@ export function buildAttachmentUrl(
     );
 }
 
-export function buildTerminalWsUrl(
+export interface TerminalWsParams {
+    readonly sessionId: string;
+    readonly instance?: string;
+    readonly workspace?: string;
+    readonly terminalId?: string;
+    readonly generation?: number;
+    readonly fromSeq?: number;
+}
+
+const resolveEndpointWsUrl = (
     endpoint: EndpointConfig,
-    params: {
-        readonly sessionId: string;
-        readonly instance?: string;
-        readonly workspace?: string;
-        readonly terminalId?: string;
-        readonly generation?: number;
-        readonly fromSeq?: number;
-    },
-): string {
-    const qs = new URLSearchParams();
-    qs.set("sessionId", params.sessionId);
+    wsPath: string,
+    purpose: "terminal" | "auth-terminal",
+    signal?: AbortSignal,
+): Promise<string> =>
+    resolveAuthenticatedWsUrl({
+        baseUrl: endpoint.baseUrl,
+        basePath: endpoint.basePath,
+        wsPath,
+        ...(endpoint.token ? { token: endpoint.token } : {}),
+        purpose,
+        ...(signal ? { signal } : {}),
+    });
+
+export function resolveTerminalWsUrl(
+    endpoint: EndpointConfig,
+    params: TerminalWsParams,
+    signal?: AbortSignal,
+): Promise<string> {
+    const qs = new URLSearchParams({ sessionId: params.sessionId });
     if (params.instance) qs.set("instance", params.instance);
     if (params.workspace) qs.set("workspace", params.workspace);
     if (params.terminalId) qs.set("terminalId", params.terminalId);
     if (params.generation !== undefined) qs.set("generation", String(params.generation));
     if (params.fromSeq !== undefined && params.fromSeq > 0)
         qs.set("fromSeq", String(params.fromSeq));
-    if (endpoint.token) qs.set("token", endpoint.token);
-    return resolveWsUrl(endpoint.baseUrl, `/ws/terminal?${qs.toString()}`, endpoint.basePath);
+    return resolveEndpointWsUrl(endpoint, `/ws/terminal?${qs.toString()}`, "terminal", signal);
 }
 
-export function buildAuthTerminalWsUrl(endpoint: EndpointConfig, flowId: string): string {
+export function resolveAuthTerminalWsUrl(
+    endpoint: EndpointConfig,
+    flowId: string,
+    signal?: AbortSignal,
+): Promise<string> {
     const qs = new URLSearchParams({ flowId });
-    if (endpoint.token) qs.set("token", endpoint.token);
-    return resolveWsUrl(endpoint.baseUrl, `/ws/auth-terminal?${qs.toString()}`, endpoint.basePath);
+    return resolveEndpointWsUrl(
+        endpoint,
+        `/ws/auth-terminal?${qs.toString()}`,
+        "auth-terminal",
+        signal,
+    );
 }

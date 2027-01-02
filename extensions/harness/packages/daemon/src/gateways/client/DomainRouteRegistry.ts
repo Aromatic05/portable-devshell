@@ -9,9 +9,51 @@ import type {
 
 import { WorktreeOwnershipError } from "../../domains/workspace/Types.js";
 
+export type RpcScope = "read" | "operate" | "admin";
+
+const RPC_SCOPE_RANK: Readonly<Record<RpcScope, number>> = {
+    read: 0,
+    operate: 1,
+    admin: 2,
+};
+
+const ADMIN_EXACT_METHODS = new Set(["projects.delete", "workspace.trustHook"]);
+const ADMIN_MUTATING_DOMAINS = new Set([
+    "providers",
+    "settings",
+    "permissions",
+    "channels",
+    "automation",
+]);
+const READ_DOMAINS = new Set(["sync", "search", "export", "prompts"]);
+const READ_ACTION_RE =
+    /^(?:list|get|read|search|preview|gitStatus|gitDiff|gitBranches|transcript|activity)/u;
+
+export function hasRequiredScope(actual: RpcScope, required: RpcScope): boolean {
+    return RPC_SCOPE_RANK[actual] >= RPC_SCOPE_RANK[required];
+}
+
+export function inferRpcScope(method: string, mutating?: boolean): RpcScope {
+    if (ADMIN_EXACT_METHODS.has(method)) return "admin";
+    const dot = method.indexOf(".");
+    const domain = dot === -1 ? method : method.slice(0, dot);
+    const action = dot === -1 ? "" : method.slice(dot + 1);
+    if (domain === "providers" && action.startsWith("auth")) return "admin";
+    if (ADMIN_MUTATING_DOMAINS.has(domain)) {
+        return mutating === false || (mutating === undefined && READ_ACTION_RE.test(action))
+            ? "read"
+            : "admin";
+    }
+    if (mutating === true) return "operate";
+    if (mutating === false) return "read";
+    if (READ_DOMAINS.has(domain) || READ_ACTION_RE.test(action)) return "read";
+    return "operate";
+}
+
 export interface RpcCallContext {
     readonly signal: AbortSignal;
     readonly requestId?: string;
+    readonly scope?: RpcScope;
 }
 
 export type RpcRouteHandler<R = unknown> = (
@@ -22,6 +64,7 @@ export type RpcRouteHandler<R = unknown> = (
 export interface RpcRouteDefinition {
     readonly method: string;
     readonly mutating: boolean;
+    readonly scope: RpcScope;
     readonly handler: RpcRouteHandler;
 }
 
@@ -87,16 +130,21 @@ export class DomainRouteRegistry {
     register<M extends RpcMethodName>(
         method: M,
         handler: RpcRouteHandler<RpcResult<M>>,
-        opts?: { readonly mutating?: boolean },
+        opts?: { readonly mutating?: boolean; readonly scope?: RpcScope },
     ): void;
     register(
         method: string,
         handler: RpcRouteHandler,
-        opts: { readonly mutating?: boolean } = {},
+        opts: { readonly mutating?: boolean; readonly scope?: RpcScope } = {},
     ): void {
         const key = method.trim();
         if (!key) throw new Error("RPC method name must not be empty");
-        this.routes.set(key, { method: key, mutating: opts.mutating ?? false, handler });
+        const scope = opts.scope ?? inferRpcScope(key, opts.mutating);
+        this.routes.set(key, { method: key, mutating: opts.mutating ?? false, scope, handler });
+    }
+
+    getRouteScope(method: string): RpcScope {
+        return this.routes.get(method)?.scope ?? inferRpcScope(method);
     }
 
     has(method: string): boolean {
@@ -115,6 +163,14 @@ export class DomainRouteRegistry {
         const route = this.routes.get(method);
         if (!route) {
             throw new RpcRouteError("rpc.method_not_found", `Unknown RPC method "${method}"`, 404);
+        }
+        if (ctx.scope !== undefined && !hasRequiredScope(ctx.scope, route.scope)) {
+            throw new RpcRouteError(
+                "auth.forbidden",
+                `Forbidden: insufficient scope "${ctx.scope}" for "${method}" (requires "${route.scope}")`,
+                403,
+                { scope: ctx.scope, requiredScope: route.scope },
+            );
         }
         if (this.draining && route.mutating) {
             throw new RpcRouteError(

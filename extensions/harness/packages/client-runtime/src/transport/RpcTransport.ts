@@ -33,6 +33,39 @@ export interface WebSocketLike {
 
 export type WebSocketFactory = (url: string, protocols: readonly string[]) => WebSocketLike;
 
+export type FetchLike = (
+    input: string,
+    init?: {
+        readonly method?: string;
+        readonly headers?: Readonly<Record<string, string>>;
+        readonly body?: FormData | Blob | string;
+        readonly signal?: AbortSignal;
+    },
+) => Promise<{
+    readonly ok: boolean;
+    readonly status: number;
+    readonly statusText: string;
+    json(): Promise<unknown>;
+    text(): Promise<string>;
+}>;
+
+export type WsTicketPurpose = "rpc" | "terminal" | "auth-terminal";
+
+export type WsTicketExchangeResult =
+    | { readonly kind: "ticket"; readonly ticket: string; readonly expiresAt?: number }
+    | { readonly kind: "unsupported" }
+    | { readonly kind: "unauthorized"; readonly status: 401 | 403; readonly message: string };
+
+export class WsTicketAuthError extends Error {
+    readonly status: 401 | 403;
+
+    constructor(status: 401 | 403, message: string) {
+        super(message);
+        this.name = "WsTicketAuthError";
+        this.status = status;
+    }
+}
+
 export interface RpcRequestOptions {
     readonly timeoutMs?: number;
     readonly signal?: AbortSignal;
@@ -61,6 +94,8 @@ export interface RpcTransportOptions {
     readonly baseUrl: string;
     readonly basePath?: string;
     readonly wsPath?: string;
+    readonly token?: string;
+    readonly fetchImpl?: FetchLike;
     readonly webSocketFactory?: WebSocketFactory;
     readonly requestTimeoutMs?: number;
     readonly autoReconnect?: boolean;
@@ -80,6 +115,7 @@ interface PendingRequest {
 }
 
 const SOCKET_EVENTS = ["open", "message", "close", "error"] as const;
+const DEFAULT_WS_TICKET_TIMEOUT_MS = 5_000;
 const TEXT_DECODER = new TextDecoder();
 const rpcErr = (code: string, message: string): RpcError => new RpcError({ code, message });
 const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -118,6 +154,95 @@ export const resolveHttpUrl = (baseUrl: string, path: string, basePath?: string)
     resolveUrl(baseUrl, path, basePath, "http");
 export const resolveWsUrl = (baseUrl: string, wsPath = "/rpc", basePath?: string): string =>
     resolveUrl(baseUrl, wsPath, basePath, "ws");
+
+export interface WsTicketRequestOptions {
+    readonly baseUrl: string;
+    readonly basePath?: string;
+    readonly token: string;
+    readonly purpose: WsTicketPurpose;
+    readonly fetchImpl?: FetchLike;
+    readonly timeoutMs?: number;
+    readonly signal?: AbortSignal;
+}
+
+export async function exchangeWsTicket(
+    opts: WsTicketRequestOptions,
+): Promise<WsTicketExchangeResult> {
+    if (opts.signal?.aborted) {
+        const err = new Error("WS ticket request aborted");
+        err.name = "AbortError";
+        throw err;
+    }
+    const fetchFn: FetchLike | undefined =
+        opts.fetchImpl ??
+        (typeof globalThis.fetch === "function"
+            ? (input, init) => globalThis.fetch(input, init)
+            : undefined);
+    if (!fetchFn) throw new Error("No fetch implementation available for WS ticket exchange");
+
+    const ctrl = new AbortController();
+    const timer = setTimeout(
+        () => ctrl.abort(),
+        Math.max(100, opts.timeoutMs ?? DEFAULT_WS_TICKET_TIMEOUT_MS),
+    );
+    const onOuterAbort = () => ctrl.abort();
+    opts.signal?.addEventListener("abort", onOuterAbort, { once: true });
+    try {
+        const res = await fetchFn(
+            resolveHttpUrl(opts.baseUrl, "/api/auth/ws-ticket", opts.basePath),
+            {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    Authorization: `Bearer ${opts.token}`,
+                },
+                body: JSON.stringify({ purpose: opts.purpose }),
+                signal: ctrl.signal,
+            },
+        );
+        if (res.status === 404) return { kind: "unsupported" };
+        if (res.status === 401 || res.status === 403) {
+            return {
+                kind: "unauthorized",
+                status: res.status,
+                message: `WS ticket authentication failed (${res.status})`,
+            };
+        }
+        if (!res.ok) throw new Error(`WS ticket request failed (${res.status} ${res.statusText})`);
+        const data = (await res.json()) as { ticket?: unknown; expiresAt?: unknown };
+        if (typeof data?.ticket !== "string" || !data.ticket) {
+            throw new Error("WS ticket response missing ticket");
+        }
+        return {
+            kind: "ticket",
+            ticket: data.ticket,
+            ...(typeof data.expiresAt === "number" ? { expiresAt: data.expiresAt } : {}),
+        };
+    } finally {
+        clearTimeout(timer);
+        opts.signal?.removeEventListener("abort", onOuterAbort);
+    }
+}
+
+export async function resolveAuthenticatedWsUrl(
+    opts: Omit<WsTicketRequestOptions, "token"> & {
+        readonly wsPath: string;
+        readonly token?: string;
+    },
+): Promise<string> {
+    const url = new URL(resolveWsUrl(opts.baseUrl, opts.wsPath, opts.basePath));
+    const token = opts.token?.trim();
+    if (!token) return url.toString();
+    const res = await exchangeWsTicket({ ...opts, token });
+    if (res.kind === "unauthorized") throw new WsTicketAuthError(res.status, res.message);
+    if (res.kind === "ticket") {
+        url.searchParams.delete("token");
+        url.searchParams.set("ticket", res.ticket);
+    } else {
+        url.searchParams.set("token", token);
+    }
+    return url.toString();
+}
 
 function defaultWsFactory(url: string, protocols: readonly string[]): WebSocketLike {
     const g: { WebSocket?: new (url: string, p?: string | string[]) => WebSocketLike } = globalThis;
@@ -161,6 +286,11 @@ function bindSocket(
 /** Browser & Node safe WebSocket RPC transport for `devshell-harness-rpc.v1` with resume & bootstrap fallback (R30). */
 export class RpcTransport {
     private readonly cfg: {
+        readonly baseUrl: string;
+        readonly basePath: string | undefined;
+        readonly wsPath: string;
+        readonly token: string | undefined;
+        readonly fetchImpl: FetchLike | undefined;
         readonly wsUrl: string;
         readonly wsFactory: WebSocketFactory;
         readonly timeoutMs: number;
@@ -175,6 +305,7 @@ export class RpcTransport {
 
     private socket: WebSocketLike | undefined;
     private unbindSocket: (() => void) | undefined;
+    private ticketAbort: AbortController | undefined;
     private state: TransportState = "disconnected";
     private manualDisconnect = false;
     private disposed = false;
@@ -194,8 +325,14 @@ export class RpcTransport {
 
     constructor(opts: RpcTransportOptions) {
         const initDelay = Math.max(10, opts.reconnectInitialDelayMs ?? 500);
+        const wsPath = opts.wsPath ?? "/rpc";
         this.cfg = {
-            wsUrl: resolveWsUrl(opts.baseUrl, opts.wsPath ?? "/rpc", opts.basePath),
+            baseUrl: opts.baseUrl,
+            basePath: opts.basePath,
+            wsPath,
+            token: opts.token?.trim() || undefined,
+            fetchImpl: opts.fetchImpl,
+            wsUrl: resolveWsUrl(opts.baseUrl, wsPath, opts.basePath),
             wsFactory: opts.webSocketFactory ?? defaultWsFactory,
             timeoutMs: Math.max(100, opts.requestTimeoutMs ?? 30_000),
             autoReconnect: opts.autoReconnect ?? true,
@@ -215,7 +352,11 @@ export class RpcTransport {
     readonly connect = (): void => {
         if (this.disposed) throw new Error("RpcTransport has been disposed");
         this.bindWakeListeners();
-        if (this.socket && (this.socket.readyState === 1 || this.socket.readyState === 0)) return;
+        if (
+            this.ticketAbort ||
+            (this.socket && (this.socket.readyState === 1 || this.socket.readyState === 0))
+        )
+            return;
         this.manualDisconnect = false;
         this.clearTimer();
         this.openSocket(this.hasBootstrapped ? "reconnecting" : "connecting");
@@ -333,7 +474,7 @@ export class RpcTransport {
             this.reconnectAttempt = 0;
             if (this.socket && this.socket.readyState === 1) {
                 void this.syncNow().catch(() => {});
-            } else if (!this.socket || this.socket.readyState > 1) {
+            } else if (!this.ticketAbort && (!this.socket || this.socket.readyState > 1)) {
                 this.clearTimer();
                 this.openSocket(this.hasBootstrapped ? "reconnecting" : "connecting");
             }
@@ -368,9 +509,47 @@ export class RpcTransport {
         this.teardownSocket();
         const gen = ++this.gen;
         this.setState(nextState);
+        if (this.cfg.token) {
+            void this.openSocketWithTicket(gen, this.cfg.token);
+            return;
+        }
+        this.attachWebSocket(gen, this.cfg.wsUrl);
+    }
+
+    private async openSocketWithTicket(gen: number, token: string): Promise<void> {
+        const ctrl = new AbortController();
+        this.ticketAbort = ctrl;
+        try {
+            const targetUrl = await resolveAuthenticatedWsUrl({
+                baseUrl: this.cfg.baseUrl,
+                wsPath: this.cfg.wsPath,
+                ...(this.cfg.basePath !== undefined ? { basePath: this.cfg.basePath } : {}),
+                token,
+                purpose: "rpc",
+                ...(this.cfg.fetchImpl ? { fetchImpl: this.cfg.fetchImpl } : {}),
+                signal: ctrl.signal,
+            });
+            if (this.ticketAbort === ctrl) this.ticketAbort = undefined;
+            if (gen !== this.gen || this.disposed || this.manualDisconnect) return;
+            this.attachWebSocket(gen, targetUrl);
+        } catch (err) {
+            if (this.ticketAbort === ctrl) this.ticketAbort = undefined;
+            if (gen !== this.gen || this.disposed || this.manualDisconnect) return;
+            if (err instanceof WsTicketAuthError) {
+                this.resetSync();
+                this.teardownSocket();
+                this.rejectAll(rpcErr("auth.unauthorized", err.message));
+                this.setState("disconnected", err.message);
+                return;
+            }
+            this.handleDisconnect(gen, errText(err));
+        }
+    }
+
+    private attachWebSocket(gen: number, wsUrl: string): void {
         let ws: WebSocketLike;
         try {
-            ws = this.cfg.wsFactory(this.cfg.wsUrl, [HARNESS_WS_SUBPROTOCOL]);
+            ws = this.cfg.wsFactory(wsUrl, [HARNESS_WS_SUBPROTOCOL]);
         } catch (err) {
             this.handleDisconnect(gen, errText(err));
             return;
@@ -518,6 +697,11 @@ export class RpcTransport {
     }
 
     private teardownSocket(code?: number, reason?: string): void {
+        if (this.ticketAbort) {
+            const ctrl = this.ticketAbort;
+            this.ticketAbort = undefined;
+            ctrl.abort();
+        }
         const ws = this.socket;
         this.socket = undefined;
         this.unbindSocket?.();
