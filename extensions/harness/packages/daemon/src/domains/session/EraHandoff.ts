@@ -46,10 +46,25 @@ export interface EraHandoffDeps {
         thread: Thread,
     ) => Promise<string[]>;
     readonly abortThread: (threadId: string) => Promise<void>;
+    readonly onArchiveThreadTail?: (threadId: string, summaryHint?: string) => void;
+    readonly onInvalidateThreadHistory?: (
+        threadId: string,
+        afterSeq: number,
+        nowIso: string,
+    ) => void;
+    readonly isRollbackBlocked?: (sessionId: string) => string | undefined;
 }
 
 export class EraHandoffController {
     constructor(private readonly deps: EraHandoffDeps) {}
+
+    private safeArchiveThreadTail(threadId: string, summaryHint?: string): void {
+        try {
+            this.deps.onArchiveThreadTail?.(threadId, summaryHint);
+        } catch {
+            // Passive archive failure must never block chat or handoff
+        }
+    }
 
     async compactThread(
         threadId: string,
@@ -102,6 +117,7 @@ export class EraHandoffController {
                         : null,
                 });
                 if (result.resetSession && live) live.needsHandleReset = true;
+                this.safeArchiveThreadTail(thread.id, summary);
                 return { thread: updated, summary };
             }
 
@@ -127,6 +143,7 @@ export class EraHandoffController {
                 handoff,
             });
             if (live) live.needsHandleReset = true;
+            this.safeArchiveThreadTail(thread.id, handoff.summary);
             return { thread: updated, handoff, summary: handoff.summary };
         } finally {
             await liveRegistry.threadMutex.run(threadId, async () => {
@@ -316,6 +333,7 @@ export class EraHandoffController {
                 const oldThread = s.getThread(oldMain.id)!;
                 const newThread = s.getThread(newThreadId)!;
                 const freshSession = s.getSession(params.sessionId)!;
+                this.safeArchiveThreadTail(oldMain.id, params.handoff.summary);
                 this.deps.prewarm?.invalidate(oldMain.id);
 
                 return {
@@ -347,6 +365,11 @@ export class EraHandoffController {
         opts: { readonly restoreFiles?: boolean } = {},
     ): Promise<Thread> {
         const { s, providers, liveRegistry, workspace, abortThread } = this.deps;
+        const initialThread = s.requireThread(threadId);
+        const blockedReason = this.deps.isRollbackBlocked?.(initialThread.sessionId);
+        if (blockedReason) {
+            throw new Error(blockedReason);
+        }
         if (liveRegistry.get(threadId)?.activeTurnId) await abortThread(threadId);
 
         const live = await liveRegistry.threadMutex.run(threadId, async () => {
@@ -528,6 +551,10 @@ export class EraHandoffController {
                     !nativeRolledBack && thread.backing.kind === "owned"
                         ? inheritOwnedBacking(thread)
                         : thread.backing;
+                s.run(
+                    "UPDATE threads SET history_version = history_version + 1 WHERE id = ?",
+                    threadId,
+                );
                 const fresh = s.patchThread(
                     threadId,
                     {
@@ -554,6 +581,7 @@ export class EraHandoffController {
                 };
             });
 
+            this.deps.onInvalidateThreadHistory?.(threadId, cutoffSeq, now);
             if (live && !nativeRolledBack) live.needsHandleReset = true;
             this.deps.prewarm?.invalidate(threadId);
             return updated;

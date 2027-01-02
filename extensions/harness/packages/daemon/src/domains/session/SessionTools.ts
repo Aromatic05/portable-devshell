@@ -38,26 +38,74 @@ export function registerSessionTools(registry: ToolRegistry, session: SessionDom
             {
                 name: "agent_inspect",
                 description:
-                    "Inspect the current thread, a sibling/child subagent, or parent by path or relative reference.",
+                    "Inspect the current thread, a sibling/child subagent, a frozen Era, or an authorized session by ID or path. Supports pagination, dialogue view, and host-managed read-only Markdown artifact export.",
                 tier: "direct",
                 readOnly: true,
                 inputSchema: {
                     type: "object",
                     additionalProperties: false,
                     properties: {
-                        target: { type: "string" },
-                        includeItems: { type: "boolean" },
+                        target: {
+                            type: "string",
+                            description:
+                                "Thread ID, relative path ('.', '..', 'main'), absolute thread path, frozen Era thread ID, or authorized 'session:<sessionId>'.",
+                        },
+                        includeItems: {
+                            type: "boolean",
+                            description:
+                                "Include transcript items inline (subject to maxChars). Defaults to false.",
+                        },
+                        view: {
+                            type: "string",
+                            enum: ["all", "dialogue"],
+                            description:
+                                "'dialogue' keeps user/assistant/compaction/handoff items and excludes verbose tool logs. Defaults to 'all'.",
+                        },
+                        fromSeq: { type: "integer", minimum: 1 },
+                        toSeq: { type: "integer", minimum: 1 },
+                        expectedFirstItemId: {
+                            type: "string",
+                            description:
+                                "Optional itemId anchor from passive memory to verify history was not rolled back before reading.",
+                        },
+                        expectedLastItemId: {
+                            type: "string",
+                            description:
+                                "Optional trailing itemId anchor from passive memory to verify history integrity.",
+                        },
+                        beforeSeq: { type: "integer", minimum: 1 },
                         limit: { type: "integer", minimum: 1, maximum: 100 },
+                        maxChars: {
+                            type: "integer",
+                            minimum: 200,
+                            maximum: 32000,
+                            description:
+                                "Inline character cap when includeItems=true. Defaults to 16000.",
+                        },
+                        exportToMd: {
+                            type: "boolean",
+                            description:
+                                "Generate a host-managed read-only Markdown artifact. Defaults to false.",
+                        },
                     },
                 },
                 execute: async (input, ctx) => {
                     const obj = asRecord(input);
+                    const viewRaw = str(obj.view);
                     const result = await session.inspectAgent(
                         ctx.scope.threadId,
                         str(obj.target),
                         compactObject({
                             includeItems: bool(obj.includeItems) ?? false,
+                            view: viewRaw === "dialogue" ? ("dialogue" as const) : undefined,
+                            fromSeq: num(obj.fromSeq),
+                            toSeq: num(obj.toSeq),
+                            expectedFirstItemId: str(obj.expectedFirstItemId),
+                            expectedLastItemId: str(obj.expectedLastItemId),
+                            beforeSeq: num(obj.beforeSeq),
                             limit: num(obj.limit),
+                            maxChars: num(obj.maxChars),
+                            exportToMd: bool(obj.exportToMd),
                             signal: ctx.signal,
                         }),
                     );

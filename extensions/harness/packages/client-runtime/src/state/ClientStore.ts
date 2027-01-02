@@ -63,6 +63,7 @@ export interface ThreadStreamingState {
 
 export interface ServerSlice {
     readonly revision: number;
+    readonly channelRevision: number;
     readonly connectionState: ConnectionState;
     readonly lastError?: string;
     readonly projects: Readonly<Record<string, Project>>;
@@ -188,7 +189,12 @@ export interface UiSlice {
         readonly projectId?: string;
     };
     readonly requestedFileBySession: Readonly<Record<string, string | undefined>>;
-    readonly botsTab: "bots" | "channels";
+    readonly botsTab: "bots" | "channels" | "profiles";
+    readonly botsIntent?: {
+        readonly kind: "session" | "channel";
+        readonly id: string | null;
+        readonly subTab?: string;
+    };
     readonly toasts: readonly ToastNotice[];
 }
 
@@ -279,7 +285,8 @@ export type ClientAction =
           readonly sessionId: string;
           readonly filePath?: string;
       }
-    | { readonly type: "ui/set_bots_tab"; readonly tab: "bots" | "channels" }
+    | { readonly type: "ui/set_bots_tab"; readonly tab: "bots" | "channels" | "profiles" }
+    | { readonly type: "ui/set_bots_intent"; readonly intent?: UiSlice["botsIntent"] }
     | { readonly type: "ui/push_toast"; readonly toast: ToastNotice }
     | { readonly type: "ui/dismiss_toast"; readonly id: number };
 
@@ -324,6 +331,7 @@ function getWindowItemIds(items: readonly StepItem[]): ReadonlySet<string> {
 const createInitialClientState = (): ClientState => ({
     server: {
         revision: 0,
+        channelRevision: 0,
         connectionState: "disconnected",
         projects: {},
         sessions: {},
@@ -803,6 +811,7 @@ function applyBootstrap(state: ClientState, snap: BootstrapSnapshot): ClientStat
     return {
         server: {
             revision: snap.revision,
+            channelRevision: state.server.channelRevision + 1,
             connectionState: state.server.connectionState,
             projects: indexById(snap.projects),
             sessions,
@@ -968,7 +977,10 @@ function applyChangeEvent(
     maxTurns: number,
 ): ClientState {
     if (event.revision <= state.server.revision) return state;
-    const base = patchServer(state, { revision: event.revision });
+    const base = patchServer(state, {
+        revision: event.revision,
+        ...(event.topic === "channel" ? { channelRevision: state.server.channelRevision + 1 } : {}),
+    });
     const s = base.server;
     const p = event.payload;
     const obj = isObj(p) ? p : undefined;
@@ -1850,6 +1862,8 @@ function reduceClientState(
         }
         case "ui/set_bots_tab":
             return u.botsTab === action.tab ? state : patchUi(state, { botsTab: action.tab });
+        case "ui/set_bots_intent":
+            return patchUi(state, { botsIntent: action.intent });
         case "ui/push_toast":
             return patchUi(state, {
                 toasts: [...u.toasts.filter((t) => t.id !== action.toast.id), action.toast],

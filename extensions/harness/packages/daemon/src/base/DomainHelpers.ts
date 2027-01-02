@@ -7,6 +7,7 @@ import type { ChangeBus } from "./ChangeBus.js";
 import type { Store } from "./Store.js";
 
 export interface ScopeAnchors {
+    readonly memoryScopeId?: string;
     readonly projectId?: string;
     readonly sessionId?: string;
     readonly threadId?: string;
@@ -72,21 +73,24 @@ export function pickNullable<T>(
 }
 
 export function normalizeScopeAnchors(scope: MemoryScope, anchors: ScopeAnchors): ScopeAnchors {
+    const scopePart = anchors.memoryScopeId ? { memoryScopeId: anchors.memoryScopeId } : {};
     switch (scope) {
         case "global":
-            return {};
+            return { ...scopePart };
         case "project":
             if (!anchors.projectId) throw new Error("project scope requires projectId");
-            return { projectId: anchors.projectId };
+            return { ...scopePart, projectId: anchors.projectId };
         case "session":
             if (!anchors.sessionId) throw new Error("session scope requires sessionId");
             return {
+                ...scopePart,
                 ...(anchors.projectId ? { projectId: anchors.projectId } : {}),
                 sessionId: anchors.sessionId,
             };
         case "thread":
             if (!anchors.threadId) throw new Error("thread scope requires threadId");
             return {
+                ...scopePart,
                 ...(anchors.projectId ? { projectId: anchors.projectId } : {}),
                 ...(anchors.sessionId ? { sessionId: anchors.sessionId } : {}),
                 threadId: anchors.threadId,
@@ -115,6 +119,23 @@ export function buildScopeVisibilitySql(
         params.push(ctx.threadId);
     }
     return { clause: `(${branches.join(" OR ")})`, params };
+}
+
+export function buildMemoryVisibilitySql(
+    alias: string,
+    ctx: ScopeAnchors,
+): { readonly clause: string; readonly params: string[] } {
+    const base = buildScopeVisibilitySql(alias, ctx);
+    if (ctx.memoryScopeId) {
+        return {
+            clause: `(${alias}.memory_scope_id = ? AND ${base.clause})`,
+            params: [ctx.memoryScopeId, ...base.params],
+        };
+    }
+    return {
+        clause: `(${alias}.memory_scope_id IS NULL AND ${base.clause})`,
+        params: base.params,
+    };
 }
 
 export type EventPayload = JsonValue | object;

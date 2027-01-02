@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import {
     compactObject,
     type AttachmentRef,
@@ -11,6 +13,7 @@ import {
     type ToolCallItem,
     type ToolResultItem,
     type Turn,
+    type TurnOrigin,
     type UserMessageItem,
 } from "@portable-devshell/harness-contracts";
 import {
@@ -61,6 +64,10 @@ export interface TurnRunnerDeps {
         driverInstanceId: string,
         modelId?: string,
     ) => number | undefined;
+    readonly resolveAttachmentPath?: (
+        attachmentId: string,
+        scope: { readonly sessionId: string; readonly memoryScopeId?: string },
+    ) => string | undefined;
     readonly buildMcpScopeInput: (
         project: Project,
         session: Session,
@@ -77,8 +84,10 @@ export interface TurnRunnerDeps {
         session: Session,
         thread: Thread,
         prompt: string,
+        origin?: TurnOrigin,
     ) => Promise<{
         readonly systemInstructions?: string;
+        readonly turnContext?: string;
         readonly skillAllowedTools?: readonly string[];
     }>;
     readonly createAndAwaitInteraction: (
@@ -109,6 +118,7 @@ interface SteerEntry {
     readonly id: string;
     readonly prompt: string;
     readonly attachments?: readonly AttachmentRef[];
+    readonly origin?: TurnOrigin;
     readonly createdAt: string;
 }
 
@@ -131,6 +141,26 @@ export class TurnRunner {
     waitForTurn = (turnId: string): Promise<Turn | undefined> =>
         this.turnWaiters.get(turnId) ?? Promise.resolve(this.deps.s.getTurn(turnId));
 
+    private hydrateAttachmentsForDriver(
+        attachments: readonly AttachmentRef[] | undefined,
+        scope: { readonly sessionId: string; readonly memoryScopeId?: string },
+    ): readonly AttachmentRef[] | undefined {
+        if (!attachments?.length) return undefined;
+        const resolvePath = this.deps.resolveAttachmentPath;
+        return attachments.map((att) => {
+            const rawUrl = att.url?.trim() ?? "";
+            const apiMatch = /^\/api\/attachments\/([a-zA-Z0-9_-]{1,64})$/u.exec(rawUrl);
+            const targetId = apiMatch?.[1] ?? (!rawUrl ? att.id : undefined);
+            if (targetId && resolvePath) {
+                const localPath = resolvePath(targetId, scope);
+                if (localPath) return { ...att, url: localPath };
+            }
+            // Security: never pass arbitrary client-supplied local/file:// URLs to drivers.
+            const { url: _dropped, ...safeRef } = att;
+            return safeRef;
+        });
+    }
+
     private emitPendingSteers(threadId: string, active: ActiveTurnSteerState): void {
         this.deps.bus.emitTransient({
             type: "transient",
@@ -151,6 +181,7 @@ export class TurnRunner {
         input: {
             readonly prompt: string;
             readonly attachments?: readonly AttachmentRef[];
+            readonly origin?: TurnOrigin;
             readonly deleteQueuedTurnId?: string;
         },
     ): Promise<{ readonly accepted: true; readonly turn?: Turn } | undefined> {
@@ -183,17 +214,25 @@ export class TurnRunner {
             id: newId("str"),
             prompt: input.prompt,
             ...(atts ? { attachments: atts } : {}),
+            ...(input.origin ? { origin: input.origin } : {}),
             createdAt: now,
         };
         if (active.readyForSteer && active.handle) {
             if (!active.handle.steer) return undefined;
             const latest = s.requireThread(threadId);
+            const sess = s.getSession(latest.sessionId);
+            const steerScope = {
+                sessionId: latest.sessionId,
+                ...((input.origin?.memoryScopeId ?? sess?.memoryScopeId)
+                    ? { memoryScopeId: input.origin?.memoryScopeId ?? sess?.memoryScopeId }
+                    : {}),
+            };
             const accepted = await active.handle
                 .steer(
                     compactObject({
                         turnId: active.turnId,
                         prompt: input.prompt,
-                        attachments: atts,
+                        attachments: this.hydrateAttachmentsForDriver(atts, steerScope),
                         model: latest.model,
                         reasoningEffort: latest.reasoningEffort,
                     }) as TurnDispatchInput,
@@ -250,6 +289,7 @@ export class TurnRunner {
         input: {
             readonly prompt: string;
             readonly attachments?: readonly AttachmentRef[];
+            readonly origin?: TurnOrigin;
             readonly idempotencyKey?: string;
             readonly eraHandoff?: EraHandoffResult;
             readonly existingQueuedTurnId?: string;
@@ -266,6 +306,13 @@ export class TurnRunner {
         );
 
         const transition = await liveRegistry.threadMutex.run(threadId, async () => {
+            if (input.idempotencyKey) {
+                const hit = s.getIdempotentResult<SendMessageResult>(
+                    input.idempotencyKey,
+                    "threads.send",
+                );
+                if (hit) return { kind: "idempotent" as const, result: hit };
+            }
             const latest = s.requireThread(threadId);
             if (latest.status === "frozen") {
                 const latestSession = s.requireSession(latest.sessionId);
@@ -293,6 +340,7 @@ export class TurnRunner {
                     threadId,
                     prompt: input.prompt,
                     attachments: input.attachments,
+                    ...(input.origin ? { origin: input.origin } : {}),
                     idempotencyKey: input.idempotencyKey,
                     idempotencyMethod: "threads.send",
                     buildResult: (turn) => ({
@@ -333,12 +381,13 @@ export class TurnRunner {
                     );
                 } else {
                     s.run(
-                        `INSERT INTO turns (id, thread_id, state, prompt, attachments_json, created_at, started_at)
-                         VALUES (?, ?, 'running', ?, ?, ?, ?)`,
+                        `INSERT INTO turns (id, thread_id, state, prompt, attachments_json, origin_json, created_at, started_at)
+                         VALUES (?, ?, 'running', ?, ?, ?, ?, ?)`,
                         turnId,
                         threadId,
                         input.prompt,
                         input.attachments?.length ? JSON.stringify(input.attachments) : null,
+                        input.origin ? JSON.stringify(input.origin) : null,
                         now,
                         now,
                     );
@@ -408,7 +457,9 @@ export class TurnRunner {
             return { kind: "started" as const, turn: committed.turn, abortController };
         });
 
-        if (transition.kind === "idempotent") return transition.cached;
+        if (transition.kind === "idempotent") {
+            return "cached" in transition ? transition.cached : transition.result;
+        }
         if (transition.kind === "reroute")
             return this.dispatchOrQueueTurn(transition.targetThreadId, input);
         if (transition.kind === "queued" || transition.kind === "already_busy") {
@@ -509,6 +560,7 @@ export class TurnRunner {
         let lastFlushedReasoningText = "";
         let lastFinalizedAssistantText = "";
         let sentHandoff = false;
+        let lastFinalizedReasoningText = "";
 
         const buildSteerItem = (st: SteerEntry, now: string): UserMessageItem => ({
             id: newId("itm"),
@@ -529,6 +581,7 @@ export class TurnRunner {
             }
             const text = streamedReasoning;
             lastFlushedReasoningText = text.trim();
+            lastFinalizedReasoningText = streamedReasoning;
             const item: StepItem = {
                 id: reasoningDeltaItemId,
                 threadId,
@@ -601,10 +654,26 @@ export class TurnRunner {
                 session,
                 thread,
                 turn.prompt,
+                turn.origin,
             );
-            // P1-4: Unconditionally update skillAllowedTools (clears prior turn restriction!)
+            // Unconditionally apply per-turn scope overrides (clears prior turn restriction!)
+            const ownedBacking = thread.backing.kind === "owned" ? thread.backing : undefined;
+            const effectiveBoundary = turn.origin?.effectiveBoundary ?? thread.boundary;
+            const effectiveApproval =
+                turn.origin?.effectiveApprovalProfile ??
+                ownedBacking?.approvalProfile ??
+                "workspace-auto";
+            const effectiveMemoryScope = turn.origin?.memoryScopeId ?? session.memoryScopeId;
+            const effectiveExecutionMode = effectiveBoundary
+                ? "devshell-strict"
+                : (ownedBacking?.executionMode ?? "local-hybrid");
             mcpGateway.updateScope(live.mcpScope.scopeId, {
                 skillAllowedTools: contrib.skillAllowedTools,
+                boundary: effectiveBoundary,
+                approvalProfile: effectiveApproval,
+                memoryScopeId: effectiveMemoryScope,
+                executionMode: effectiveExecutionMode,
+                originBindingId: turn.origin?.bindingId,
             });
             await mcpGateway
                 .refreshDynamicTools(live.mcpScope, abortController.signal)
@@ -660,31 +729,55 @@ export class TurnRunner {
                 throw new Error("Turn aborted before handle open");
             }
 
-            const handle = await liveRegistry.ensureHandle(live, (lt) =>
-                this.deps.openDriverHandle(
+            const nextPrefixHash = createHash("sha256")
+                .update(
+                    `${effectiveExecutionMode}\0${effectiveApproval}\0${contrib.systemInstructions ?? ""}`,
+                )
+                .digest("hex")
+                .slice(0, 16);
+            if (live.handle && live.staticPrefixHash && live.staticPrefixHash !== nextPrefixHash) {
+                live.needsHandleReset = true;
+            }
+            const handle = await liveRegistry.ensureHandle(live, async (lt) => {
+                const opened = await this.deps.openDriverHandle(
                     lt,
                     project,
                     contrib.systemInstructions,
                     abortController.signal,
-                ),
-            );
+                );
+                lt.staticPrefixHash = nextPrefixHash;
+                return opened;
+            });
             if (abortController.signal.aborted) {
                 throw new Error("Turn aborted before dispatch");
             }
             tracker = new TurnTimingTracker(Math.max(0, Date.now() - openStart), Date.now());
 
             const latest = s.requireThread(threadId);
+            const contextWindow = this.deps.resolveModelContextWindow(
+                latest.driverInstanceId,
+                latest.model,
+            );
+            const attachmentScope = {
+                sessionId: session.id,
+                ...(effectiveMemoryScope ? { memoryScopeId: effectiveMemoryScope } : {}),
+            };
+            const hydratedAttachments = this.hydrateAttachmentsForDriver(
+                turn.attachments,
+                attachmentScope,
+            );
             sentHandoff = Boolean(latest.handoff && latest.handoffPending);
             const dispatchInput = compactObject({
                 turnId: turn.id,
                 prompt: turn.prompt,
-                attachments: turn.attachments?.length ? turn.attachments : undefined,
+                attachments: hydratedAttachments,
                 systemInstructions: contrib.systemInstructions,
+                turnContext: contrib.turnContext,
                 handoff: sentHandoff ? latest.handoff : undefined,
                 model: latest.model,
+                contextWindow,
                 reasoningEffort: latest.reasoningEffort,
-                approvalProfile:
-                    latest.backing.kind === "owned" ? latest.backing.approvalProfile : undefined,
+                approvalProfile: effectiveApproval,
                 cwd: wsPath,
             }) as TurnDispatchInput;
 
@@ -763,12 +856,17 @@ export class TurnRunner {
                         return;
                     }
                     // Deduplicate finalized reasoning callback against already-flushed deltas
-                    if (!streamedReasoning && trimmed === lastFlushedReasoningText) {
+                    if (
+                        !streamedReasoning &&
+                        (trimmed === lastFlushedReasoningText ||
+                            text === lastFinalizedReasoningText)
+                    ) {
                         return;
                     }
                     if (activeState.pendingSteers.length > 0) activeState.sawPostSteerEvent = true;
                     streamedReasoning = "";
                     lastFlushedReasoningText = trimmed;
+                    lastFinalizedReasoningText = text;
                     const id = reasoningDeltaItemId;
                     reasoningDeltaItemId = newId("itm");
                     this.persistItem({
@@ -789,7 +887,6 @@ export class TurnRunner {
                     }
                     flushStreamedReasoning();
                     flushStreamedText();
-
                     const existingItemId = toolCallItemIds.get(call.callId);
                     const now = s.nowIso();
                     if (existingItemId) {
@@ -821,7 +918,6 @@ export class TurnRunner {
                         });
                         return;
                     }
-
                     tracker.onToolStart();
                     live.activeToolIds.add(call.callId);
                     toolCallStartedAt.set(call.callId, Date.now());
@@ -994,7 +1090,10 @@ export class TurnRunner {
                                   compactObject({
                                       turnId: turn.id,
                                       prompt: b.prompt,
-                                      attachments: b.attachments,
+                                      attachments: this.hydrateAttachmentsForDriver(
+                                          b.attachments,
+                                          attachmentScope,
+                                      ),
                                       model: latest.model,
                                       reasoningEffort: latest.reasoningEffort,
                                   }) as TurnDispatchInput,
@@ -1006,7 +1105,9 @@ export class TurnRunner {
                         activeState.pendingSteers.push(b);
                         activeState.sawPostSteerEvent = false;
                     } else {
-                        s.enqueueTurn(threadId, b.prompt, b.attachments);
+                        s.enqueueTurn(threadId, b.prompt, b.attachments, {
+                            ...(b.origin ? { origin: b.origin } : {}),
+                        });
                     }
                 }
                 this.emitPendingSteers(threadId, activeState);
@@ -1158,7 +1259,10 @@ export class TurnRunner {
                 return { result: freshTurn, events };
             });
             this.emitPendingSteers(threadId, activeState);
-            for (const st of unconsumedSteers) s.enqueueTurn(threadId, st.prompt, st.attachments);
+            for (const st of unconsumedSteers)
+                s.enqueueTurn(threadId, st.prompt, st.attachments, {
+                    ...(st.origin ? { origin: st.origin } : {}),
+                });
             return committed;
         });
 

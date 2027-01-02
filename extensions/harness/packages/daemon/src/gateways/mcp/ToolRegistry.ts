@@ -1,5 +1,6 @@
 import {
     evaluatePolicy,
+    matchGlob,
     type ApprovalProfile,
     type CapabilityBoundary,
     type DriverKind,
@@ -21,6 +22,8 @@ export interface McpScope {
     readonly threadId: string;
     readonly sessionId: string;
     readonly projectId: string;
+    readonly memoryScopeId?: string;
+    readonly originBindingId?: string;
     readonly driverKind: DriverKind;
     readonly model?: string;
     readonly supportsSearchTool: boolean;
@@ -60,6 +63,7 @@ export interface ToolSpec {
     readonly description: string;
     readonly inputSchema: Record<string, unknown>;
     readonly tier?: ToolTier;
+    readonly available?: (scope: McpScope) => boolean;
     readonly readOnly?: boolean;
     readonly execute: (
         input: JsonValue,
@@ -75,6 +79,7 @@ export interface RegisteredTool extends ToolSpec {
 export interface ToolDomainRegistration {
     readonly domain: string;
     readonly capabilityHint?: string;
+    readonly available?: (scope: McpScope) => boolean;
     readonly tools: readonly ToolSpec[];
 }
 
@@ -208,7 +213,11 @@ function toDescriptor(tool: RegisteredTool): DriverToolDescriptor {
 export class ToolRegistry {
     private readonly domains = new Map<
         string,
-        { readonly capabilityHint?: string; readonly toolNames: string[] }
+        {
+            readonly capabilityHint?: string;
+            readonly available?: (scope: McpScope) => boolean;
+            readonly toolNames: string[];
+        }
     >();
     private readonly tools = new Map<string, RegisteredTool>();
     private readonly listeners = new Set<() => void>();
@@ -259,6 +268,7 @@ export class ToolRegistry {
 
         this.domains.set(domain, {
             ...(reg.capabilityHint?.trim() ? { capabilityHint: reg.capabilityHint.trim() } : {}),
+            ...(reg.available ? { available: reg.available } : {}),
             toolNames,
         });
         this.notifyChanged();
@@ -283,10 +293,44 @@ export class ToolRegistry {
         return Array.from(this.tools.values());
     }
 
+    isToolAvailable(tool: RegisteredTool, scope: McpScope): boolean {
+        if (tool.name === "ds_code_eval" && !this.isPtcActive(scope)) return false;
+        const domainEntry = this.domains.get(tool.domain);
+        if (domainEntry?.available && !domainEntry.available(scope)) return false;
+        if (tool.available && !tool.available(scope)) return false;
+        const boundary = scope.boundary;
+        if (boundary) {
+            if (boundary.deniedTools?.some((pattern) => matchGlob(pattern, tool.name))) {
+                return false;
+            }
+            if (
+                boundary.allowedTools !== undefined &&
+                !boundary.allowedTools.some((pattern) => matchGlob(pattern, tool.name))
+            ) {
+                return false;
+            }
+            const isExplicitChatReply =
+                (tool.name === "chat_send" ||
+                    tool.name === "chat_react" ||
+                    tool.name === "chat_channels") &&
+                Boolean(boundary.allowedTools?.includes(tool.name));
+            const isMixedReadOnlyCapable = tool.name === "memory" || tool.name === "board";
+            if (
+                boundary.readOnly &&
+                !tool.readOnly &&
+                !isExplicitChatReply &&
+                !isMixedReadOnlyCapable
+            ) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     listToolsForScope(scope: McpScope): ScopeToolListing {
         const exposureMode = resolveExposureMode(scope);
         const ptcActive = this.isPtcActive(scope);
-        const all = this.listAllTools().filter((t) => ptcActive || t.name !== "ds_code_eval");
+        const all = this.listAllTools().filter((t) => this.isToolAvailable(t, scope));
 
         if (exposureMode === "eager") {
             const exposed = all.map(toDescriptor);
@@ -361,12 +405,18 @@ export class ToolRegistry {
     buildInstructions(scope: McpScope): string {
         const hints: string[] = [];
         for (const [domain, entry] of this.domains.entries()) {
-            if (entry.capabilityHint) {
+            if (!entry.capabilityHint) continue;
+            const hasAvailableTool = entry.toolNames.some((name) => {
+                const tool = this.tools.get(name);
+                return tool ? this.isToolAvailable(tool, scope) : false;
+            });
+            if (hasAvailableTool) {
                 hints.push(`- ${domain}: ${entry.capabilityHint}`);
             }
         }
         const listing = this.listToolsForScope(scope);
-        if (this.isPtcActive(scope) && this.tools.has("ds_code_eval")) {
+        const ptcTool = this.tools.get("ds_code_eval");
+        if (ptcTool && this.isToolAvailable(ptcTool, scope)) {
             hints.push(
                 "- programmatic_tool_calling: Use ds_code_eval to chain multi-step workspace, bash, and MCP operations in QuickJS with minimal round-trips (pass `describe` for API docs).",
             );

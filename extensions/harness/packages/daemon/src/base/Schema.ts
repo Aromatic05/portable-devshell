@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 5;
 
 export const ITEMS_FTS_TRIGGERS_SQL = `
 CREATE TRIGGER IF NOT EXISTS trg_items_ai AFTER INSERT ON items BEGIN
@@ -48,6 +48,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     active_thread_id TEXT REFERENCES threads(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED,
+    memory_scope_id TEXT,
+    profile_id TEXT,
     title TEXT NOT NULL,
     title_locked INTEGER NOT NULL DEFAULT 0,
     lifecycle TEXT NOT NULL DEFAULT 'alive' CHECK (lifecycle IN ('alive', 'settled', 'archived')),
@@ -92,6 +94,7 @@ CREATE TABLE IF NOT EXISTS threads (
     active_since TEXT,
     elapsed_ms INTEGER NOT NULL DEFAULT 0,
     revision INTEGER NOT NULL DEFAULT 1,
+    history_version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -119,6 +122,7 @@ CREATE TABLE IF NOT EXISTS turns (
     state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'completed', 'failed', 'aborted')),
     prompt TEXT NOT NULL,
     attachments_json TEXT,
+    origin_json TEXT,
     checkpoint_ref TEXT,
     usage_json TEXT,
     timing_json TEXT,
@@ -248,54 +252,6 @@ CREATE TABLE IF NOT EXISTS trusted_hooks (
     command TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
-
-CREATE TABLE IF NOT EXISTS memories (
-    id TEXT PRIMARY KEY,
-    scope TEXT NOT NULL CHECK (scope IN ('global', 'project', 'session', 'thread')),
-    project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
-    session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
-    thread_id TEXT REFERENCES threads(id) ON DELETE CASCADE,
-    key TEXT NOT NULL,
-    title TEXT NOT NULL,
-    content TEXT NOT NULL,
-    tags_json TEXT,
-    pinned INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_memories_project_scope
-    ON memories (project_id, scope);
-
-CREATE INDEX IF NOT EXISTS idx_memories_session_scope
-    ON memories (session_id, scope);
-
-CREATE INDEX IF NOT EXISTS idx_memories_scope
-    ON memories (scope, project_id, session_id, thread_id);
-
-CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
-    title,
-    content,
-    content='memories',
-    content_rowid='rowid',
-    tokenize='unicode61'
-);
-
-CREATE TRIGGER IF NOT EXISTS trg_memories_ai AFTER INSERT ON memories BEGIN
-    INSERT INTO memories_fts(rowid, title, content) VALUES (new.rowid, new.title, new.content);
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_memories_ad AFTER DELETE ON memories BEGIN
-    INSERT INTO memories_fts(memories_fts, rowid, title, content)
-    VALUES ('delete', old.rowid, old.title, old.content);
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_memories_au AFTER UPDATE ON memories BEGIN
-    INSERT INTO memories_fts(memories_fts, rowid, title, content)
-    VALUES ('delete', old.rowid, old.title, old.content);
-    INSERT INTO memories_fts(rowid, title, content) VALUES (new.rowid, new.title, new.content);
-END;
-
 CREATE TABLE IF NOT EXISTS board_posts (
     id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -382,7 +338,7 @@ CREATE TABLE IF NOT EXISTS triggers (
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     thread_id TEXT REFERENCES threads(id) ON DELETE SET NULL,
     name TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('cron', 'interval', 'event', 'callback')),
+    kind TEXT NOT NULL CHECK (kind IN ('cron', 'interval', 'event', 'callback', 'at')),
     enabled INTEGER NOT NULL DEFAULT 1,
     cron_expression TEXT,
     interval_ms INTEGER,
@@ -394,6 +350,13 @@ CREATE TABLE IF NOT EXISTS triggers (
     isolated INTEGER NOT NULL DEFAULT 1,
     once INTEGER NOT NULL DEFAULT 0,
     delivery_mode TEXT NOT NULL DEFAULT 'followUp',
+    at_iso TEXT,
+    timezone TEXT,
+    active_hours_json TEXT,
+    idle_only INTEGER NOT NULL DEFAULT 0,
+    silent_when_ok INTEGER NOT NULL DEFAULT 0,
+    binding_id TEXT,
+    static_text TEXT,
     last_fired_at TEXT,
     next_fire_at TEXT,
     created_at TEXT NOT NULL,
@@ -403,42 +366,17 @@ CREATE TABLE IF NOT EXISTS triggers (
 CREATE INDEX IF NOT EXISTS idx_triggers_session
     ON triggers (session_id);
 
-CREATE TABLE IF NOT EXISTS bots (
+CREATE TABLE IF NOT EXISTS trigger_runs (
     id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    platform TEXT NOT NULL CHECK (platform IN ('telegram', 'webhook')),
-    enabled INTEGER NOT NULL DEFAULT 1,
-    config_json TEXT NOT NULL DEFAULT '{}',
+    trigger_id TEXT NOT NULL REFERENCES triggers(id) ON DELETE CASCADE,
+    scheduled_at TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('fired', 'skipped_busy', 'skipped_quiet_hours', 'skipped_loop', 'failed')),
+    run_id TEXT,
+    parent_run_id TEXT,
+    chain_depth INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    UNIQUE (trigger_id, scheduled_at)
 );
-
-CREATE TABLE IF NOT EXISTS session_personas (
-    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
-    name TEXT NOT NULL,
-    description TEXT,
-    system_prompt TEXT,
-    avatar TEXT,
-    enabled INTEGER NOT NULL DEFAULT 1,
-    updated_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS channel_bindings (
-    id TEXT PRIMARY KEY,
-    bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    external_chat_id TEXT NOT NULL,
-    label TEXT,
-    reply_mode TEXT NOT NULL DEFAULT 'fallback',
-    inbound_enabled INTEGER NOT NULL DEFAULT 1,
-    outbound_enabled INTEGER NOT NULL DEFAULT 1,
-    enabled INTEGER NOT NULL DEFAULT 1,
-    created_at TEXT NOT NULL,
-    UNIQUE (bot_id, external_chat_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_channel_bindings_session
-    ON channel_bindings (session_id);
 
 CREATE TABLE IF NOT EXISTS pending_effects (
     id TEXT PRIMARY KEY,

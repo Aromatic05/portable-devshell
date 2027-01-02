@@ -5,6 +5,7 @@ import type {
     Session,
     StepItem,
     Thread,
+    TurnOrigin,
 } from "@portable-devshell/harness-contracts";
 
 import type { Store } from "../../base/Store.js";
@@ -15,10 +16,14 @@ export interface ContextContributorInput {
     readonly session: Session;
     readonly thread: Thread;
     readonly prompt: string;
+    readonly origin?: TurnOrigin;
 }
 
 export interface ContextContribution {
+    /** Era-fixed static system instruction (safe to cache at handle open). */
     readonly systemInstruction?: string;
+    /** Per-turn dynamic context injected at the turn boundary to keep the Era prefix KV-cacheable. */
+    readonly turnContext?: string;
     readonly handoffNote?: string;
     readonly skillAllowedTools?: readonly string[];
 }

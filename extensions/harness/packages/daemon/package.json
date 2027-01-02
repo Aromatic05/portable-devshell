@@ -23,6 +23,7 @@
         "@modelcontextprotocol/server": "2.0.0",
         "@portable-devshell/harness-bridge-devshell": "workspace:*",
         "@portable-devshell/harness-contracts": "workspace:*",
+        "@portable-devshell/harness-bot": "workspace:*",
         "@portable-devshell/harness-driver-agy": "workspace:*",
         "@portable-devshell/harness-driver-claude": "workspace:*",
         "@portable-devshell/harness-driver-codex": "workspace:*",

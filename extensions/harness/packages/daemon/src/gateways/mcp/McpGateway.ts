@@ -379,12 +379,54 @@ export class McpGateway {
             spec = this.registry.getTool(toolName);
         }
         if (!spec) return errorToolResult("mcp.tool_not_found", `Unknown tool "${toolName}".`);
-        if (spec.name === "ds_code_eval" && !this.registry.isPtcActive(scope)) {
+        if (!this.registry.isToolAvailable(spec, scope)) {
             return errorToolResult(
                 "policy.denied",
-                "Programmatic tool calling (ds_code_eval) is disabled for this scope.",
+                spec.name === "ds_code_eval"
+                    ? "Programmatic tool calling (ds_code_eval) is disabled for this scope."
+                    : `Tool "${spec.name}" is not available for this scope.`,
             );
         }
+
+        const rawBindingId =
+            isObjectRecord(input) && typeof input.bindingId === "string"
+                ? input.bindingId.trim()
+                : "";
+        const hasMedia =
+            isObjectRecord(input) &&
+            ((typeof input.mediaPath === "string" && input.mediaPath.trim().length > 0) ||
+                (typeof input.mediaRef === "string" && input.mediaRef.trim().length > 0));
+        const isInBandChatReply =
+            (spec.name === "chat_send" || spec.name === "chat_react") &&
+            !hasMedia &&
+            Boolean(scope.originBindingId) &&
+            (!rawBindingId || rawBindingId === scope.originBindingId);
+
+        const toolAction =
+            isObjectRecord(input) && typeof input.action === "string"
+                ? input.action.trim().toLowerCase()
+                : "";
+        const memoryLayer =
+            isObjectRecord(input) && input.layer === "passive" ? "passive" : "active";
+        const memoryScope =
+            isObjectRecord(input) && typeof input.scope === "string"
+                ? input.scope.trim().toLowerCase()
+                : "";
+        const hasExplicitId =
+            isObjectRecord(input) && typeof input.id === "string" && input.id.trim().length > 0;
+        const isIsolatedSessionMemory = Boolean(scope.memoryScopeId?.startsWith("session:"));
+        const isSessionLocalLowRisk =
+            (spec.name === "board" && (toolAction === "post" || toolAction === "delete")) ||
+            (spec.name === "memory" &&
+                (toolAction === "upsert" || toolAction === "delete") &&
+                (memoryLayer === "passive" ||
+                    (isIsolatedSessionMemory &&
+                        memoryScope !== "global" &&
+                        memoryScope !== "project") ||
+                    (!isIsolatedSessionMemory &&
+                        toolAction === "upsert" &&
+                        !hasExplicitId &&
+                        (memoryScope === "session" || memoryScope === "thread"))));
 
         const policy = evaluatePolicy({
             toolName: spec.name,
@@ -394,6 +436,8 @@ export class McpGateway {
             boundary: scope.boundary,
             skillAllowedTools: scope.skillAllowedTools,
             ...(spec.readOnly !== undefined ? { isReadOnlyTool: spec.readOnly } : {}),
+            ...(isInBandChatReply ? { isInBandChatReply: true } : {}),
+            ...(isSessionLocalLowRisk ? { isSessionLocalLowRisk: true } : {}),
             outsideWorkspace: isPathOutsideWorkspace(scope.workspacePath, input),
             remoteInstance: isRemoteDevShellCall(spec.name, scope, input),
         });

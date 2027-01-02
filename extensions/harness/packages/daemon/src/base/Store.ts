@@ -7,7 +7,6 @@ import {
     compactObject,
     parseThreadPath,
     type AttachedEnvironment,
-    type MemoryEntry,
     type PermissionDecision,
     type PermissionRule,
     type PermissionScope,
@@ -19,13 +18,7 @@ import {
     type Thread,
 } from "@portable-devshell/harness-contracts";
 
-import {
-    buildScopeVisibilitySql,
-    clampLimit,
-    colStr,
-    parseJsonCol,
-    type ScopeAnchors,
-} from "./DomainHelpers.js";
+import { clampLimit, colStr, parseJsonCol } from "./DomainHelpers.js";
 import { ITEMS_FTS_TRIGGERS_SQL, SCHEMA_VERSION, V2_SCHEMA_SQL } from "./Schema.js";
 
 const CJK_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
@@ -51,15 +44,6 @@ export interface SearchItemHit {
     readonly text: string;
     readonly payloadJson: string;
     readonly createdAt: string;
-}
-
-export interface SearchMemoriesOptions {
-    readonly scope?: MemoryEntry["scope"];
-    readonly projectId?: string;
-    readonly sessionId?: string;
-    readonly threadId?: string;
-    readonly limit?: number;
-    readonly visibleTo?: ScopeAnchors;
 }
 
 function extractItemSearchText(item: StepItem): string {
@@ -130,6 +114,7 @@ export class Store {
                 .get(),
         );
         this.db.exec(V2_SCHEMA_SQL);
+        this.migrateToV3();
         this.db.exec("DROP INDEX IF EXISTS idx_items_thread_seq");
         this.ensureItemFtsTriggers(hadTrigram);
         this.ensureColumns();
@@ -310,31 +295,6 @@ CREATE INDEX IF NOT EXISTS idx_threads_projected_status
         const required: readonly [table: string, column: string, ddl: string][] = [
             ["projects", "scripts_json", "ALTER TABLE projects ADD COLUMN scripts_json TEXT"],
             ["drivers", "metadata_json", "ALTER TABLE drivers ADD COLUMN metadata_json TEXT"],
-            [
-                "session_personas",
-                "description",
-                "ALTER TABLE session_personas ADD COLUMN description TEXT",
-            ],
-            [
-                "session_personas",
-                "enabled",
-                "ALTER TABLE session_personas ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1",
-            ],
-            [
-                "channel_bindings",
-                "reply_mode",
-                "ALTER TABLE channel_bindings ADD COLUMN reply_mode TEXT NOT NULL DEFAULT 'fallback'",
-            ],
-            [
-                "channel_bindings",
-                "inbound_enabled",
-                "ALTER TABLE channel_bindings ADD COLUMN inbound_enabled INTEGER NOT NULL DEFAULT 1",
-            ],
-            [
-                "channel_bindings",
-                "outbound_enabled",
-                "ALTER TABLE channel_bindings ADD COLUMN outbound_enabled INTEGER NOT NULL DEFAULT 1",
-            ],
             ["triggers", "once", "ALTER TABLE triggers ADD COLUMN once INTEGER NOT NULL DEFAULT 0"],
             [
                 "triggers",
@@ -343,6 +303,33 @@ CREATE INDEX IF NOT EXISTS idx_threads_projected_status
             ],
             ["triggers", "callback_secret", "ALTER TABLE triggers ADD COLUMN callback_secret TEXT"],
             ["triggers", "task_id", "ALTER TABLE triggers ADD COLUMN task_id TEXT"],
+            ["sessions", "memory_scope_id", "ALTER TABLE sessions ADD COLUMN memory_scope_id TEXT"],
+            ["sessions", "profile_id", "ALTER TABLE sessions ADD COLUMN profile_id TEXT"],
+            ["turns", "origin_json", "ALTER TABLE turns ADD COLUMN origin_json TEXT"],
+            ["triggers", "at_iso", "ALTER TABLE triggers ADD COLUMN at_iso TEXT"],
+            ["triggers", "timezone", "ALTER TABLE triggers ADD COLUMN timezone TEXT"],
+            [
+                "triggers",
+                "active_hours_json",
+                "ALTER TABLE triggers ADD COLUMN active_hours_json TEXT",
+            ],
+            [
+                "triggers",
+                "idle_only",
+                "ALTER TABLE triggers ADD COLUMN idle_only INTEGER NOT NULL DEFAULT 0",
+            ],
+            [
+                "triggers",
+                "silent_when_ok",
+                "ALTER TABLE triggers ADD COLUMN silent_when_ok INTEGER NOT NULL DEFAULT 0",
+            ],
+            ["triggers", "binding_id", "ALTER TABLE triggers ADD COLUMN binding_id TEXT"],
+            ["triggers", "static_text", "ALTER TABLE triggers ADD COLUMN static_text TEXT"],
+            [
+                "threads",
+                "history_version",
+                "ALTER TABLE threads ADD COLUMN history_version INTEGER NOT NULL DEFAULT 1",
+            ],
             [
                 "threads",
                 "handoff_pending",
@@ -356,6 +343,83 @@ CREATE INDEX IF NOT EXISTS idx_threads_projected_status
                 this.db.exec(ddl);
             }
         }
+    }
+
+    private getTableSql(table: string): string {
+        const row = this.db
+            .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?")
+            .get(table) as { sql?: string } | undefined;
+        return row?.sql ?? "";
+    }
+
+    private migrateToV3(): void {
+        const triggersSql = this.getTableSql("triggers");
+        const needTriggers = triggersSql.length > 0 && !triggersSql.includes("'at'");
+
+        if (!needTriggers) {
+            this.stmt(
+                "INSERT INTO meta (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            ).run(String(SCHEMA_VERSION));
+            return;
+        }
+
+        this.db.exec("PRAGMA foreign_keys = OFF");
+        this.db.exec("BEGIN IMMEDIATE");
+        try {
+            if (needTriggers) {
+                this.db.exec(`
+CREATE TABLE triggers_v3 (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    thread_id TEXT REFERENCES threads(id) ON DELETE SET NULL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('cron', 'interval', 'event', 'callback', 'at')),
+    enabled INTEGER NOT NULL DEFAULT 1,
+    cron_expression TEXT,
+    interval_ms INTEGER,
+    event_type TEXT,
+    callback_token TEXT,
+    callback_secret TEXT,
+    task_id TEXT,
+    prompt TEXT NOT NULL,
+    isolated INTEGER NOT NULL DEFAULT 1,
+    once INTEGER NOT NULL DEFAULT 0,
+    delivery_mode TEXT NOT NULL DEFAULT 'followUp',
+    last_fired_at TEXT,
+    next_fire_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+INSERT INTO triggers_v3 (
+    id, session_id, thread_id, name, kind, enabled, cron_expression, interval_ms,
+    event_type, callback_token, callback_secret, task_id, prompt, isolated, once,
+    delivery_mode, last_fired_at, next_fire_at, created_at, updated_at
+)
+SELECT
+    id, session_id, thread_id, name, kind, enabled, cron_expression, interval_ms,
+    event_type, callback_token, callback_secret, task_id, prompt, isolated, once,
+    delivery_mode, last_fired_at, next_fire_at, created_at, updated_at
+FROM triggers;
+DROP TABLE triggers;
+ALTER TABLE triggers_v3 RENAME TO triggers;
+`);
+            }
+            this.db.exec("COMMIT");
+        } catch (err) {
+            this.db.exec("ROLLBACK");
+            throw err;
+        } finally {
+            this.db.exec("PRAGMA foreign_keys = ON");
+        }
+        const fkErrors = this.db.prepare("PRAGMA foreign_key_check").all();
+        if (fkErrors.length > 0) {
+            throw new Error(
+                `SQLite foreign_key_check failed after v3 migration: ${JSON.stringify(fkErrors)}`,
+            );
+        }
+        this.stmt(
+            "INSERT INTO meta (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        ).run(String(SCHEMA_VERSION));
     }
 
     private initMeta(): void {
@@ -537,25 +601,42 @@ CREATE INDEX IF NOT EXISTS idx_threads_projected_status
 
     listItems(
         threadId: string,
-        opts: { beforeSeq?: number; limit?: number } = {},
+        opts: {
+            beforeSeq?: number;
+            fromSeq?: number;
+            toSeq?: number;
+            kinds?: readonly string[];
+            limit?: number;
+        } = {},
     ): { items: StepItem[]; hasMore: boolean; oldestSeq?: number } {
         const limit = clampLimit(opts.limit, 200, 1000);
-        const rows = (
-            opts.beforeSeq !== undefined
-                ? this.stmt(
-                      `SELECT payload_json FROM items
-                       WHERE thread_id = ? AND seq < ?
-                       ORDER BY seq DESC LIMIT ?`,
-                  ).all(threadId, opts.beforeSeq, limit + 1)
-                : this.stmt(
-                      `SELECT payload_json FROM items
-                       WHERE thread_id = ?
-                       ORDER BY seq DESC LIMIT ?`,
-                  ).all(threadId, limit + 1)
-        ) as { payload_json: string }[];
+        const clauses = ["thread_id = ?"];
+        const params: (string | number)[] = [threadId];
+        if (opts.fromSeq !== undefined) {
+            clauses.push("seq >= ?");
+            params.push(opts.fromSeq);
+        }
+        if (opts.toSeq !== undefined) {
+            clauses.push("seq <= ?");
+            params.push(opts.toSeq);
+        }
+        if (opts.beforeSeq !== undefined) {
+            clauses.push("seq < ?");
+            params.push(opts.beforeSeq);
+        }
+        if (opts.kinds && opts.kinds.length > 0) {
+            clauses.push(`kind IN (${opts.kinds.map(() => "?").join(", ")})`);
+            params.push(...opts.kinds);
+        }
+        const ascending = opts.fromSeq !== undefined;
+        const rows = this.stmt(
+            `SELECT payload_json FROM items
+             WHERE ${clauses.join(" AND ")}
+             ORDER BY seq ${ascending ? "ASC" : "DESC"} LIMIT ?`,
+        ).all(...params, limit + 1) as { payload_json: string }[];
         const hasMore = rows.length > limit;
         const slice = hasMore ? rows.slice(0, limit) : rows;
-        slice.reverse();
+        if (!ascending) slice.reverse();
         const items = slice.map((r) => JSON.parse(r.payload_json) as StepItem);
         const oldestSeq = items[0]?.seq;
         return { items, hasMore, ...(oldestSeq !== undefined ? { oldestSeq } : {}) };
@@ -639,80 +720,6 @@ CREATE INDEX IF NOT EXISTS idx_threads_projected_status
         }));
     }
 
-    searchMemories(query: string, opts: SearchMemoriesOptions = {}): MemoryEntry[] {
-        const tokens = sanitizeQueryTokens(query);
-        if (tokens.length === 0) return [];
-        const limit = clampLimit(opts.limit, 50, 200);
-        const useLike = tokens.some((tok) => CJK_RE.test(tok));
-        const scopeFilters: string[] = [];
-        const scopeParams: (string | number)[] = [];
-        if (opts.scope) {
-            scopeFilters.push("m.scope = ?");
-            scopeParams.push(opts.scope);
-        }
-        if (opts.projectId) {
-            scopeFilters.push("m.project_id = ?");
-            scopeParams.push(opts.projectId);
-        }
-        if (opts.sessionId) {
-            scopeFilters.push("m.session_id = ?");
-            scopeParams.push(opts.sessionId);
-        }
-        if (opts.threadId) {
-            scopeFilters.push("m.thread_id = ?");
-            scopeParams.push(opts.threadId);
-        }
-        if (opts.visibleTo) {
-            const vis = buildScopeVisibilitySql("m", opts.visibleTo);
-            scopeFilters.push(vis.clause);
-            scopeParams.push(...vis.params);
-        }
-
-        const extraWhere = scopeFilters.length > 0 ? ` AND ${scopeFilters.join(" AND ")}` : "";
-        let rows: Record<string, unknown>[];
-        if (useLike) {
-            const tokenClauses: string[] = [];
-            const likeParams: string[] = [];
-            for (const tok of tokens) {
-                const pat = `%${escapeLike(tok)}%`;
-                tokenClauses.push(
-                    "(m.key LIKE ? ESCAPE '\\' OR m.title LIKE ? ESCAPE '\\' OR m.content LIKE ? ESCAPE '\\' OR COALESCE(m.tags_json, '') LIKE ? ESCAPE '\\')",
-                );
-                likeParams.push(pat, pat, pat, pat);
-            }
-            const sql = `SELECT m.* FROM memories m
-                WHERE (${tokenClauses.join(" AND ")})${extraWhere}
-                ORDER BY m.pinned DESC, m.updated_at DESC
-                LIMIT ?`;
-            rows = this.db.prepare(sql).all(...likeParams, ...scopeParams, limit) as Record<
-                string,
-                unknown
-            >[];
-        } else {
-            const ftsExpr = toFtsQuery(tokens);
-            const metaClauses: string[] = [];
-            const metaParams: string[] = [];
-            for (const tok of tokens) {
-                const pat = `%${escapeLike(tok)}%`;
-                metaClauses.push(
-                    "(m.key LIKE ? ESCAPE '\\' OR COALESCE(m.tags_json, '') LIKE ? ESCAPE '\\')",
-                );
-                metaParams.push(pat, pat);
-            }
-            const sql = `SELECT m.* FROM memories m
-                WHERE (
-                    m.rowid IN (SELECT rowid FROM memories_fts WHERE memories_fts MATCH ?)
-                    OR (${metaClauses.join(" AND ")})
-                )${extraWhere}
-                ORDER BY m.pinned DESC, m.updated_at DESC
-                LIMIT ?`;
-            rows = this.db
-                .prepare(sql)
-                .all(ftsExpr, ...metaParams, ...scopeParams, limit) as Record<string, unknown>[];
-        }
-        return rows.map(rowToMemoryEntry);
-    }
-
     close(): void {
         this.statements.clear();
         this.db.close();
@@ -752,23 +759,6 @@ export function rowToPermissionRule(row: Record<string, unknown>): PermissionRul
         note: colStr(row.note),
         createdAt: String(row.created_at),
     }) as PermissionRule;
-}
-
-export function rowToMemoryEntry(row: Record<string, unknown>): MemoryEntry {
-    return compactObject({
-        id: String(row.id),
-        scope: row.scope as MemoryEntry["scope"],
-        projectId: colStr(row.project_id),
-        sessionId: colStr(row.session_id),
-        threadId: colStr(row.thread_id),
-        key: String(row.key),
-        title: String(row.title),
-        content: String(row.content),
-        tags: parseJsonCol<string[]>(row.tags_json),
-        pinned: Boolean(row.pinned),
-        createdAt: String(row.created_at),
-        updatedAt: String(row.updated_at),
-    }) as MemoryEntry;
 }
 
 export function rowToThread(row: Record<string, unknown>): Thread {
