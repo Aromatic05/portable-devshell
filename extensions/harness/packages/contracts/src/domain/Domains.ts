@@ -149,6 +149,17 @@ export function quotaKey(driverInstanceId: string, accountKey: string): string {
     return `${driverInstanceId}\0${accountKey}`;
 }
 
+export function isAgyCommand(command: string | undefined): boolean {
+    const trimmed = command?.trim();
+    if (!trimmed) return false;
+    const base = trimmed
+        .split(/[/\\]/u)
+        .pop()!
+        .replace(/\.(?:exe|cmd|bat)$/iu, "")
+        .toLowerCase();
+    return base === "agy" || base === "antigravity";
+}
+
 export interface FavoriteModel {
     readonly driverInstanceId: string;
     readonly modelId: string;
@@ -240,6 +251,8 @@ export interface GitDiffFile {
     readonly oldPath?: string;
     readonly status: "added" | "modified" | "deleted" | "renamed" | "untracked";
     readonly staged: boolean;
+    readonly conflicted?: boolean;
+    readonly truncated?: boolean;
     readonly additions: number;
     readonly deletions: number;
     readonly patch?: string;

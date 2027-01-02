@@ -219,9 +219,17 @@ export function parseAgyUsageTextOutput(
 export async function ensureManagedAgyStrictAgent(
     keepWebSearch: boolean,
     homeDir?: string,
+    geminiHome?: string,
 ): Promise<string> {
     const name = keepWebSearch ? "devshell-strict" : "devshell-strict-noweb";
-    const target = join(homeDir?.trim() || homedir(), ".gemini", "config", "agents", `${name}.md`);
+    const home = homeDir?.trim() || homedir();
+    const rawGemini = geminiHome?.trim();
+    const geminiDir = rawGemini
+        ? rawGemini.startsWith("~/")
+            ? join(home, rawGemini.slice(2))
+            : rawGemini
+        : join(home, ".gemini");
+    const target = join(geminiDir, "config", "agents", `${name}.md`);
     const content = `---
 name: ${name}
 description: Managed strict DevShell agent (disables local filesystem and shell builtins)

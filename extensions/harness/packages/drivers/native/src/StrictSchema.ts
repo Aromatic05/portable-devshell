@@ -182,9 +182,7 @@ function compileStrictNode(node: unknown, rootDefs: Set<string>): JsonObject | n
         if (!node.$ref.startsWith(LOCAL_DEF_PREFIX)) return null;
         const defName = node.$ref.slice(LOCAL_DEF_PREFIX.length);
         if (!defName || !rootDefs.has(defName)) return null;
-        const out: Record<string, JsonValue> = { $ref: node.$ref };
-        if (typeof node.description === "string") out.description = node.description;
-        return out;
+        return { $ref: node.$ref };
     }
 
     if (Array.isArray(node.anyOf)) {
@@ -424,6 +422,28 @@ function stripNullOptionalsNode(
                 .filter((b): b is Record<string, unknown> => Boolean(b && isRecord(b.properties)));
             if (objBranches.length === 1) {
                 effective = objBranches[0]!;
+            } else if (objBranches.length > 1) {
+                const matched = objBranches.filter((branch) => {
+                    const props = branch.properties as Record<string, unknown>;
+                    const req = Array.isArray(branch.required)
+                        ? branch.required.filter((k): k is string => typeof k === "string")
+                        : [];
+                    for (const rk of req) {
+                        if (!(rk in value) || value[rk] === null) return false;
+                    }
+                    for (const [k, propSchema] of Object.entries(props)) {
+                        if (!(k in value)) continue;
+                        const ps = resolveRef(propSchema, rootDefs);
+                        if (ps && "const" in ps && value[k] !== ps.const) return false;
+                        if (ps && Array.isArray(ps.enum) && !ps.enum.includes(value[k])) {
+                            return false;
+                        }
+                    }
+                    return true;
+                });
+                if (matched.length === 1) {
+                    effective = matched[0]!;
+                }
             }
         }
     }
@@ -488,7 +508,7 @@ export type SchemaValidationResult =
     | { readonly ok: false; readonly errors: readonly string[] };
 
 const MAX_VALIDATION_ERRORS = 8;
-const ajv = new Ajv({ coerceTypes: true, allErrors: true, strict: false });
+const ajv = new Ajv({ coerceTypes: false, allErrors: true, strict: false });
 const formatPlugin: unknown = addFormats;
 const applyFormats =
     typeof formatPlugin === "function"

@@ -26,6 +26,6 @@
     "scripts": {
         "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -b",
         "typecheck": "tsc --noEmit -p ../../../../tsconfig.typecheck.json",
-        "test": "TSX_TSCONFIG_PATH=../../../../tsconfig.test.json node --import tsx --test \"test/**/*.test.ts\""
+        "test": "TSX_TSCONFIG_PATH=../../../../../tsconfig.test.json node --import tsx --test \"test/**/*.test.ts\""
     }
 }

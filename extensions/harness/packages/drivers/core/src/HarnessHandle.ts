@@ -28,7 +28,7 @@ export interface TurnDispatchInput {
     readonly reasoningEffort?: ReasoningEffort;
     readonly approvalProfile?: ApprovalProfile;
     readonly cwd?: string;
-    readonly env?: Record<string, string>;
+    readonly env?: Record<string, string | undefined>;
 }
 
 export interface DriverInteractionRequest {
@@ -116,6 +116,7 @@ export interface HarnessHandle {
     }): Promise<void>;
     compact?(signal: AbortSignal): Promise<{ summary?: string; resetSession?: boolean }>;
     fork?(fromSeq?: number): Promise<{ externalSessionId: string } | undefined>;
+    rollback?(numTurns: number): Promise<boolean>;
     watchNativeSubagents?(onSnapshot: (nodes: readonly NativeSubagentSnapshot[]) => void): {
         stop(): void;
     };
@@ -155,7 +156,7 @@ export interface DriverOpenOptions {
     readonly sessionId: string;
     readonly instanceConfig: DriverInstanceConfig;
     readonly cwd: string;
-    readonly env?: Record<string, string>;
+    readonly env?: Record<string, string | undefined>;
     readonly model?: string;
     readonly reasoningEffort?: ReasoningEffort;
     readonly approvalProfile: ApprovalProfile;

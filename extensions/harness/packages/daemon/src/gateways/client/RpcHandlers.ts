@@ -6,6 +6,7 @@ import {
     type ApprovalProfile,
     type AttachmentRef,
     type BootstrapSnapshot,
+    type ChannelReplyMode,
     type ExecutionMode,
     type GitDiffFile,
     type JsonObject,
@@ -24,18 +25,15 @@ import {
 
 import {
     asObj,
-    commitDomainTx,
     optBool,
     optNum,
     optStr,
-    pickNullable,
     rowToThread,
     type ChangeBus,
     type Store,
 } from "../../base/index.js";
 import {
     sanitizeTrigger,
-    type AutomationDispatchInput,
     type AutomationDomain,
 } from "../../domains/automation/AutomationDomain.js";
 import type { BoardDomain } from "../../domains/board/BoardDomain.js";
@@ -67,7 +65,6 @@ export interface DaemonDomains {
     readonly settings: SettingsPolicyDomain;
     readonly automation: AutomationDomain;
     readonly channels: ChannelDomain;
-    readonly dispatchAutomationTrigger?: (input: AutomationDispatchInput) => Promise<void> | void;
 }
 
 const badParam = (msg: string): never => {
@@ -109,9 +106,30 @@ const optRaw = (p: JsonObject, k: string): string | undefined =>
 const isAttachmentRef = (v: unknown): v is AttachmentRef => {
     const o = asObj(v);
     return (
-        o !== undefined && (o.kind === "image" || o.kind === "file") && typeof o.name === "string"
+        o !== undefined &&
+        typeof o.id === "string" &&
+        o.id.trim().length > 0 &&
+        typeof o.name === "string" &&
+        o.name.trim().length > 0 &&
+        typeof o.mimeType === "string" &&
+        o.mimeType.trim().length > 0 &&
+        typeof o.size === "number" &&
+        Number.isFinite(o.size) &&
+        o.size >= 0 &&
+        (o.url === undefined || typeof o.url === "string")
     );
 };
+
+const VALID_APPROVAL_PROFILES = new Set<ApprovalProfile>(["auto", "workspace-auto", "plan", "ask"]);
+const VALID_EXECUTION_MODES = new Set<ExecutionMode>([
+    "devshell-strict",
+    "local-hybrid",
+    "local-only",
+]);
+const VALID_REASONING_EFFORTS = new Set<ReasoningEffort>(["low", "medium", "high", "xhigh", "max"]);
+const VALID_GIT_DIFF_MODES = new Set(["working", "staged", "unstaged"]);
+const VALID_PERMISSION_DECISIONS = new Set<PermissionDecision>(["allow", "deny", "ask"]);
+const VALID_REPLY_MODES = new Set<ChannelReplyMode>(["fallback", "auto", "explicit_only"]);
 const optAtts = (p: JsonObject): AttachmentRef[] | undefined =>
     Array.isArray(p.attachments) ? p.attachments.filter(isAttachmentRef) : undefined;
 const optStrArr = (p: JsonObject, k: string): string[] | undefined =>
@@ -311,29 +329,35 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
     };
 
     // ─── Sync & Projects ─────────────────────────────────────────────────────
-    q("sync.bootstrap", async (): Promise<BootstrapSnapshot> => ({
-        revision: bus.getRevision(),
-        projects: projects.list(),
-        sessions: sessions.listSessions({ includeArchived: true }),
-        threads: (
-            store.stmt("SELECT * FROM threads ORDER BY created_at ASC, id ASC").all() as Record<
-                string,
-                unknown
-            >[]
-        ).map(rowToThread),
-        inbox: inbox.list(),
-        drivers: providers.listDrivers().map(sanitizeDriver),
-        favoriteModels: providers.listFavoriteModels(),
-        quotas: providers.listQuotas(),
-        settings: settings.getSettings(),
-        permissionRules: settings.listRules(),
-        skills: await skills.list(),
-        pendingInteractions: sessions.listPendingInteractions(),
-    }));
+    q("sync.bootstrap", async (): Promise<BootstrapSnapshot> => {
+        // Await async filesystem scan BEFORE taking the synchronous SQLite snapshot so
+        // `revision` and snapshot rows are strictly atomic.
+        const skillList = await skills.list();
+        return {
+            revision: bus.getRevision(),
+            eventLogId: store.getEventLogId(),
+            projects: projects.list(),
+            sessions: sessions.listSessions({ includeArchived: true }),
+            threads: (
+                store.stmt("SELECT * FROM threads ORDER BY created_at ASC, id ASC").all() as Record<
+                    string,
+                    unknown
+                >[]
+            ).map(rowToThread),
+            inbox: inbox.list(),
+            drivers: providers.listDrivers().map(sanitizeDriver),
+            favoriteModels: providers.listFavoriteModels(),
+            quotas: providers.listQuotas(),
+            settings: settings.getSettings(),
+            permissionRules: settings.listRules(),
+            skills: skillList,
+            pendingInteractions: sessions.listPendingInteractions(),
+        };
+    });
     q("sync.since", (p) => {
         const rev = rpcOptNum(p, "lastRevision");
         return rev !== undefined
-            ? bus.readSince(Math.trunc(rev))
+            ? bus.readSince(Math.trunc(rev), rpcOptStr(p, "eventLogId"))
             : badParam("lastRevision must be a number");
     });
 
@@ -345,8 +369,11 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
     m("projects.delete", async (p) => {
         const projectId = rpcReqStr(p, "projectId");
         for (const s of sessions.listSessions({ projectId, includeArchived: true })) {
-            await sessions.liveRegistry.evictSessionThreads(s.id).catch(() => {});
+            await sessions.deleteSession(s.id).catch(() => {});
         }
+        await workspace
+            .cleanupProjectWorktrees(projectId, { force: true, deleteBranch: true })
+            .catch(() => {});
         return { deleted: projects.delete(projectId) };
     });
 
@@ -416,36 +443,18 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
     });
     m("sessions.update", (p) => {
         const sessionId = rpcReqStr(p, "sessionId");
-        const title = rpcOptStr(p, "title");
-        const titleLocked = rpcOptBool(p, "titleLocked");
-        if (title !== undefined) {
-            const renamed = sessions.renameSession(sessionId, title);
-            if (titleLocked !== false) return renamed;
-        }
-        if (titleLocked !== undefined) {
-            return commitDomainTx(store, bus, "session", "session.updated", () => {
-                const cur = sessions.getSession(sessionId) ?? notFound("Session", sessionId);
-                store
-                    .stmt(
-                        "UPDATE sessions SET title_locked = ?, revision = ?, updated_at = ? WHERE id = ?",
-                    )
-                    .run(
-                        titleLocked ? 1 : 0,
-                        cur.revision + 1,
-                        new Date().toISOString(),
-                        sessionId,
-                    );
-                const fresh = sessions.getSession(sessionId)!;
-                return { result: fresh, payload: { session: fresh } };
-            });
-        }
-        return sessions.getSession(sessionId) ?? notFound("Session", sessionId);
+        if (!sessions.getSession(sessionId)) notFound("Session", sessionId);
+        return sessions.updateSession(
+            sessionId,
+            compactObject({
+                title: rpcOptStr(p, "title"),
+                titleLocked: rpcOptBool(p, "titleLocked"),
+            }),
+        );
     });
-    m("sessions.delete", async (p) => {
-        const sessionId = rpcReqStr(p, "sessionId");
-        await workspace.cleanupSessionWorktrees(sessionId, { force: true }).catch(() => {});
-        return { deleted: await sessions.deleteSession(sessionId) };
-    });
+    m("sessions.delete", async (p) => ({
+        deleted: await sessions.deleteSession(rpcReqStr(p, "sessionId")),
+    }));
     m("sessions.settle", (p) => sessions.settleSession(rpcReqStr(p, "sessionId")));
     m("sessions.archive", (p) => sessions.archiveSession(rpcReqStr(p, "sessionId")));
     m("sessions.fork", async (p, ctx) => {
@@ -465,23 +474,10 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
             rpcOptStr(p, "targetModel"),
         ),
     );
-    m("sessions.cancelPendingSwitch", async (p) => {
+    m("sessions.cancelPendingSwitch", (p) => {
         const sessionId = rpcReqStr(p, "sessionId");
-        const session = sessions.getSession(sessionId) ?? notFound("Session", sessionId);
-        if (!session.pendingSwitch) return session;
-        const main = session.activeThreadId
-            ? sessions.getThread(session.activeThreadId)
-            : undefined;
-        if (main) return sessions.switchDriver(sessionId, main.driverInstanceId);
-        return commitDomainTx(store, bus, "session", "session.updated", () => {
-            store
-                .stmt(
-                    "UPDATE sessions SET pending_switch_json = NULL, revision = ?, updated_at = ? WHERE id = ?",
-                )
-                .run(session.revision + 1, new Date().toISOString(), sessionId);
-            const fresh = sessions.getSession(sessionId)!;
-            return { result: fresh, payload: { session: fresh } };
-        });
+        if (!sessions.getSession(sessionId)) notFound("Session", sessionId);
+        return sessions.cancelPendingSwitch(sessionId);
     });
     m("sessions.moveProject", (p) =>
         sessions.moveProject(rpcReqStr(p, "sessionId"), rpcReqStr(p, "projectId")),
@@ -565,45 +561,38 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
     );
     m("threads.setConfig", async (p) => {
         const threadId = rpcReqStr(p, "threadId");
-        let thread = sessions.getThread(threadId) ?? notFound("Thread", threadId);
+        if (!sessions.getThread(threadId)) notFound("Thread", threadId);
         const model = rpcOptStr(p, "model");
-        const reasoningEffort = rpcOptStr(p, "reasoningEffort") as ReasoningEffort | undefined;
-        const approvalProfile = rpcOptStr(p, "approvalProfile") as ApprovalProfile | undefined;
-        const executionMode = rpcOptStr(p, "executionMode") as ExecutionMode | undefined;
-        if (model) thread = await sessions.switchModel(threadId, model);
-        if (reasoningEffort) thread = await sessions.switchReasoning(threadId, reasoningEffort);
-        if ((approvalProfile || executionMode) && thread.backing.kind === "owned") {
-            const nextBacking = {
-                ...thread.backing,
-                ...(approvalProfile ? { approvalProfile } : {}),
-                ...(executionMode ? { executionMode } : {}),
-            };
-            thread = commitDomainTx(store, bus, "session", "thread.updated", () => {
-                const cur = sessions.getThread(threadId)!;
-                store
-                    .stmt(
-                        "UPDATE threads SET backing_json = ?, revision = ?, updated_at = ? WHERE id = ?",
-                    )
-                    .run(
-                        JSON.stringify(nextBacking),
-                        cur.revision + 1,
-                        new Date().toISOString(),
-                        threadId,
-                    );
-                const fresh = sessions.getThread(threadId)!;
-                return { result: fresh, payload: { thread: fresh } };
-            });
-            const live = sessions.liveRegistry.get(threadId);
-            if (live) {
-                sessions.mcpGateway.updateScope(
-                    live.mcpScope.scopeId,
-                    compactObject({ approvalProfile, executionMode }),
-                );
-                if (approvalProfile)
-                    await live.handle?.setConfig?.({ approvalProfile }).catch(() => {});
-            }
+        const reasoningEffort = rpcOptStr(p, "reasoningEffort");
+        if (
+            reasoningEffort !== undefined &&
+            !VALID_REASONING_EFFORTS.has(reasoningEffort as ReasoningEffort)
+        ) {
+            badParam(`Invalid reasoningEffort "${reasoningEffort}"`);
         }
-        return thread;
+        const approvalProfile = rpcOptStr(p, "approvalProfile");
+        if (
+            approvalProfile !== undefined &&
+            !VALID_APPROVAL_PROFILES.has(approvalProfile as ApprovalProfile)
+        ) {
+            badParam(`Invalid approvalProfile "${approvalProfile}"`);
+        }
+        const executionMode = rpcOptStr(p, "executionMode");
+        if (
+            executionMode !== undefined &&
+            !VALID_EXECUTION_MODES.has(executionMode as ExecutionMode)
+        ) {
+            badParam(`Invalid executionMode "${executionMode}"`);
+        }
+        return sessions.setThreadConfig(
+            threadId,
+            compactObject({
+                model,
+                reasoningEffort: reasoningEffort as ReasoningEffort | undefined,
+                approvalProfile: approvalProfile as ApprovalProfile | undefined,
+                executionMode: executionMode as ExecutionMode | undefined,
+            }),
+        );
     });
     m("threads.compact", async (p, ctx) => ({
         compacted: true,
@@ -804,14 +793,18 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
     q("workspace.gitStatus", (p, ctx) =>
         workspace.gitStatus(resolveWorkspaceTarget(d, p), { signal: ctx.signal }),
     );
-    q("workspace.gitDiff", async (p, ctx): Promise<readonly GitDiffFile[]> =>
-        workspace.gitDiff(
+    q("workspace.gitDiff", async (p, ctx): Promise<readonly GitDiffFile[]> => {
+        const mode = rpcOptStr(p, "mode");
+        if (mode !== undefined && !VALID_GIT_DIFF_MODES.has(mode)) {
+            badParam(`Invalid gitDiff mode "${mode}"`);
+        }
+        return workspace.gitDiff(
             resolveWorkspaceTarget(d, p),
-            pickOpt(p, ["path", "baseRef"], [], ["staged", "ignoreWhitespace"], {
+            pickOpt(p, ["path", "baseRef", "mode"], [], ["staged", "ignoreWhitespace"], {
                 signal: ctx.signal,
             }),
-        ),
-    );
+        );
+    });
     m("workspace.gitSwitchBranch", async (p, ctx) => {
         const res = await workspace.gitSwitchBranch(
             resolveWorkspaceTarget(d, p),
@@ -880,9 +873,21 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
         });
     });
     q("workspace.readTaskOutput", (p) =>
-        workspace.tasks.readOutput(rpcReqStr(p, "taskId"), rpcOptNum(p, "tailBytes")),
+        workspace.tasks.readOutput(
+            rpcReqStr(p, "taskId"),
+            rpcOptNum(p, "tailBytes"),
+            rpcOptStr(p, "sessionId"),
+        ),
     );
-    m("workspace.stopTask", (p) => workspace.tasks.stop(rpcReqStr(p, "taskId")));
+    m("workspace.stopTask", (p) =>
+        workspace.tasks.stop(
+            rpcReqStr(p, "taskId"),
+            compactObject({
+                force: rpcOptBool(p, "force"),
+                sessionId: rpcOptStr(p, "sessionId"),
+            }),
+        ),
+    );
     m(
         "workspace.gitStage",
         wsOk((t, p, signal) => workspace.gitStage(t, optStrArr(p, "paths"), { signal })),
@@ -1100,29 +1105,31 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
     );
     m("permissions.updateRule", (p) => {
         const ruleId = rpcReqStr(p, "ruleId");
-        return commitDomainTx(store, bus, "settings", "permission_rule.updated", () => {
-            const cur = settings.getRule(ruleId) ?? notFound("Permission rule", ruleId);
-            const toolPattern =
-                p.toolPattern === null
-                    ? ""
-                    : typeof p.toolPattern === "string"
-                      ? p.toolPattern.trim()
-                      : cur.toolPattern;
-            if (!toolPattern) badParam("toolPattern must not be empty");
-            store
-                .stmt(
-                    "UPDATE permission_rules SET tool_pattern = ?, command_pattern = ?, decision = ?, note = ? WHERE id = ?",
-                )
-                .run(
-                    toolPattern,
-                    pickNullable(p.commandPattern as string | null | undefined, cur.commandPattern),
-                    (rpcOptStr(p, "decision") as PermissionDecision | undefined) ?? cur.decision,
-                    pickNullable(p.note as string | null | undefined, cur.note),
-                    ruleId,
-                );
-            const updated = settings.getRule(ruleId)!;
-            return { result: updated, payload: { rule: updated } };
-        });
+        if (!settings.getRule(ruleId)) notFound("Permission rule", ruleId);
+        const decision = rpcOptStr(p, "decision");
+        if (
+            decision !== undefined &&
+            !VALID_PERMISSION_DECISIONS.has(decision as PermissionDecision)
+        ) {
+            badParam(`Invalid permission decision "${decision}"`);
+        }
+        if (p.toolPattern === null) badParam("toolPattern must not be empty");
+        const toolPattern = typeof p.toolPattern === "string" ? p.toolPattern.trim() : undefined;
+        if (toolPattern !== undefined && !toolPattern) badParam("toolPattern must not be empty");
+        return settings.updateRule(
+            ruleId,
+            compactObject({
+                toolPattern,
+                commandPattern:
+                    p.commandPattern === null
+                        ? null
+                        : typeof p.commandPattern === "string"
+                          ? p.commandPattern
+                          : undefined,
+                decision: decision as PermissionDecision | undefined,
+                note: p.note === null ? null : typeof p.note === "string" ? p.note : undefined,
+            }),
+        );
     });
     m("permissions.deleteRule", delBy("ruleId", settings.deleteRule.bind(settings)));
 
@@ -1172,41 +1179,8 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
     m("automation.deleteTrigger", delBy("triggerId", automation.deleteTrigger.bind(automation)));
     m("automation.fireTrigger", (p) => {
         const triggerId = rpcReqStr(p, "triggerId");
-        const trigger = automation.getTrigger(triggerId) ?? notFound("Trigger", triggerId);
-        if (trigger.kind === "callback" && trigger.callbackToken) {
-            return {
-                fired: automation.handleCallback(trigger.callbackToken, undefined, {
-                    skipSecretCheck: true,
-                }).ok,
-            };
-        }
-        const firedAt = new Date().toISOString();
-        const updated = commitDomainTx(store, bus, "automation", "trigger.fired", () => {
-            store
-                .stmt("UPDATE triggers SET last_fired_at = ?, updated_at = ? WHERE id = ?")
-                .run(firedAt, firedAt, trigger.id);
-            const fresh = automation.getTrigger(trigger.id)!;
-            return {
-                result: fresh,
-                payload: { trigger: fresh, source: trigger.kind, firedAt },
-            };
-        });
-        if (d.dispatchAutomationTrigger) {
-            void Promise.resolve(
-                d.dispatchAutomationTrigger(
-                    compactObject({
-                        triggerId: updated.id,
-                        triggerName: updated.name,
-                        sessionId: updated.sessionId,
-                        threadId: updated.threadId,
-                        prompt: updated.prompt,
-                        isolated: updated.isolated,
-                        wakeParent: false as const,
-                    }) as AutomationDispatchInput,
-                ),
-            ).catch(() => {});
-        }
-        return { fired: true };
+        if (!automation.getTrigger(triggerId)) notFound("Trigger", triggerId);
+        return automation.fireTriggerNow(triggerId);
     });
 
     q("channels.listBots", () => channels.listBots().map(sanitizeBot));
@@ -1229,23 +1203,21 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
     );
     m("channels.updateBinding", (p) => {
         const bindingId = rpcReqStr(p, "bindingId");
-        return commitDomainTx(store, bus, "channel", "channel_binding.updated", () => {
-            const cur = channels.getBinding(bindingId) ?? notFound("Channel binding", bindingId);
-            store
-                .stmt(
-                    "UPDATE channel_bindings SET label = ?, reply_mode = ?, inbound_enabled = ?, outbound_enabled = ?, enabled = ? WHERE id = ?",
-                )
-                .run(
-                    pickNullable(p.label as string | null | undefined, cur.label),
-                    rpcOptStr(p, "replyMode") ?? cur.replyMode ?? "fallback",
-                    (rpcOptBool(p, "inboundEnabled") ?? cur.inboundEnabled ?? true) ? 1 : 0,
-                    (rpcOptBool(p, "outboundEnabled") ?? cur.outboundEnabled ?? true) ? 1 : 0,
-                    (rpcOptBool(p, "enabled") ?? cur.enabled) ? 1 : 0,
-                    bindingId,
-                );
-            const updated = channels.getBinding(bindingId)!;
-            return { result: updated, payload: { binding: updated } };
-        });
+        if (!channels.getBinding(bindingId)) notFound("Channel binding", bindingId);
+        const replyMode = rpcOptStr(p, "replyMode");
+        if (replyMode !== undefined && !VALID_REPLY_MODES.has(replyMode as ChannelReplyMode)) {
+            badParam(`Invalid replyMode "${replyMode}"`);
+        }
+        return channels.updateBinding(
+            bindingId,
+            compactObject({
+                label: p.label === null ? null : typeof p.label === "string" ? p.label : undefined,
+                replyMode: replyMode as ChannelReplyMode | undefined,
+                inboundEnabled: rpcOptBool(p, "inboundEnabled"),
+                outboundEnabled: rpcOptBool(p, "outboundEnabled"),
+                enabled: rpcOptBool(p, "enabled"),
+            }),
+        );
     });
     m("channels.deleteBinding", delBy("bindingId", channels.deleteBinding.bind(channels)));
 
@@ -1254,16 +1226,7 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
         const projectId = rpcOptStr(p, "projectId");
         const sessionId = rpcOptStr(p, "sessionId");
         const limit = rpcOptNum(p, "limit") ?? 50;
-        let hits = store.searchItems(
-            query,
-            compactObject({ sessionId, limit: projectId && !sessionId ? limit * 3 : limit }),
-        );
-        if (projectId && !sessionId) {
-            const allowed = new Set(
-                sessions.listSessions({ projectId, includeArchived: true }).map((s) => s.id),
-            );
-            hits = hits.filter((h) => allowed.has(h.sessionId)).slice(0, limit);
-        }
+        const hits = store.searchItems(query, compactObject({ projectId, sessionId, limit }));
         const items = hits
             .map((h) => {
                 const row = store.stmt("SELECT payload_json FROM items WHERE id = ?").get(h.id) as
@@ -1290,9 +1253,16 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
         if (format !== "jsonl" && format !== "md")
             badParam(`Unsupported export format "${format}"`);
         const explicitId = rpcOptStr(p, "threadId");
-        const targets = explicitId
-            ? [sessions.getThread(explicitId) ?? notFound("Thread", explicitId)]
-            : orderMainEraThreads(sessions.listThreads(sessionId));
+        let targets: Thread[];
+        if (explicitId) {
+            const explicitThread = sessions.getThread(explicitId) ?? notFound("Thread", explicitId);
+            if (explicitThread.sessionId !== sessionId) {
+                badParam(`Thread "${explicitId}" does not belong to session "${sessionId}"`);
+            }
+            targets = [explicitThread];
+        } else {
+            targets = orderMainEraThreads(sessions.listThreads(sessionId));
+        }
         const collected: { readonly thread: Thread; readonly items: readonly StepItem[] }[] = [];
         for (const thread of targets) {
             const items =

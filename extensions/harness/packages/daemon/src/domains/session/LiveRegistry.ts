@@ -5,11 +5,14 @@ import type { AllocateMcpScopeInput, McpGateway } from "../../gateways/mcp/McpGa
 import { KeepAwake, type KeepAwakeOptions } from "./KeepAwake.js";
 import { LiveThread } from "./LiveThread.js";
 
+export type LiveThreadBusyState = "idle" | "turn" | "compact" | "rollback";
+
 export interface LiveRegistryOptions {
     readonly mcpGateway: McpGateway;
     readonly countQueuedTurns: (threadId: string) => number;
     readonly countRunningProjectedChildren: (hostThreadId: string) => number;
     readonly countAllRunningProjected: () => number;
+    readonly hasActiveListeningPorts?: (live: LiveThread) => Promise<boolean>;
     readonly onProjectedSnapshot?: (
         hostThreadId: string,
         nodes: readonly NativeSubagentSnapshot[],
@@ -34,10 +37,12 @@ export class LiveRegistry {
     private readonly countQueuedTurns: (threadId: string) => number;
     private readonly countRunningProjectedChildren: (hostThreadId: string) => number;
     private readonly countAllRunningProjected: () => number;
+    private readonly hasActiveListeningPorts?: (live: LiveThread) => Promise<boolean>;
     private onProjectedSnapshot?: LiveRegistryOptions["onProjectedSnapshot"];
     private readonly maxLiveThreads: number;
     private readonly idleTimeoutMs: number;
     private readonly threads = new Map<string, LiveThread>();
+    private readonly busyByThread = new Map<string, Exclude<LiveThreadBusyState, "idle">>();
     private sweepTimer?: NodeJS.Timeout;
     private closed = false;
 
@@ -46,6 +51,7 @@ export class LiveRegistry {
         this.countQueuedTurns = options.countQueuedTurns;
         this.countRunningProjectedChildren = options.countRunningProjectedChildren;
         this.countAllRunningProjected = options.countAllRunningProjected;
+        this.hasActiveListeningPorts = options.hasActiveListeningPorts;
         this.onProjectedSnapshot = options.onProjectedSnapshot;
         this.maxLiveThreads = Math.max(1, options.maxLiveThreads ?? 16);
         this.idleTimeoutMs = Math.max(1_000, options.idleTimeoutMs ?? 15 * 60_000);
@@ -68,6 +74,15 @@ export class LiveRegistry {
     get(threadId: string): LiveThread | undefined {
         const live = this.threads.get(threadId);
         return live && !live.evicted ? live : undefined;
+    }
+
+    getBusy(threadId: string): LiveThreadBusyState {
+        return this.busyByThread.get(threadId) ?? "idle";
+    }
+
+    setBusy(threadId: string, state: LiveThreadBusyState): void {
+        if (state === "idle") this.busyByThread.delete(threadId);
+        else this.busyByThread.set(threadId, state);
     }
 
     has(threadId: string): boolean {
@@ -169,8 +184,9 @@ export class LiveRegistry {
 
         if (step.kind === "owner") {
             const shouldCloseOrphan = await this.threadMutex.run(live.threadId, async () => {
-                if (live.openingPromise === step.promise) live.openingPromise = undefined;
-                if (live.evicted) return true;
+                if (live.openingPromise !== step.promise) return true;
+                live.openingPromise = undefined;
+                if (live.evicted || live.needsHandleReset) return true;
                 live.handle = opened;
                 live.touch();
                 if (!live.projectedWatch && opened.watchNativeSubagents) {
@@ -182,7 +198,9 @@ export class LiveRegistry {
             });
             if (shouldCloseOrphan) {
                 await opened.close().catch(() => {});
-                throw new Error(`LiveThread "${live.threadId}" was evicted during handle open`);
+                throw new Error(
+                    `LiveThread "${live.threadId}" handle open was superseded or evicted`,
+                );
             }
         } else if (live.evicted) {
             throw new Error(`LiveThread "${live.threadId}" was evicted`);
@@ -197,10 +215,11 @@ export class LiveRegistry {
             if (!live) return undefined;
             if (
                 !force &&
-                !live.canEvict(
-                    this.countQueuedTurns(threadId),
-                    this.countRunningProjectedChildren(threadId),
-                )
+                (this.getBusy(threadId) !== "idle" ||
+                    !live.canEvict(
+                        this.countQueuedTurns(threadId),
+                        this.countRunningProjectedChildren(threadId),
+                    ))
             ) {
                 return undefined;
             }
@@ -241,10 +260,14 @@ export class LiveRegistry {
     async evictIdle(nowMs = Date.now()): Promise<string[]> {
         const evicted: string[] = [];
         for (const [threadId, live] of Array.from(this.threads.entries())) {
+            if (nowMs - live.lastActivityAt < this.idleTimeoutMs) continue;
             if (
-                nowMs - live.lastActivityAt >= this.idleTimeoutMs &&
-                (await this.evictThread(threadId))
+                this.hasActiveListeningPorts &&
+                (await this.hasActiveListeningPorts(live).catch(() => false))
             ) {
+                continue;
+            }
+            if (await this.evictThread(threadId)) {
                 evicted.push(threadId);
             }
         }

@@ -20,6 +20,26 @@ import { validateToolArgs } from "./StrictSchema.js";
 import type { ModelChannel, NativeReasoningBlock, NativeToolCall } from "./Types.js";
 
 const DEFAULT_MAX_STEPS = 64;
+const MAX_TOOL_CONTEXT_BYTES = 128 * 1024;
+
+function truncateToolContextOutput(raw: string, maxBytes = MAX_TOOL_CONTEXT_BYTES): string {
+    const buf = Buffer.from(raw, "utf8");
+    if (buf.byteLength <= maxBytes) return raw;
+    const sliceHead = (bytes: number): string => {
+        let end = Math.min(bytes, buf.byteLength);
+        while (end > 0 && (buf[end]! & 0xc0) === 0x80) end -= 1;
+        return buf.subarray(0, end).toString("utf8");
+    };
+    const sliceTail = (bytes: number): string => {
+        let start = Math.max(0, buf.byteLength - bytes);
+        while (start < buf.byteLength && (buf[start]! & 0xc0) === 0x80) start += 1;
+        return buf.subarray(start).toString("utf8");
+    };
+    const headBytes = Math.floor(maxBytes * 0.6);
+    const tailBytes = Math.max(0, maxBytes - headBytes - 128);
+    const omittedBytes = Math.max(0, buf.byteLength - headBytes - tailBytes);
+    return `${sliceHead(headBytes)}\n... [truncated ${omittedBytes} bytes for context budget] ...\n${sliceTail(tailBytes)}`;
+}
 
 export interface PendingSteer {
     readonly prompt: string;
@@ -103,13 +123,16 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<TurnOutcome
         input: JsonValue,
         status: "failed" | "cancelled",
         message: string,
+        alreadyEmittedCall = false,
     ): void => {
-        sink.onToolCall({ callId: call.id, toolName: call.name, input, status });
+        if (!alreadyEmittedCall) {
+            sink.onToolCall({ callId: call.id, toolName: call.name, input, status });
+        }
         sink.onToolResult({ callId: call.id, toolName: call.name, output: message, isError: true });
         context.appendToolResult({
             toolCallId: call.id,
             toolName: call.name,
-            content: message,
+            content: truncateToolContextOutput(message),
             isError: true,
         });
     };
@@ -146,6 +169,8 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<TurnOutcome
             // Local step accumulators: NEVER committed to NativeContext until step completes cleanly (R14!)
             let assistantText = "";
             let reasoningText = "";
+            let streamedText = false;
+            let streamedReasoning = false;
             const thinkingBlocks: NativeReasoningBlock[] = [];
             const collectedToolCalls: CollectedToolCall[] = [];
             let stepFirstEmitAt: number | undefined;
@@ -178,11 +203,15 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<TurnOutcome
                 switch (chunk.type) {
                     case "text_delta":
                         assistantText += chunk.delta;
+                        streamedText = true;
                         sink.onTextDelta(chunk.delta, segmentIndex);
                         break;
                     case "thinking_delta":
                         reasoningText += chunk.delta;
-                        sink.onReasoningDelta?.(chunk.delta);
+                        if (sink.onReasoningDelta) {
+                            streamedReasoning = true;
+                            sink.onReasoningDelta(chunk.delta);
+                        }
                         break;
                     case "thinking_block":
                         thinkingBlocks.push(chunk.block);
@@ -237,8 +266,10 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<TurnOutcome
                     : makeOutcome("failed", { error: "Model stream terminated before completion" });
             }
 
-            if (reasoningText) sink.onReasoning?.(reasoningText);
-            if (assistantText) sink.onAssistantMessage?.(assistantText, segmentIndex);
+            if (reasoningText && !streamedReasoning) sink.onReasoning?.(reasoningText);
+            if (assistantText && !streamedText) {
+                sink.onAssistantMessage?.(assistantText, segmentIndex);
+            }
 
             if (collectedToolCalls.length === 0) {
                 if (assistantText || reasoningText || thinkingBlocks.length > 0) {
@@ -337,12 +368,6 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<TurnOutcome
 
                 try {
                     const result = await toolExecutor.callTool(call.name, validatedArgs, signal);
-                    sink.onToolCall({
-                        callId: call.id,
-                        toolName: call.name,
-                        input: validatedArgs,
-                        status: result.isError ? "failed" : "completed",
-                    });
                     sink.onToolResult({
                         callId: call.id,
                         toolName: call.name,
@@ -355,7 +380,7 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<TurnOutcome
                     context.appendToolResult({
                         toolCallId: call.id,
                         toolName: call.name,
-                        content: result.output,
+                        content: truncateToolContextOutput(result.output),
                         ...(result.isError ? { isError: true } : {}),
                     });
                 } catch (toolErr: unknown) {
@@ -370,6 +395,7 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<TurnOutcome
                             : toolErr instanceof Error
                               ? toolErr.message
                               : String(toolErr),
+                        true,
                     );
                 }
             }

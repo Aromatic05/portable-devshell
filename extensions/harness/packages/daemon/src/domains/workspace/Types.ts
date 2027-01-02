@@ -46,6 +46,7 @@ export interface ListDirsInput {
 
 export interface GitDiffOptions extends WorkspaceCallOptions {
     readonly path?: string;
+    readonly mode?: "working" | "staged" | "unstaged";
     readonly staged?: boolean;
     readonly baseRef?: string;
     readonly ignoreWhitespace?: boolean;
@@ -164,6 +165,14 @@ export interface LifecycleHookRunResult {
     readonly stdout: string;
     readonly stderr: string;
     readonly durationMs: number;
+}
+
+export interface TrustedHookRecord {
+    readonly digest: string;
+    readonly projectPath: string;
+    readonly hookName: string;
+    readonly command: string;
+    readonly createdAt: string;
 }
 
 export interface ScratchProjectWorkspace {

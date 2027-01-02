@@ -12,6 +12,7 @@ import {
     DriverError,
     isRecord,
     killProcessGroup,
+    LineSplitter,
     type ManagedProcess,
     pickString,
     raceInteraction,
@@ -74,13 +75,13 @@ export class ClaudeHandle implements HarnessHandle {
     externalSessionId?: string;
 
     private readonly child: ManagedProcess;
-    private readonly env: Record<string, string>;
+    private readonly env: Record<string, string | undefined>;
     private readonly mcpDir?: string;
     private readonly subagents = new ClaudeSubagentTracker();
+    private readonly stdoutSplitter: LineSplitter;
     private model?: string;
     private reasoningEffort?: ReasoningEffort;
     private approvalProfile: ApprovalProfile;
-    private stdoutBuf = "";
     private readonly getStderrTail: () => string;
     private exited = false;
     private closed = false;
@@ -94,7 +95,7 @@ export class ClaudeHandle implements HarnessHandle {
     private constructor(
         private readonly options: DriverOpenOptions,
         child: ManagedProcess,
-        env: Record<string, string>,
+        env: Record<string, string | undefined>,
         mcpDir?: string,
     ) {
         this.child = child;
@@ -105,8 +106,10 @@ export class ClaudeHandle implements HarnessHandle {
         this.approvalProfile = options.approvalProfile;
         this.externalSessionId = options.externalSessionId;
 
+        this.stdoutSplitter = new LineSplitter((line) => this.handleLine(line));
         child.stdout.setEncoding("utf8");
-        child.stdout.on("data", (chunk: string) => this.onStdoutData(chunk));
+        child.stdout.on("data", (chunk: string) => this.stdoutSplitter.push(chunk));
+        child.stdout.on("end", () => this.stdoutSplitter.flush());
         this.getStderrTail = attachStderrTail(child.stderr);
 
         child.stdin.on("error", () => undefined);
@@ -116,7 +119,10 @@ export class ClaudeHandle implements HarnessHandle {
 
     static async open(options: DriverOpenOptions): Promise<ClaudeHandle> {
         const command = options.instanceConfig.command?.trim() || "claude";
-        const env: Record<string, string> = { ...options.instanceConfig.env, ...options.env };
+        const env: Record<string, string | undefined> = {
+            ...options.instanceConfig.env,
+            ...options.env,
+        };
         const managedMcp = await hasClaudeManagedMcpConfig();
         let mcpDir: string | undefined;
         let mcpFile: string | undefined;
@@ -353,7 +359,6 @@ export class ClaudeHandle implements HarnessHandle {
             env: buildProbeEnv(this.env),
         });
         return new Promise((resolve) => {
-            let buf = "";
             let settled = false;
             const done = (nextId?: string) => {
                 if (settled) return;
@@ -364,29 +369,30 @@ export class ClaudeHandle implements HarnessHandle {
             };
             const timer = setTimeout(() => done(undefined), 15_000);
             timer.unref?.();
-            child.stdout.setEncoding("utf8");
-            child.stdout.on("data", (chunk: string) => {
-                buf += chunk;
-                let idx = buf.indexOf("\n");
-                while (idx !== -1) {
-                    const ev = parseClaudeStreamLine(buf.slice(0, idx), this.model);
-                    buf = buf.slice(idx + 1);
-                    if (ev?.kind === "init" && ev.sessionId && ev.sessionId !== sid)
-                        return done(ev.sessionId);
-                    if (ev?.kind === "control_response" && ev.requestId === "fork-init-1") {
-                        const next = ev.response
-                            ? pickString(ev.response, "session_id", "sessionId")
-                            : undefined;
-                        if (next && next !== sid) return done(next);
-                        if (ev.subtype === "error") return done(undefined);
-                        child.stdin.end();
-                    }
-                    if (ev?.kind === "result") return done(ev.isError ? undefined : ev.sessionId);
-                    idx = buf.indexOf("\n");
+            const splitter = new LineSplitter((line) => {
+                if (settled) return;
+                const ev = parseClaudeStreamLine(line, this.model);
+                if (ev?.kind === "init" && ev.sessionId && ev.sessionId !== sid) {
+                    return done(ev.sessionId);
                 }
+                if (ev?.kind === "control_response" && ev.requestId === "fork-init-1") {
+                    const next = ev.response
+                        ? pickString(ev.response, "session_id", "sessionId")
+                        : undefined;
+                    if (next && next !== sid) return done(next);
+                    if (ev.subtype === "error") return done(undefined);
+                    child.stdin.end();
+                }
+                if (ev?.kind === "result") return done(ev.isError ? undefined : ev.sessionId);
             });
+            child.stdout.setEncoding("utf8");
+            child.stdout.on("data", (chunk: string) => splitter.push(chunk));
+            child.stdout.on("end", () => splitter.flush());
             child.once("error", () => done(undefined));
-            child.once("close", () => done(undefined));
+            child.once("close", () => {
+                splitter.flush();
+                done(undefined);
+            });
             try {
                 child.stdin.write(
                     formatClaudeControlRequest("fork-init-1", { subtype: "initialize" }),
@@ -464,18 +470,8 @@ export class ClaudeHandle implements HarnessHandle {
         }
     }
 
-    private onStdoutData(chunk: string): void {
-        this.stdoutBuf += chunk;
-        let idx = this.stdoutBuf.indexOf("\n");
-        while (idx !== -1) {
-            const line = this.stdoutBuf.slice(0, idx);
-            this.stdoutBuf = this.stdoutBuf.slice(idx + 1);
-            if (line.trim().length > 0) this.handleLine(line);
-            idx = this.stdoutBuf.indexOf("\n");
-        }
-    }
-
     private onProcessExit(code: number | null, sig: NodeJS.Signals | null, err?: Error): void {
+        this.stdoutSplitter.flush();
         this.exited = true;
         this.activeCompact?.onExit();
         const turn = this.activeTurn;

@@ -15,7 +15,10 @@ export async function openOpenCodeHandle(options: DriverOpenOptions): Promise<Ha
         );
     }
     const command = options.instanceConfig.command?.trim() || "opencode";
-    const env: Record<string, string> = { ...options.instanceConfig.env, ...options.env };
+    const env: Record<string, string | undefined> = {
+        ...options.instanceConfig.env,
+        ...options.env,
+    };
     const args = buildOpenCodeCliArgs(["acp"], options.instanceConfig.args, env);
 
     return StdioSessionHandle.open({

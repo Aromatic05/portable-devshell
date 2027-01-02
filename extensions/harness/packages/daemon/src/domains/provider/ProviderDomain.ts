@@ -365,11 +365,7 @@ function hasNativeApiKey(
     if (protocol === "anthropic") return Boolean(get("ANTHROPIC_API_KEY"));
     if (protocol === "google-gemini")
         return Boolean(get("GEMINI_API_KEY") || get("GOOGLE_API_KEY"));
-    if (get("OPENAI_API_KEY")) return true;
-    const base = config.apiBaseUrl?.trim().replace(/\/+$/u, "");
-    const aromaticBase = env.AROMATIC_BASE_URL?.trim().replace(/\/+$/u, "");
-    if (base && aromaticBase && base === aromaticBase && get("AROMATIC_API_KEY")) return true;
-    return false;
+    return Boolean(get("OPENAI_API_KEY"));
 }
 
 class KeyedProbeTracker {
@@ -475,6 +471,18 @@ export class ProviderDomain {
             ...(options.openTerminalTransport
                 ? { openTerminalTransport: options.openTerminalTransport }
                 : {}),
+            onFlowUpdated: (snapshot) => {
+                if (
+                    snapshot.status === "completed" ||
+                    snapshot.status === "failed" ||
+                    snapshot.status === "cancelled"
+                ) {
+                    this.commitTx("auth.updated", () => ({
+                        value: undefined,
+                        payload: { flow: snapshot },
+                    }));
+                }
+            },
         });
         this.textGen = new TextGenService({
             providers: this,
@@ -494,7 +502,7 @@ export class ProviderDomain {
         this.onCredentialsChanged = handler;
     }
 
-    resolveRuntimeEnv(instance: DriverInstanceConfig): Record<string, string> {
+    resolveRuntimeEnv(instance: DriverInstanceConfig): Record<string, string | undefined> {
         return resolveDriverRuntimeEnv(instance, this.profileOpts);
     }
 
@@ -503,7 +511,10 @@ export class ProviderDomain {
     }
 
     private withEffectiveEnv(instance: DriverInstanceConfig): DriverInstanceConfig {
-        return { ...instance, env: this.resolveRuntimeEnv(instance) };
+        return {
+            ...instance,
+            env: this.resolveRuntimeEnv(instance) as Record<string, string>,
+        };
     }
 
     notifyCredentialsChanged(driverInstanceId: string): void {
@@ -576,7 +587,7 @@ export class ProviderDomain {
             profileMode === "managed" && candidatePath
                 ? candidatePath
                 : effectiveInput.profilePath?.trim() || undefined;
-        if (profileMode === "managed" && candidatePath) {
+        if ((profileMode === "managed" || profileMode === "custom") && candidatePath) {
             ensureIsolatedProfileDir(effectiveInput.kind, candidatePath, this.profileOpts.homeDir);
         }
         const models = input.models ? [...input.models] : [];
@@ -635,14 +646,30 @@ export class ProviderDomain {
                 env = undefined;
             } else if (patch.env !== undefined) {
                 const merged: Record<string, string> = {};
-                if (patch.preserveSecretEnvKeys && existing.env) {
-                    for (const key of patch.preserveSecretEnvKeys) {
+                const autoPreserve = patch.preserveSecretEnvKeys === undefined;
+                if (existing.env) {
+                    const preserveKeys = autoPreserve
+                        ? Object.keys(existing.env).filter(isSensitiveEnvKey)
+                        : patch.preserveSecretEnvKeys!;
+                    for (const key of preserveKeys) {
                         if (Object.hasOwn(existing.env, key) && !Object.hasOwn(patch.env, key)) {
                             merged[key] = existing.env[key]!;
                         }
                     }
                 }
-                Object.assign(merged, patch.env);
+                for (const [key, val] of Object.entries(patch.env as Record<string, unknown>)) {
+                    if (val === null) {
+                        delete merged[key];
+                    } else if (typeof val === "string") {
+                        const keepExisting =
+                            autoPreserve &&
+                            isSensitiveEnvKey(key) &&
+                            (val === "***" || val === "••••") &&
+                            existing.env &&
+                            Object.hasOwn(existing.env, key);
+                        merged[key] = keepExisting ? existing.env![key]! : val;
+                    }
+                }
                 env = Object.keys(merged).length > 0 ? merged : undefined;
             } else {
                 env = existing.env;
@@ -681,15 +708,49 @@ export class ProviderDomain {
                 this.listDrivers(),
                 this.profileOpts,
             );
+            const nextApiBaseUrl =
+                patch.apiBaseUrl === null ? undefined : (patch.apiBaseUrl ?? existing.apiBaseUrl);
+            const nextApiKey =
+                patch.apiKey === null ? undefined : (patch.apiKey ?? existing.apiKey);
+            const nextProtocol =
+                patch.protocol === null ? undefined : (patch.protocol ?? existing.protocol);
+            const authInputsChanged =
+                patch.apiKey !== undefined ||
+                patch.apiBaseUrl !== undefined ||
+                patch.protocol !== undefined ||
+                patch.env !== undefined;
+            let recomputedAuthPatch: Partial<UpdateDriverInput> = {};
+            if (authInputsChanged && patch.authStatus === undefined && existing.kind === "native") {
+                const nextCandidate: DriverInstanceConfig = {
+                    ...existing,
+                    env,
+                    apiBaseUrl: nextApiBaseUrl,
+                    apiKey: nextApiKey,
+                    protocol: nextProtocol,
+                };
+                const proto = resolveNativeProtocolForProbe(nextCandidate);
+                const hasKey = hasNativeApiKey(nextCandidate, this.env, proto);
+                if (hasKey) {
+                    recomputedAuthPatch = { available: true, authStatus: "authenticated" };
+                } else if (nextApiBaseUrl?.trim()) {
+                    recomputedAuthPatch = { available: true, authStatus: "custom_endpoint" };
+                } else {
+                    recomputedAuthPatch = { available: false, authStatus: "missing_api_key" };
+                }
+            }
             const normalizedPatch: UpdateDriverInput = {
                 ...patch,
+                ...recomputedAuthPatch,
                 ...(nextProfileMode === "managed" && nextEffectivePath
                     ? { profilePath: nextEffectivePath }
                     : nextProfileMode === "default"
                       ? { profilePath: null }
                       : {}),
             };
-            if (nextProfileMode === "managed" && nextEffectivePath) {
+            if (
+                (nextProfileMode === "managed" || nextProfileMode === "custom") &&
+                nextEffectivePath
+            ) {
                 ensureIsolatedProfileDir(
                     existing.kind,
                     nextEffectivePath,
@@ -1101,7 +1162,10 @@ export class ProviderDomain {
             };
         }
         const effectivePath = this.resolveEffectiveProfilePath(instance);
-        if (instance.profileMode === "managed" && effectivePath) {
+        if (
+            (instance.profileMode === "managed" || instance.profileMode === "custom") &&
+            effectivePath
+        ) {
             ensureIsolatedProfileDir(instance.kind, effectivePath, this.profileOpts.homeDir);
         }
         return this.authService.start({
@@ -1210,7 +1274,7 @@ export class ProviderDomain {
             instance.kind !== "pi"
         ) {
             this.updateDriver(driverInstanceId, {
-                ...(nextEnv !== undefined ? { env: nextEnv } : {}),
+                ...(nextEnv !== undefined ? { env: nextEnv, preserveSecretEnvKeys: [] } : {}),
                 authStatus: "unauthenticated",
                 authIdentity: {
                     authenticated: false,
@@ -1355,17 +1419,18 @@ export class ProviderDomain {
         fn: (now: string) => { value: T; payload?: JsonValue | object; skipPublish?: boolean },
     ): T {
         const now = new Date().toISOString();
-        const result = this.store.transaction(() => {
+        return this.store.transaction(() => {
             const out = fn(now);
-            if (out.skipPublish) return { value: out.value };
-            this.store.noteWrite();
-            const revision = this.store.bumpRevision();
-            return { value: out.value, revision, payload: out.payload ?? null };
+            if (!out.skipPublish) {
+                this.store.noteWrite();
+                const revision = this.store.bumpRevision();
+                const payload = out.payload ?? null;
+                this.store.onAfterCommit(() => {
+                    this.bus.publishCommitted(revision, "provider", eventKind, payload, now);
+                });
+            }
+            return out.value;
         });
-        if (result.revision !== undefined) {
-            this.bus.publishCommitted(result.revision, "provider", eventKind, result.payload!, now);
-        }
-        return result.value;
     }
 
     private pruneInvalidFavoritesInTx(

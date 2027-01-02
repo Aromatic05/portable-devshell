@@ -52,7 +52,7 @@ interface ActiveAuthFlow {
 
 export interface StartAuthInput {
     readonly instance: DriverInstanceConfig;
-    readonly runtimeEnv: Record<string, string>;
+    readonly runtimeEnv: Record<string, string | undefined>;
     readonly homeDir?: string;
     readonly method?: ProviderAuthMethod;
     readonly apiKey?: string;
@@ -95,7 +95,7 @@ function resolveCliCommand(instance: DriverInstanceConfig): string {
 }
 
 function buildHeadlessAuthEnv(
-    runtimeEnv: Record<string, string>,
+    runtimeEnv: Record<string, string | undefined>,
 ): Record<string, string | undefined> {
     return {
         ...runtimeEnv,
@@ -182,7 +182,7 @@ export class ProviderAuthService {
 
     async listConnections(
         instance: DriverInstanceConfig,
-        runtimeEnv: Record<string, string>,
+        runtimeEnv: Record<string, string | undefined>,
         homeDir = homedir(),
     ): Promise<ProviderAuthConnectionsResult> {
         if (instance.kind === "opencode") {
@@ -451,7 +451,7 @@ export class ProviderAuthService {
         flowId: string,
         instance: DriverInstanceConfig,
         command: string,
-        runtimeEnv: Record<string, string>,
+        runtimeEnv: Record<string, string | undefined>,
         homeDir: string,
         targetProvider: string | undefined,
         onCompleted?: () => Promise<void> | void,
@@ -575,7 +575,10 @@ export class ProviderAuthService {
         const loopbackUrl = parseLoopbackCallbackUrl(input, flow.snapshot.authUrl);
         if (loopbackUrl) {
             try {
-                await fetch(loopbackUrl, { redirect: "manual" });
+                await fetch(loopbackUrl, {
+                    redirect: "manual",
+                    signal: AbortSignal.timeout(10_000),
+                });
                 return flow.snapshot;
             } catch (err) {
                 const msg = err instanceof Error ? err.message : String(err);
@@ -619,7 +622,7 @@ export class ProviderAuthService {
 
     async logout(
         instance: DriverInstanceConfig,
-        runtimeEnv: Record<string, string>,
+        runtimeEnv: Record<string, string | undefined>,
         opts: LogoutAuthOptions = {},
     ): Promise<{ readonly ok: boolean; readonly detail?: string }> {
         await this.cancelForDriver(instance.id);
@@ -653,7 +656,7 @@ export class ProviderAuthService {
 
     async switchCredential(
         instance: DriverInstanceConfig,
-        runtimeEnv: Record<string, string>,
+        runtimeEnv: Record<string, string | undefined>,
         targetProvider: string,
         credentialId?: string,
     ): Promise<{ readonly ok: boolean; readonly detail?: string }> {

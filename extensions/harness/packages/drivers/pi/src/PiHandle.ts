@@ -102,7 +102,10 @@ export class PiHandle implements HarnessHandle {
 
     static async open(options: DriverOpenOptions): Promise<PiHandle> {
         const command = options.instanceConfig.command?.trim() || "pi";
-        const env: Record<string, string> = { ...options.instanceConfig.env, ...options.env };
+        const env: Record<string, string | undefined> = {
+            ...options.instanceConfig.env,
+            ...options.env,
+        };
         const args: string[] = ["--mode", "rpc", ...(options.instanceConfig.args ?? [])];
 
         if (options.externalSessionId) {

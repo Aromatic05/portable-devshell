@@ -1,10 +1,11 @@
-import type {
-    ApprovalProfile,
-    CapabilityBoundary,
-    DriverKind,
-    ExecutionMode,
-    GlobalSettings,
-    JsonValue,
+import {
+    evaluatePolicy,
+    type ApprovalProfile,
+    type CapabilityBoundary,
+    type DriverKind,
+    type ExecutionMode,
+    type GlobalSettings,
+    type JsonValue,
 } from "@portable-devshell/harness-contracts";
 import type {
     DriverInteractionRequest,
@@ -328,6 +329,16 @@ export class ToolRegistry {
         for (const desc of deferredTools) {
             const tool = this.tools.get(desc.name);
             if (!tool) continue;
+            if (scope.boundary) {
+                const check = evaluatePolicy({
+                    toolName: tool.name,
+                    approvalProfile: "auto",
+                    rules: [],
+                    boundary: scope.boundary,
+                    ...(tool.readOnly !== undefined ? { isReadOnlyTool: tool.readOnly } : {}),
+                });
+                if (check.decision === "deny") continue;
+            }
             if (terms.length > 0) {
                 const haystack = `${tool.name} ${tool.domain} ${tool.description}`.toLowerCase();
                 if (!terms.every((t) => haystack.includes(t))) continue;

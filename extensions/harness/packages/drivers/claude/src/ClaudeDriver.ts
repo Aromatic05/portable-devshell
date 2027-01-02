@@ -6,6 +6,7 @@ import type {
 import {
     DriverError,
     killProcessGroup,
+    LineSplitter,
     runCliCapture,
     spawnProcessGroup,
     type CompleteTextOptions,
@@ -29,6 +30,7 @@ import {
 
 interface ProbeResult {
     readonly ok: boolean;
+    readonly timedOut?: boolean;
     readonly initPayload?: Record<string, unknown>;
     readonly usagePayload?: Record<string, unknown>;
 }
@@ -38,7 +40,7 @@ async function runControlProbe(
     includeUsage: boolean,
     signal?: AbortSignal,
 ): Promise<ProbeResult> {
-    if (signal?.aborted) return { ok: false };
+    if (signal?.aborted) return { ok: false, timedOut: true };
     const command = config.command?.trim() || "claude";
     const managed = await hasClaudeManagedMcpConfig();
     const child = spawnProcessGroup({
@@ -48,7 +50,6 @@ async function runControlProbe(
     });
 
     return new Promise((resolve) => {
-        let buf = "";
         let settled = false;
         let initPayload: Record<string, unknown> | undefined;
         const finish = (res: ProbeResult) => {
@@ -59,48 +60,46 @@ async function runControlProbe(
             void killProcessGroup(child);
             resolve(res);
         };
-        const onAbort = () => finish({ ok: false });
-        const timer = setTimeout(() => finish({ ok: false }), 15_000);
+        const onAbort = () => finish({ ok: false, timedOut: true });
+        const timer = setTimeout(() => finish({ ok: false, timedOut: true }), 15_000);
         timer.unref?.();
         signal?.addEventListener("abort", onAbort, { once: true });
 
-        child.stdout.setEncoding("utf8");
-        child.stdout.on("data", (chunk: string) => {
-            buf += chunk;
-            let idx = buf.indexOf("\n");
-            while (idx !== -1) {
-                const ev = parseClaudeStreamLine(buf.slice(0, idx));
-                buf = buf.slice(idx + 1);
-                if (ev?.kind === "control_response") {
-                    if (ev.requestId === "probe-init-1") {
-                        if (ev.subtype === "error") return finish({ ok: false });
-                        initPayload = ev.response ?? {};
-                        if (!includeUsage) return finish({ ok: true, initPayload });
-                        try {
-                            child.stdin.write(
-                                formatClaudeControlRequest("probe-usage-1", {
-                                    subtype: "get_usage",
-                                    skipBehaviors: true,
-                                }),
-                            );
-                        } catch {
-                            return finish({ ok: true, initPayload });
-                        }
-                    } else if (ev.requestId === "probe-usage-1") {
-                        return finish({
-                            ok: true,
-                            initPayload,
-                            ...(ev.subtype === "success"
-                                ? { usagePayload: ev.response ?? {} }
-                                : {}),
-                        });
+        const splitter = new LineSplitter((line) => {
+            if (settled) return;
+            const ev = parseClaudeStreamLine(line);
+            if (ev?.kind === "control_response") {
+                if (ev.requestId === "probe-init-1") {
+                    if (ev.subtype === "error") return finish({ ok: false });
+                    initPayload = ev.response ?? {};
+                    if (!includeUsage) return finish({ ok: true, initPayload });
+                    try {
+                        child.stdin.write(
+                            formatClaudeControlRequest("probe-usage-1", {
+                                subtype: "get_usage",
+                                skipBehaviors: true,
+                            }),
+                        );
+                    } catch {
+                        return finish({ ok: true, initPayload });
                     }
+                } else if (ev.requestId === "probe-usage-1") {
+                    return finish({
+                        ok: true,
+                        initPayload,
+                        ...(ev.subtype === "success" ? { usagePayload: ev.response ?? {} } : {}),
+                    });
                 }
-                idx = buf.indexOf("\n");
             }
         });
+        child.stdout.setEncoding("utf8");
+        child.stdout.on("data", (chunk: string) => splitter.push(chunk));
+        child.stdout.on("end", () => splitter.flush());
         child.once("error", () => finish({ ok: false }));
-        child.once("close", () => finish({ ok: false }));
+        child.once("close", () => {
+            splitter.flush();
+            finish({ ok: false });
+        });
         try {
             child.stdin.write(
                 formatClaudeControlRequest("probe-init-1", { subtype: "initialize" }),
@@ -142,7 +141,9 @@ export class ClaudeDriver implements HarnessDriver {
                 updatedAt,
             };
         }
+        if (signal?.aborted) return undefined;
         const probe = await runControlProbe(config, true, signal);
+        if (probe.timedOut) return undefined;
         if (!probe.ok || !probe.initPayload) {
             return {
                 driverInstanceId: config.id,

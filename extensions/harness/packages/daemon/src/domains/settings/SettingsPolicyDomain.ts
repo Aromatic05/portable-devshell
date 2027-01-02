@@ -261,6 +261,37 @@ export class SettingsPolicyDomain {
         });
     }
 
+    updateRule(
+        id: string,
+        patch: {
+            readonly toolPattern?: string;
+            readonly commandPattern?: string | null;
+            readonly decision?: PermissionDecision;
+            readonly note?: string | null;
+        },
+    ): PermissionRule {
+        return commitDomainTx(this.store, this.bus, "settings", "permission_rule.updated", () => {
+            const cur = this.getRule(id);
+            if (!cur) throw new Error(`Permission rule "${id}" not found`);
+            const toolPattern =
+                patch.toolPattern !== undefined ? patch.toolPattern.trim() : cur.toolPattern;
+            if (!toolPattern) throw new Error("Permission rule toolPattern must not be empty");
+            this.store
+                .stmt(
+                    "UPDATE permission_rules SET tool_pattern = ?, command_pattern = ?, decision = ?, note = ? WHERE id = ?",
+                )
+                .run(
+                    toolPattern,
+                    pickNullable(patch.commandPattern, cur.commandPattern),
+                    patch.decision ?? cur.decision,
+                    pickNullable(patch.note, cur.note),
+                    id,
+                );
+            const updated = this.getRule(id)!;
+            return { result: updated, payload: { rule: updated } };
+        });
+    }
+
     deleteRule(id: string): boolean {
         return commitDomainTx(this.store, this.bus, "settings", "permission_rule.deleted", () => {
             const info = this.store.stmt("DELETE FROM permission_rules WHERE id = ?").run(id);

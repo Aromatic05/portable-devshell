@@ -140,6 +140,7 @@ export interface InsertThreadRowInput {
     readonly backing: ThreadBacking;
     readonly externalId?: string;
     readonly handoff?: ContextHandoff;
+    readonly handoffPending?: boolean;
     readonly driverInstanceId: string;
     readonly driverKind: Thread["driverKind"];
     readonly model?: string;
@@ -153,6 +154,32 @@ export interface InsertThreadRowInput {
     readonly revision?: number;
     readonly createdAt: string;
     readonly updatedAt?: string;
+}
+
+export interface ThreadPatch {
+    readonly parentThreadId?: string | null;
+    readonly segment?: string;
+    readonly displayName?: string | null;
+    readonly agentType?: string | null;
+    readonly status?: ThreadStatus;
+    readonly backing?: ThreadBacking;
+    readonly externalId?: string | null;
+    readonly handoff?: ContextHandoff | null;
+    readonly handoffPending?: boolean;
+    readonly model?: string | null;
+    readonly reasoningEffort?: ReasoningEffort | null;
+    readonly workspaceOverride?: Thread["workspaceOverride"] | null;
+    readonly boundary?: CapabilityBoundary | null;
+    readonly context?: Thread["context"] | null;
+    readonly planSteps?: Thread["planSteps"] | null;
+    readonly suggestedPrompt?: string | null;
+    readonly activeTool?: string | null;
+    readonly usageLimitAutoResume?: boolean;
+    readonly usageLimitResetAt?: string | null;
+    readonly restartNote?: string | null;
+    readonly activeSince?: string | null;
+    readonly activeSinceCoalesce?: string;
+    readonly elapsedMs?: number;
 }
 
 export class SessionStore {
@@ -299,19 +326,56 @@ export class SessionStore {
     }
 
     enqueueTurn(threadId: string, prompt: string, attachments?: readonly AttachmentRef[]): Turn {
-        const now = this.nowIso();
-        const turnId = newId("trn");
-        return this.commitTx("turn.queued", () => {
+        return this.enqueueTurnIdempotent<Turn>({ threadId, prompt, attachments }).result;
+    }
+
+    enqueueTurnIdempotent<R = Turn>(input: {
+        readonly threadId: string;
+        readonly prompt: string;
+        readonly attachments?: readonly AttachmentRef[];
+        readonly idempotencyKey?: string;
+        readonly idempotencyMethod?: string;
+        readonly buildResult?: (turn: Turn) => R;
+    }):
+        | { readonly cached: true; readonly result: R }
+        | { readonly cached: false; readonly turn: Turn; readonly result: R } {
+        return this.commitEvents<
+            | { readonly cached: true; readonly result: R }
+            | { readonly cached: false; readonly turn: Turn; readonly result: R }
+        >(() => {
+            if (input.idempotencyKey && input.idempotencyMethod) {
+                const cached = this.getIdempotentResult<R>(
+                    input.idempotencyKey,
+                    input.idempotencyMethod,
+                );
+                if (cached !== undefined) {
+                    return { result: { cached: true as const, result: cached }, events: [] };
+                }
+            }
+            const now = this.nowIso();
+            const turnId = newId("trn");
             this.run(
                 "INSERT INTO turns (id, thread_id, state, prompt, attachments_json, created_at) VALUES (?, ?, 'queued', ?, ?, ?)",
                 turnId,
-                threadId,
-                prompt,
-                attachments?.length ? JSON.stringify(attachments) : null,
+                input.threadId,
+                input.prompt,
+                input.attachments?.length ? JSON.stringify(input.attachments) : null,
                 now,
             );
             const turn = this.requireTurn(turnId);
-            return { result: turn, payload: { turn } };
+            const result = input.buildResult ? input.buildResult(turn) : (turn as unknown as R);
+            if (input.idempotencyKey && input.idempotencyMethod) {
+                this.saveIdempotentResult(
+                    input.idempotencyKey,
+                    input.idempotencyMethod,
+                    result,
+                    now,
+                );
+            }
+            return {
+                result: { cached: false as const, turn, result },
+                events: [ev("turn.queued", { turn })],
+            };
         });
     }
 
@@ -348,37 +412,95 @@ export class SessionStore {
             )?.c ?? 0,
         );
 
-    hasSentTurnBefore = (threadId: string, currentTurnId: string): boolean =>
-        Number(
-            this.one<{ c: number }>(
-                "SELECT COUNT(*) AS c FROM turns WHERE thread_id = ? AND id != ? AND state IN ('completed', 'failed', 'aborted')",
-                threadId,
-                currentTurnId,
-            )?.c ?? 0,
-        ) > 0;
+    patchThread(
+        threadId: string,
+        patch: ThreadPatch,
+        opts: { readonly now?: string; readonly bumpRevision?: boolean } = {},
+    ): Thread | undefined {
+        const sets: string[] = [];
+        const params: SqlParam[] = [];
+        const setCol = (col: string, val: SqlParam) => {
+            sets.push(`${col} = ?`);
+            params.push(val);
+        };
+        const setJson = (col: string, val: unknown) =>
+            setCol(col, val === null ? null : JSON.stringify(val));
+
+        const scalarCols: readonly [keyof ThreadPatch, string][] = [
+            ["parentThreadId", "parent_thread_id"],
+            ["segment", "segment"],
+            ["displayName", "display_name"],
+            ["agentType", "agent_type"],
+            ["status", "status"],
+            ["externalId", "external_id"],
+            ["model", "model"],
+            ["reasoningEffort", "reasoning_effort"],
+            ["suggestedPrompt", "suggested_prompt"],
+            ["activeTool", "active_tool"],
+            ["usageLimitResetAt", "usage_limit_reset_at"],
+            ["restartNote", "restart_note"],
+            ["elapsedMs", "elapsed_ms"],
+        ];
+        for (const [key, col] of scalarCols) {
+            if (patch[key] !== undefined) setCol(col, patch[key] as SqlParam);
+        }
+        const jsonCols: readonly [keyof ThreadPatch, string][] = [
+            ["handoff", "handoff_json"],
+            ["workspaceOverride", "workspace_override_json"],
+            ["boundary", "boundary_json"],
+            ["context", "context_json"],
+            ["planSteps", "plan_steps_json"],
+        ];
+        for (const [key, col] of jsonCols) {
+            if (patch[key] !== undefined) setJson(col, patch[key]);
+        }
+        if (patch.backing !== undefined) {
+            setCol("backing_kind", patch.backing.kind);
+            setJson("backing_json", patch.backing);
+        }
+        if (patch.handoffPending !== undefined)
+            setCol("handoff_pending", patch.handoffPending ? 1 : 0);
+        if (patch.usageLimitAutoResume !== undefined) {
+            setCol("usage_limit_auto_resume", patch.usageLimitAutoResume ? 1 : 0);
+        }
+        if (patch.activeSinceCoalesce !== undefined) {
+            sets.push("active_since = COALESCE(active_since, ?)");
+            params.push(patch.activeSinceCoalesce);
+        } else if (patch.activeSince !== undefined) {
+            setCol("active_since", patch.activeSince);
+        }
+        if (opts.bumpRevision !== false) sets.push("revision = revision + 1");
+        setCol("updated_at", opts.now ?? this.nowIso());
+        params.push(threadId);
+
+        this.run(`UPDATE threads SET ${sets.join(", ")} WHERE id = ?`, ...params);
+        this.store.noteWrite();
+        return this.getThread(threadId);
+    }
 
     persistExternalSessionId(threadId: string, externalSessionId: string): void {
         const t = this.getThread(threadId);
         if (!t || t.backing.kind !== "owned" || t.backing.externalSessionId === externalSessionId)
             return;
-        this.run(
-            "UPDATE threads SET backing_json = ?, updated_at = ? WHERE id = ?",
-            JSON.stringify({ ...t.backing, externalSessionId }),
-            this.nowIso(),
+        this.patchThread(
             threadId,
+            { backing: { ...t.backing, externalSessionId } },
+            { bumpRevision: false },
         );
-        this.store.noteWrite();
     }
 
     insertThreadRow(t: InsertThreadRowInput): void {
+        const handoffPending =
+            t.handoffPending ??
+            Boolean(t.handoff && !(t.backing.kind === "owned" && t.backing.externalSessionId));
         this.run(
             `INSERT INTO threads (
                 id, session_id, parent_thread_id, segment, display_name, agent_type,
                 spawned_by_json, role, status, backing_kind, backing_json, external_id,
-                handoff_json, driver_instance_id, driver_kind, model, reasoning_effort,
+                handoff_json, handoff_pending, driver_instance_id, driver_kind, model, reasoning_effort,
                 workspace_override_json, boundary_json, active_tool, usage_limit_auto_resume,
                 active_since, elapsed_ms, revision, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             t.id,
             t.sessionId,
             t.parentThreadId ?? null,
@@ -393,6 +515,7 @@ export class SessionStore {
             t.externalId ??
                 (t.backing.kind === "projected" ? (t.backing.externalId ?? null) : null),
             t.handoff ? JSON.stringify(t.handoff) : null,
+            handoffPending ? 1 : 0,
             t.driverInstanceId,
             t.driverKind,
             t.model ?? null,

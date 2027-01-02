@@ -6,10 +6,20 @@ import type { DevShellPool } from "@portable-devshell/harness-bridge-devshell";
 import type { CheckpointInfo } from "@portable-devshell/harness-contracts";
 
 import { toExecTarget } from "./Files.js";
-import { runGit } from "./Git.js";
-import type { WorkspaceCallOptions, WorkspaceTarget } from "./Types.js";
+import { applyDiffCaps, collectGitDiffSet, runGit, validateGitRef } from "./Git.js";
+import type { GitDiffResult, WorkspaceCallOptions, WorkspaceTarget } from "./Types.js";
 
 const CHECKPOINT_REF_ROOT = "refs/harness/checkpoints";
+
+function validateCheckpointRef(ref: string): string {
+    const trimmed = ref.trim();
+    if (!trimmed.startsWith(`${CHECKPOINT_REF_ROOT}/`)) {
+        throw new Error(
+            `Invalid checkpoint ref "${ref}": must start with "${CHECKPOINT_REF_ROOT}/".`,
+        );
+    }
+    return validateGitRef("checkpoint ref", trimmed);
+}
 
 function sanitizeRefSegment(value: string): string {
     return (
@@ -149,27 +159,93 @@ export async function restoreWorkspaceCheckpoint(
     target: WorkspaceTarget,
     ref: string,
     options: WorkspaceCallOptions = {},
-): Promise<{ readonly ref: string; readonly restoredTree: string }> {
-    const trimmedRef = ref.trim();
-    if (!trimmedRef) throw new Error("Checkpoint ref must not be empty.");
-    const treeSha = (
-        await runGit(pool, target, ["rev-parse", "--verify", `${trimmedRef}^{tree}`], options)
-    ).stdout.trim();
-    const hasHead =
-        (
-            await runGit(pool, target, ["rev-parse", "--verify", "HEAD"], {
-                ...options,
-                allowFailure: true,
-            })
-        ).exitCode === 0;
+): Promise<{
+    readonly ref: string;
+    readonly restoredTree: string;
+    readonly headDrifted: boolean;
+    readonly checkpointParentSha?: string;
+    readonly currentHeadSha?: string;
+}> {
+    const safeRef = validateCheckpointRef(ref);
+    const [treeRes, cpParentRes, headRes] = await Promise.all([
+        runGit(pool, target, ["rev-parse", "--verify", `${safeRef}^{tree}`], options),
+        runGit(pool, target, ["rev-parse", "--verify", `${safeRef}^`], {
+            ...options,
+            allowFailure: true,
+        }),
+        runGit(pool, target, ["rev-parse", "--verify", "HEAD"], {
+            ...options,
+            allowFailure: true,
+        }),
+    ]);
+    const treeSha = treeRes.stdout.trim();
+    const checkpointParentSha =
+        cpParentRes.exitCode === 0 ? cpParentRes.stdout.trim() || undefined : undefined;
+    const currentHeadSha = headRes.exitCode === 0 ? headRes.stdout.trim() || undefined : undefined;
+    const headDrifted = checkpointParentSha !== currentHeadSha;
 
     await runGit(pool, target, ["read-tree", "--reset", "-u", treeSha], options);
     await runGit(pool, target, ["clean", "-fd"], options);
     await runGit(
         pool,
         target,
-        hasHead ? ["reset", "--mixed", "HEAD"] : ["read-tree", "--empty"],
+        currentHeadSha ? ["reset", "--mixed", "HEAD"] : ["read-tree", "--empty"],
         options,
     );
-    return { ref: trimmedRef, restoredTree: treeSha };
+    return {
+        ref: safeRef,
+        restoredTree: treeSha,
+        headDrifted,
+        ...(checkpointParentSha ? { checkpointParentSha } : {}),
+        ...(currentHeadSha ? { currentHeadSha } : {}),
+    };
+}
+
+export async function pruneWorkspaceCheckpoints(
+    pool: DevShellPool,
+    target: WorkspaceTarget,
+    options: WorkspaceCallOptions & { readonly scope?: string; readonly keepLast?: number } = {},
+): Promise<{ readonly deleted: readonly string[]; readonly kept: number }> {
+    const keepLast = Math.max(0, Math.trunc(options.keepLast ?? 20));
+    const all = await listWorkspaceCheckpoints(pool, target, options);
+    const toDelete = all.slice(keepLast);
+    const deleted: string[] = [];
+    for (const cp of toDelete) {
+        if (!cp.ref.startsWith(`${CHECKPOINT_REF_ROOT}/`)) continue;
+        const res = await runGit(pool, target, ["update-ref", "-d", cp.ref], {
+            ...options,
+            allowFailure: true,
+        });
+        if (res.exitCode === 0) deleted.push(cp.ref);
+    }
+    return { deleted, kept: all.length - deleted.length };
+}
+
+export async function diffWorkspaceCheckpoints(
+    pool: DevShellPool,
+    target: WorkspaceTarget,
+    fromRef: string,
+    toRef: string,
+    options: WorkspaceCallOptions = {},
+): Promise<GitDiffResult> {
+    const safeFrom = validateCheckpointRef(fromRef);
+    const safeTo = validateCheckpointRef(toRef);
+    const files = await collectGitDiffSet(
+        pool,
+        target,
+        [
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            safeFrom,
+            safeTo,
+        ],
+        [],
+        false,
+        "",
+        options,
+    );
+    return applyDiffCaps(files);
 }

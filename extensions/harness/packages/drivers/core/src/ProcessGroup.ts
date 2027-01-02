@@ -8,6 +8,58 @@ import { join } from "node:path";
 
 import { DriverError } from "./Errors.js";
 
+export const DEFAULT_MAX_LINE_LENGTH = 16 * 1024 * 1024;
+
+export class LineSplitter {
+    private buffer = "";
+    private dropping = false;
+
+    constructor(
+        private readonly onLine: (line: string) => void,
+        private readonly maxLineLength = DEFAULT_MAX_LINE_LENGTH,
+    ) {}
+
+    push(chunk: string): void {
+        let start = 0;
+        for (let idx = chunk.indexOf("\n", start); idx !== -1; idx = chunk.indexOf("\n", start)) {
+            const segment = chunk.slice(start, idx);
+            start = idx + 1;
+            if (this.dropping) {
+                this.dropping = false;
+                this.buffer = "";
+                continue;
+            }
+            const combined = this.buffer.length > 0 ? this.buffer + segment : segment;
+            this.buffer = "";
+            if (combined.length > this.maxLineLength) continue;
+            const clean = combined.endsWith("\r") ? combined.slice(0, -1) : combined;
+            if (clean.trim().length > 0) this.onLine(clean);
+        }
+        if (start >= chunk.length) return;
+        if (this.dropping) return;
+        const tail = chunk.slice(start);
+        if (this.buffer.length + tail.length > this.maxLineLength) {
+            this.buffer = "";
+            this.dropping = true;
+            return;
+        }
+        this.buffer += tail;
+    }
+
+    flush(): void {
+        const pending = this.dropping ? "" : this.buffer;
+        this.buffer = "";
+        this.dropping = false;
+        const clean = pending.endsWith("\r") ? pending.slice(0, -1) : pending;
+        if (clean.trim().length > 0) this.onLine(clean);
+    }
+
+    reset(): void {
+        this.buffer = "";
+        this.dropping = false;
+    }
+}
+
 export interface ManagedProcessOptions {
     readonly command: string;
     readonly args: readonly string[];
@@ -35,13 +87,22 @@ export type ProcessSpawner = (
 ) => Promise<ManagedProcess> | ManagedProcess;
 
 export function spawnProcessGroup(options: ManagedProcessOptions): ChildProcessWithoutNullStreams {
+    const mergedEnv: NodeJS.ProcessEnv = { ...process.env };
+    if (options.env) {
+        for (const [key, value] of Object.entries(options.env)) {
+            if (value === undefined) delete mergedEnv[key];
+            else mergedEnv[key] = value;
+        }
+    }
     const spawnOpts: SpawnOptionsWithoutStdio = {
         cwd: options.cwd,
-        env: { ...process.env, ...options.env },
+        env: mergedEnv,
         detached: process.platform !== "win32",
         stdio: "pipe",
     };
-    return spawn(options.command, [...options.args], spawnOpts);
+    const child = spawn(options.command, [...options.args], spawnOpts);
+    child.stdin.on("error", () => {});
+    return child;
 }
 
 export async function killProcessGroup(child: ManagedProcess, graceMs = 1500): Promise<void> {
@@ -54,18 +115,21 @@ export async function killProcessGroup(child: ManagedProcess, graceMs = 1500): P
     if (!pid) return;
 
     const sendSig = (sig: NodeJS.Signals) => {
-        try {
-            if (process.platform !== "win32") {
-                process.kill(-pid, sig);
-            } else {
-                child.kill(sig);
-            }
-        } catch {
+        if (process.platform !== "win32") {
             try {
-                child.kill(sig);
-            } catch {
-                // Already exited
+                process.kill(-pid, sig);
+                return;
+            } catch (err) {
+                const code = (err as NodeJS.ErrnoException | undefined)?.code;
+                if (code !== "ESRCH" && code !== "EPERM") {
+                    // Fall through to direct child.kill below
+                }
             }
+        }
+        try {
+            child.kill(sig);
+        } catch {
+            // Already exited
         }
     };
 
@@ -80,7 +144,9 @@ export async function killProcessGroup(child: ManagedProcess, graceMs = 1500): P
             resolve();
         };
         const timer = setTimeout(() => {
-            sendSig("SIGKILL");
+            if (child.exitCode === null && child.signalCode === null) {
+                sendSig("SIGKILL");
+            }
             finish();
         }, graceMs);
         timer.unref?.();
@@ -107,7 +173,7 @@ interface PendingRpc {
 export class StdioJsonRpcClient {
     private nextId = 1;
     private readonly pending = new Map<number | string, PendingRpc>();
-    private buffer = "";
+    private readonly splitter: LineSplitter;
     private closed = false;
     private readonly notificationHandlers = new Set<(msg: JsonRpcFrame) => void>();
     private readonly requestHandlers = new Map<
@@ -120,9 +186,13 @@ export class StdioJsonRpcClient {
         readonly child: ManagedProcess,
         private readonly defaultTimeoutMs = 60_000,
     ) {
+        this.splitter = new LineSplitter((line) => this.handleLine(line));
+        child.stdin.on("error", () => {});
         child.stdout.setEncoding("utf8");
-        child.stdout.on("data", (chunk: string) => this.onData(chunk));
+        child.stdout.on("data", (chunk: string) => this.splitter.push(chunk));
+        child.stdout.on("end", () => this.splitter.flush());
         child.on("exit", (code, signal) => {
+            this.splitter.flush();
             this.failAll(
                 new DriverError(
                     "driver.process_exited",
@@ -247,19 +317,6 @@ export class StdioJsonRpcClient {
             throw new Error("stdin is closed");
         }
         this.child.stdin.write(`${JSON.stringify(payload)}\n`);
-    }
-
-    private onData(chunk: string): void {
-        this.buffer += chunk;
-        let idx = this.buffer.indexOf("\n");
-        while (idx !== -1) {
-            const line = this.buffer.slice(0, idx).trim();
-            this.buffer = this.buffer.slice(idx + 1);
-            if (line.length > 0) {
-                this.handleLine(line);
-            }
-            idx = this.buffer.indexOf("\n");
-        }
     }
 
     private handleLine(line: string): void {

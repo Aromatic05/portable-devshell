@@ -157,19 +157,23 @@ export function commitDomainEvents<T>(
     fn: () => { readonly result: T; readonly events: readonly DomainEventSpec[] },
     nowIso = () => new Date().toISOString(),
 ): T {
-    let result!: T;
-    const stamped: { readonly rev: number; readonly ev: DomainEventSpec }[] = [];
-    store.transaction(() => {
+    return store.transaction(() => {
         const out = fn();
-        result = out.result;
-        for (const ev of out.events) {
-            const rev = store.bumpRevision();
-            stamped.push({ rev, ev });
+        if (out.events.length > 0) {
+            const stamped = out.events.map((ev) => ({ rev: store.bumpRevision(), ev }));
+            store.onAfterCommit(() => {
+                const ts = nowIso();
+                for (const item of stamped) {
+                    bus.publishCommitted(
+                        item.rev,
+                        item.ev.topic,
+                        item.ev.kind,
+                        item.ev.payload,
+                        ts,
+                    );
+                }
+            });
         }
+        return out.result;
     });
-    const ts = nowIso();
-    for (const item of stamped) {
-        bus.publishCommitted(item.rev, item.ev.topic, item.ev.kind, item.ev.payload, ts);
-    }
-    return result;
 }

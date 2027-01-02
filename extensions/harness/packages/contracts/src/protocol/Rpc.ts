@@ -136,6 +136,7 @@ export interface DaemonHealth {
 
 export interface BootstrapSnapshot {
     readonly revision: number;
+    readonly eventLogId?: string;
     readonly projects: readonly Project[];
     readonly sessions: readonly Session[];
     readonly threads: readonly Thread[];
@@ -162,12 +163,14 @@ export type SyncSinceResponse =
           readonly gap: false;
           readonly events: readonly ChangeEventEnvelope[];
           readonly latestRevision: number;
+          readonly eventLogId?: string;
       }
     | {
           readonly gap: true;
           readonly code: typeof STREAM_GAP_CODE;
           readonly earliestRevision?: number;
           readonly latestRevision?: number;
+          readonly eventLogId?: string;
       };
 
 export interface SearchQueryResult {
@@ -212,7 +215,10 @@ type OkRes = { readonly ok: boolean };
 export interface RpcMethods {
     // sync
     "sync.bootstrap": RpcNoArg<BootstrapSnapshot>;
-    "sync.since": RpcReq<{ readonly lastRevision: number }, SyncSinceResponse>;
+    "sync.since": RpcReq<
+        { readonly lastRevision: number; readonly eventLogId?: string },
+        SyncSinceResponse
+    >;
     // projects
     "projects.create": RpcReq<CreateOf<Project>, Project>;
     "projects.update": RpcReq<
@@ -395,6 +401,7 @@ export interface RpcMethods {
     "workspace.gitStatus": RpcReq<WsTarget, GitStatusSnapshot>;
     "workspace.gitDiff": RpcReq<
         WsTarget & {
+            readonly mode?: "working" | "staged" | "unstaged";
             readonly staged?: boolean;
             readonly path?: string;
             readonly baseRef?: string;

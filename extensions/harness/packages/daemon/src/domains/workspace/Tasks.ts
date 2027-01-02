@@ -196,8 +196,7 @@ export class WorkspaceTaskManager {
     list(filter?: { readonly sessionId?: string; readonly cwd?: string }): WorkspaceTaskRecord[] {
         const items: WorkspaceTaskRecord[] = [];
         for (const t of this.#tasks.values()) {
-            if (filter?.sessionId && t.record.sessionId && t.record.sessionId !== filter.sessionId)
-                continue;
+            if (filter?.sessionId && t.record.sessionId !== filter.sessionId) continue;
             if (filter?.cwd && t.record.cwd !== filter.cwd) continue;
             items.push(this.#snapshot(t));
         }
@@ -207,9 +206,12 @@ export class WorkspaceTaskManager {
     readOutput(
         taskId: string,
         tailBytes = 32_768,
+        sessionId?: string,
     ): { readonly task: WorkspaceTaskRecord; readonly output: string } {
         const managed = this.#tasks.get(taskId);
-        if (!managed) throw new Error(`Task not found: ${taskId}`);
+        if (!managed || (sessionId && managed.record.sessionId !== sessionId)) {
+            throw new Error(`Task not found: ${taskId}`);
+        }
         const cap = Math.max(256, Math.min(tailBytes, MAX_LOG_BYTES));
         const output =
             managed.output.length > cap
@@ -220,19 +222,18 @@ export class WorkspaceTaskManager {
 
     stop(
         taskId: string,
-        options?: { readonly force?: boolean },
+        options?: { readonly force?: boolean; readonly sessionId?: string },
     ): { readonly stopped: boolean; readonly task?: WorkspaceTaskRecord } {
         const managed = this.#tasks.get(taskId);
         if (!managed) return { stopped: false };
+        if (options?.sessionId && managed.record.sessionId !== options.sessionId) {
+            return { stopped: false };
+        }
         if (managed.record.status === "running") {
             managed.record = { ...managed.record, status: "stopped", endedAt: Date.now() };
-            if (managed.cgroupDir) {
-                killTaskCgroup(managed.cgroupDir);
-                managed.cgroupDir = undefined;
-            }
             const pid = managed.child?.pid ?? managed.record.pid;
-            if (pid) {
-                const killTarget = (sig: NodeJS.Signals) => {
+            const sendGroupSignal = (sig: NodeJS.Signals) => {
+                if (pid) {
                     try {
                         process.kill(process.platform === "win32" ? pid : -pid, sig);
                     } catch {
@@ -242,17 +243,33 @@ export class WorkspaceTaskManager {
                             // ignore
                         }
                     }
-                };
-                if (options?.force) {
-                    killTarget("SIGKILL");
-                } else {
-                    killTarget("SIGTERM");
-                    managed.killTimer = setTimeout(() => {
-                        managed.killTimer = undefined;
-                        killTarget("SIGKILL");
-                    }, STOP_KILL_GRACE_MS);
-                    managed.killTimer.unref();
                 }
+                if (managed.cgroupDir) {
+                    for (const cgPid of readCgroupPids(managed.cgroupDir)) {
+                        try {
+                            process.kill(cgPid, sig);
+                        } catch {
+                            // ignore
+                        }
+                    }
+                }
+            };
+            const forceKill = () => {
+                sendGroupSignal("SIGKILL");
+                if (managed.cgroupDir) {
+                    killTaskCgroup(managed.cgroupDir);
+                    managed.cgroupDir = undefined;
+                }
+            };
+            if (options?.force) {
+                forceKill();
+            } else {
+                sendGroupSignal("SIGTERM");
+                managed.killTimer = setTimeout(() => {
+                    managed.killTimer = undefined;
+                    forceKill();
+                }, STOP_KILL_GRACE_MS);
+                managed.killTimer.unref();
             }
             managed.child = undefined;
         }
@@ -263,7 +280,7 @@ export class WorkspaceTaskManager {
         const pids = new Set<number>();
         for (const t of this.#tasks.values()) {
             if (t.record.status !== "running") continue;
-            if (sessionId && t.record.sessionId && t.record.sessionId !== sessionId) continue;
+            if (sessionId && t.record.sessionId !== sessionId) continue;
             if (t.cgroupDir) {
                 for (const pid of readCgroupPids(t.cgroupDir)) pids.add(pid);
             }

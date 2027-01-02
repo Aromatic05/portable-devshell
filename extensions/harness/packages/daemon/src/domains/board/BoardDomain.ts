@@ -67,7 +67,7 @@ export class BoardDomain {
                       .stmt(
                           `SELECT * FROM board_posts
                            WHERE session_id = ? AND topic = ?
-                           ORDER BY created_at ASC, id ASC
+                           ORDER BY created_at DESC, rowid DESC
                            LIMIT ?`,
                       )
                       .all(sessionId, opts.topic, limit)
@@ -75,11 +75,12 @@ export class BoardDomain {
                       .stmt(
                           `SELECT * FROM board_posts
                            WHERE session_id = ?
-                           ORDER BY created_at ASC, id ASC
+                           ORDER BY created_at DESC, rowid DESC
                            LIMIT ?`,
                       )
                       .all(sessionId, limit)
         ) as Record<string, unknown>[];
+        rows.reverse();
         return rows.map(rowToBoardPost);
     }
 

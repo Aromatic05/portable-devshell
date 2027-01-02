@@ -1,7 +1,6 @@
 import {
     compactObject,
     type AttachmentRef,
-    type DriverKind,
     type PlanStep,
     type Project,
     type Session,
@@ -95,29 +94,20 @@ export interface TurnRunnerDeps {
     ) => void;
 }
 
-interface BufferedSteerEntry {
+interface SteerEntry {
     readonly id: string;
     readonly prompt: string;
     readonly attachments?: readonly AttachmentRef[];
     readonly createdAt: string;
 }
 
-interface PendingSteerEntry extends BufferedSteerEntry {
-    readonly textOffset: number;
-    preSteerToolsDone: boolean;
-    preSteerAssistantSeen: boolean;
-    hadPostSteerActivity: boolean;
-}
-
 interface ActiveTurnSteerState {
     readonly turnId: string;
-    readonly driverKind: DriverKind;
     handle?: HarnessHandle;
     readyForSteer: boolean;
-    lastDeltaKind?: "reasoning" | "assistant";
-    getStreamedTextLength?: () => number;
-    readonly bufferedSteers: BufferedSteerEntry[];
-    readonly pendingSteers: PendingSteerEntry[];
+    sawPostSteerEvent: boolean;
+    readonly bufferedSteers: SteerEntry[];
+    readonly pendingSteers: SteerEntry[];
 }
 
 export class TurnRunner {
@@ -142,22 +132,6 @@ export class TurnRunner {
                 createdAt: st.createdAt,
                 ...(st.attachments?.length ? { attachments: st.attachments } : {}),
             })),
-        });
-    }
-
-    private pushPendingSteer(
-        active: ActiveTurnSteerState,
-        live: LiveThread,
-        steer: BufferedSteerEntry,
-    ): void {
-        const noTools = live.activeToolIds.size === 0;
-        active.pendingSteers.push({
-            ...steer,
-            textOffset: active.getStreamedTextLength?.() ?? 0,
-            preSteerToolsDone:
-                noTools && active.driverKind !== "agy" && active.driverKind !== "opencode",
-            preSteerAssistantSeen: noTools && active.lastDeltaKind === "assistant",
-            hadPostSteerActivity: false,
         });
     }
 
@@ -194,7 +168,7 @@ export class TurnRunner {
                 };
             });
         };
-        const entry: BufferedSteerEntry = {
+        const entry: SteerEntry = {
             id: newId("str"),
             prompt: input.prompt,
             ...(atts ? { attachments: atts } : {}),
@@ -217,7 +191,8 @@ export class TurnRunner {
                 .catch(() => false);
             if (!accepted) return undefined;
             clearQueued();
-            this.pushPendingSteer(active, live, entry);
+            active.pendingSteers.push(entry);
+            active.sawPostSteerEvent = false;
         } else {
             // Turn is starting (checkpoint / handle open / session init): buffer for immediate live flush.
             if (atts) return undefined;
@@ -293,20 +268,50 @@ export class TurnRunner {
                 }
                 throw new Error(`Thread "${threadId}" was frozen concurrently`);
             }
-            if (live.activeTurnId !== undefined) {
-                return input.existingQueuedTurnId
-                    ? { kind: "already_busy" as const }
-                    : {
-                          kind: "queued" as const,
-                          turn: s.enqueueTurn(threadId, input.prompt, input.attachments),
-                      };
+            const busy = liveRegistry.getBusy(threadId);
+            if (busy === "compact" || busy === "rollback") {
+                throw new Error(
+                    `Thread "${threadId}" is busy (${busy}); try again once it finishes`,
+                );
+            }
+            if (live.activeTurnId !== undefined || busy === "turn") {
+                if (input.existingQueuedTurnId) return { kind: "already_busy" as const };
+                const enq = s.enqueueTurnIdempotent<SendMessageResult>({
+                    threadId,
+                    prompt: input.prompt,
+                    attachments: input.attachments,
+                    idempotencyKey: input.idempotencyKey,
+                    idempotencyMethod: "threads.send",
+                    buildResult: (turn) => ({
+                        sessionId: session.id,
+                        threadId,
+                        turn,
+                        queued: true,
+                        ...(input.eraHandoff ? { eraHandoff: input.eraHandoff } : {}),
+                    }),
+                });
+                return enq.cached
+                    ? { kind: "idempotent" as const, cached: enq.result }
+                    : { kind: "queued" as const, turn: enq.turn };
             }
 
             const now = s.nowIso();
             const turnId = input.existingQueuedTurnId ?? newId("trn");
             const abortController = new AbortController();
 
-            const turn = s.commitEvents(() => {
+            const committed = s.commitEvents<
+                | { readonly kind: "idempotent"; readonly cached: SendMessageResult }
+                | { readonly kind: "started"; readonly turn: Turn }
+            >(() => {
+                if (input.idempotencyKey) {
+                    const cached = s.getIdempotentResult<SendMessageResult>(
+                        input.idempotencyKey,
+                        "threads.send",
+                    );
+                    if (cached) {
+                        return { result: { kind: "idempotent" as const, cached }, events: [] };
+                    }
+                }
                 if (input.existingQueuedTurnId) {
                     s.run(
                         "UPDATE turns SET state = 'running', started_at = ? WHERE id = ?",
@@ -336,19 +341,18 @@ export class TurnRunner {
                     createdAt: now,
                 };
                 const { event: itemEv } = s.appendItemInTx(userItem);
-                s.run(
-                    `UPDATE threads
-                     SET status = 'running', active_since = COALESCE(active_since, ?),
-                         active_tool = NULL, restart_note = NULL, revision = ?, updated_at = ?
-                     WHERE id = ?`,
-                    now,
-                    latest.revision + 1,
-                    now,
+                const updatedThread = s.patchThread(
                     threadId,
-                );
+                    {
+                        status: "running",
+                        activeSinceCoalesce: now,
+                        activeTool: null,
+                        restartNote: null,
+                    },
+                    { now },
+                )!;
 
                 const createdTurn = s.requireTurn(turnId);
-                const updatedThread = s.getThread(threadId)!;
                 if (input.idempotencyKey) {
                     s.saveIdempotentResult(
                         input.idempotencyKey,
@@ -364,7 +368,7 @@ export class TurnRunner {
                     );
                 }
                 return {
-                    result: createdTurn,
+                    result: { kind: "started" as const, turn: createdTurn },
                     events: [
                         ev("turn.started", { turn: createdTurn, thread: updatedThread }),
                         itemEv,
@@ -373,20 +377,24 @@ export class TurnRunner {
                 };
             });
 
-            live.activeTurnId = turn.id;
+            if (committed.kind === "idempotent") return committed;
+
+            liveRegistry.setBusy(threadId, "turn");
+            live.activeTurnId = committed.turn.id;
             live.activeAbort = abortController;
             live.activeToolIds.clear();
             live.touch();
             this.activeTurns.set(threadId, {
-                turnId: turn.id,
-                driverKind: latest.driverKind,
+                turnId: committed.turn.id,
                 readyForSteer: false,
+                sawPostSteerEvent: false,
                 bufferedSteers: [],
                 pendingSteers: [],
             });
-            return { kind: "started" as const, turn, abortController };
+            return { kind: "started" as const, turn: committed.turn, abortController };
         });
 
+        if (transition.kind === "idempotent") return transition.cached;
         if (transition.kind === "reroute")
             return this.dispatchOrQueueTurn(transition.targetThreadId, input);
         if (transition.kind === "queued" || transition.kind === "already_busy") {
@@ -423,7 +431,7 @@ export class TurnRunner {
         };
     }
 
-    async drainNextQueuedTurn(threadId: string): Promise<boolean> {
+    async drainNextQueuedTurn(threadId: string, preferredTurnId?: string): Promise<boolean> {
         const { s } = this.deps;
         const thread = s.getThread(threadId);
         const session = thread ? s.getSession(thread.sessionId) : undefined;
@@ -434,7 +442,11 @@ export class TurnRunner {
             const era = await this.deps.materializePendingSwitch(session.id);
             if (era) targetId = era.newThread.id;
         }
-        const next = s.getOldestQueuedTurn(targetId);
+        const preferred = preferredTurnId ? s.getTurn(preferredTurnId) : undefined;
+        const next =
+            preferred && preferred.state === "queued" && preferred.threadId === targetId
+                ? preferred
+                : s.getOldestQueuedTurn(targetId);
         if (!next) return false;
         await this.dispatchOrQueueTurn(targetId, {
             prompt: next.prompt,
@@ -458,8 +470,8 @@ export class TurnRunner {
 
         const activeState = this.activeTurns.get(threadId) ?? {
             turnId: turn.id,
-            driverKind: thread.driverKind,
             readyForSteer: false,
+            sawPostSteerEvent: false,
             bufferedSteers: [],
             pendingSteers: [],
         };
@@ -476,13 +488,11 @@ export class TurnRunner {
         let currentSegment = 0;
         let streamedText = "";
         let streamedReasoning = "";
+        let lastFlushedReasoningText = "";
         let lastFinalizedAssistantText = "";
-        activeState.getStreamedTextLength = () => streamedText.length;
+        let sentHandoff = false;
 
-        const buildSteerItem = (
-            st: Pick<PendingSteerEntry, "prompt" | "attachments">,
-            now: string,
-        ): UserMessageItem => ({
+        const buildSteerItem = (st: SteerEntry, now: string): UserMessageItem => ({
             id: newId("itm"),
             threadId,
             turnId: turn.id,
@@ -494,44 +504,20 @@ export class TurnRunner {
             createdAt: now,
         });
 
-        const commitPendingSteers = (predicate?: (p: PendingSteerEntry) => boolean) => {
-            const list = activeState.pendingSteers;
-            let count = predicate ? 0 : list.length;
-            if (predicate) while (count < list.length && predicate(list[count]!)) count += 1;
-            if (count === 0) return;
-            flushStreamedReasoning();
-            flushStreamedText();
-            currentSegment += 1;
-            const now = s.nowIso();
-            const batch = list.splice(0, count);
-            s.commitEvents(() => ({
-                result: undefined,
-                events: batch.map((st) => s.appendItemInTx(buildSteerItem(st, now)).event),
-            }));
-            this.emitPendingSteers(threadId, activeState);
-        };
-        const maybeCommitOnNewBlock = (isNewBlock: boolean) => {
-            if (
-                isNewBlock &&
-                activeState.pendingSteers.length > 0 &&
-                live.activeToolIds.size === 0
-            ) {
-                commitPendingSteers((p) => p.preSteerToolsDone || p.preSteerAssistantSeen);
-            }
-        };
-
         const flushStreamedReasoning = (events?: DomainEventSpec[], nowIso?: string) => {
             if (!streamedReasoning.trim()) {
                 streamedReasoning = "";
                 return;
             }
+            const text = streamedReasoning;
+            lastFlushedReasoningText = text.trim();
             const item: StepItem = {
                 id: reasoningDeltaItemId,
                 threadId,
                 turnId: turn.id,
                 seq: s.store.nextItemSeq(threadId),
                 kind: "reasoning",
-                text: streamedReasoning,
+                text,
                 createdAt: nowIso ?? s.nowIso(),
             };
             streamedReasoning = "";
@@ -571,6 +557,26 @@ export class TurnRunner {
             }
         };
 
+        const commitPendingSteers = (events?: DomainEventSpec[], nowIso?: string) => {
+            if (activeState.pendingSteers.length === 0) return;
+            flushStreamedReasoning(events, nowIso);
+            flushStreamedText(events, nowIso);
+            currentSegment += 1;
+            const now = nowIso ?? s.nowIso();
+            const batch = activeState.pendingSteers.splice(0);
+            if (events) {
+                for (const st of batch)
+                    events.push(s.appendItemInTx(buildSteerItem(st, now)).event);
+            } else {
+                s.commitEvents(() => ({
+                    result: undefined,
+                    events: batch.map((st) => s.appendItemInTx(buildSteerItem(st, now)).event),
+                }));
+            }
+            activeState.sawPostSteerEvent = false;
+            this.emitPendingSteers(threadId, activeState);
+        };
+
         try {
             const contrib = await this.deps.collectContextContributions(
                 project,
@@ -582,40 +588,72 @@ export class TurnRunner {
             mcpGateway.updateScope(live.mcpScope.scopeId, {
                 skillAllowedTools: contrib.skillAllowedTools,
             });
+            await mcpGateway
+                .refreshDynamicTools(live.mcpScope, abortController.signal)
+                .catch(() => {});
+
+            if (abortController.signal.aborted) {
+                throw new Error("Turn aborted before dispatch");
+            }
 
             const wsPath = thread.workspaceOverride?.path ?? project.path;
             if (workspace) {
                 await workspace
                     .createCheckpoint(
                         { instance: project.instance, path: wsPath },
-                        { turnId: turn.id, signal: abortController.signal },
+                        { scope: session.id, turnId: turn.id, signal: abortController.signal },
                     )
                     .then((cp) => {
-                        if (cp?.ref)
+                        if (!cp?.ref) return;
+                        s.commitEvents(() => {
                             s.run(
                                 "UPDATE turns SET checkpoint_ref = ? WHERE id = ?",
                                 cp.ref,
                                 turn.id,
                             );
+                            const updatedTurn = s.getTurn(turn.id);
+                            return {
+                                result: updatedTurn,
+                                events: updatedTurn
+                                    ? [ev("turn.updated", { turn: updatedTurn })]
+                                    : [],
+                            };
+                        });
+                        void workspace
+                            .pruneCheckpoints(
+                                { instance: project.instance, path: wsPath },
+                                { scope: session.id, keepLast: 30 },
+                            )
+                            .catch(() => {});
                     })
                     .catch(() => {});
             }
 
+            if (abortController.signal.aborted) {
+                throw new Error("Turn aborted before handle open");
+            }
+
             const handle = await liveRegistry.ensureHandle(live, (lt) =>
-                this.deps.openDriverHandle(lt, project, contrib.systemInstructions),
+                this.deps.openDriverHandle(
+                    lt,
+                    project,
+                    contrib.systemInstructions,
+                    abortController.signal,
+                ),
             );
+            if (abortController.signal.aborted) {
+                throw new Error("Turn aborted before dispatch");
+            }
             tracker = new TurnTimingTracker(Math.max(0, Date.now() - openStart), Date.now());
 
             const latest = s.requireThread(threadId);
+            sentHandoff = Boolean(latest.handoff && latest.handoffPending);
             const dispatchInput = compactObject({
                 turnId: turn.id,
                 prompt: turn.prompt,
                 attachments: turn.attachments?.length ? turn.attachments : undefined,
                 systemInstructions: contrib.systemInstructions,
-                handoff:
-                    latest.handoff && !s.hasSentTurnBefore(threadId, turn.id)
-                        ? latest.handoff
-                        : undefined,
+                handoff: sentHandoff ? latest.handoff : undefined,
                 model: latest.model,
                 reasoningEffort: latest.reasoningEffort,
                 approvalProfile:
@@ -638,17 +676,13 @@ export class TurnRunner {
                 onTextDelta: (delta, segmentIndex) => {
                     tracker.onDelta();
                     if (streamedReasoning) flushStreamedReasoning();
-                    maybeCommitOnNewBlock(!streamedText);
-                    activeState.lastDeltaKind = "assistant";
+                    if (activeState.pendingSteers.length > 0) activeState.sawPostSteerEvent = true;
                     const targetSeg = Math.max(currentSegment, segmentIndex ?? currentSegment);
                     if (targetSeg !== currentSegment) {
                         flushStreamedText();
                         currentSegment = targetSeg;
                     }
                     streamedText += delta;
-                    for (const p of activeState.pendingSteers) {
-                        if (streamedText.length > p.textOffset) p.hadPostSteerActivity = true;
-                    }
                     bus.emitTransient({
                         type: "transient",
                         kind: "item.delta",
@@ -659,16 +693,12 @@ export class TurnRunner {
                         delta,
                         ...(currentSegment > 0 ? { segmentIndex: currentSegment } : {}),
                     });
-                    if (live.activeToolIds.size === 0) {
-                        for (const p of activeState.pendingSteers) p.preSteerAssistantSeen = true;
-                    }
                 },
                 onReasoningDelta: (delta) => {
                     tracker.onDelta();
                     if (streamedText) flushStreamedText();
-                    maybeCommitOnNewBlock(!streamedReasoning);
-                    activeState.lastDeltaKind = "reasoning";
-                    for (const p of activeState.pendingSteers) p.hadPostSteerActivity = true;
+                    if (!streamedReasoning) lastFlushedReasoningText = "";
+                    if (activeState.pendingSteers.length > 0) activeState.sawPostSteerEvent = true;
                     streamedReasoning += delta;
                     bus.emitTransient({
                         type: "transient",
@@ -681,9 +711,7 @@ export class TurnRunner {
                     });
                 },
                 onAssistantMessage: (text, segmentIndex) => {
-                    maybeCommitOnNewBlock(!streamedText);
-                    activeState.lastDeltaKind = "assistant";
-                    for (const p of activeState.pendingSteers) p.hadPostSteerActivity = true;
+                    if (activeState.pendingSteers.length > 0) activeState.sawPostSteerEvent = true;
                     flushStreamedReasoning();
                     streamedText = "";
                     lastFinalizedAssistantText = text;
@@ -700,15 +728,20 @@ export class TurnRunner {
                         ...(currentSegment > 0 ? { segmentIndex: currentSegment } : {}),
                         createdAt: s.nowIso(),
                     });
-                    if (live.activeToolIds.size === 0) {
-                        for (const p of activeState.pendingSteers) p.preSteerAssistantSeen = true;
-                    }
                 },
                 onReasoning: (text) => {
-                    maybeCommitOnNewBlock(!streamedReasoning);
-                    activeState.lastDeltaKind = "reasoning";
-                    for (const p of activeState.pendingSteers) p.hadPostSteerActivity = true;
+                    const trimmed = text.trim();
+                    if (!trimmed) {
+                        streamedReasoning = "";
+                        return;
+                    }
+                    // Deduplicate finalized reasoning callback against already-flushed deltas
+                    if (!streamedReasoning && trimmed === lastFlushedReasoningText) {
+                        return;
+                    }
+                    if (activeState.pendingSteers.length > 0) activeState.sawPostSteerEvent = true;
                     streamedReasoning = "";
+                    lastFlushedReasoningText = trimmed;
                     const id = reasoningDeltaItemId;
                     reasoningDeltaItemId = newId("itm");
                     this.persistItem({
@@ -723,21 +756,50 @@ export class TurnRunner {
                 },
                 onToolCall: (call) => {
                     if (activeState.pendingSteers.length > 0 && live.activeToolIds.size === 0) {
-                        commitPendingSteers((p) => p.preSteerToolsDone);
-                    }
-                    activeState.lastDeltaKind = undefined;
-                    for (const p of activeState.pendingSteers) {
-                        p.preSteerAssistantSeen = false;
-                        p.hadPostSteerActivity = true;
+                        commitPendingSteers();
+                    } else if (activeState.pendingSteers.length > 0) {
+                        activeState.sawPostSteerEvent = true;
                     }
                     flushStreamedReasoning();
                     flushStreamedText();
+
+                    const existingItemId = toolCallItemIds.get(call.callId);
+                    const now = s.nowIso();
+                    if (existingItemId) {
+                        s.commitEvents(() => {
+                            const row = s.one<{ payload_json: string }>(
+                                "SELECT payload_json FROM items WHERE id = ?",
+                                existingItemId,
+                            );
+                            if (!row) return { result: undefined, events: [] };
+                            const prev = JSON.parse(row.payload_json) as ToolCallItem;
+                            const updatedItem: ToolCallItem = {
+                                ...prev,
+                                toolName: call.toolName || prev.toolName,
+                                ...(call.input !== undefined ? { input: call.input } : {}),
+                                status: call.status ?? prev.status,
+                            };
+                            const searchText =
+                                `${updatedItem.toolName} ${updatedItem.input !== undefined ? JSON.stringify(updatedItem.input) : ""}`.trim();
+                            s.run(
+                                "UPDATE items SET text = ?, payload_json = ? WHERE id = ?",
+                                searchText,
+                                JSON.stringify(updatedItem),
+                                existingItemId,
+                            );
+                            return {
+                                result: updatedItem,
+                                events: [ev("item.updated", { item: updatedItem })],
+                            };
+                        });
+                        return;
+                    }
+
                     tracker.onToolStart();
                     live.activeToolIds.add(call.callId);
                     toolCallStartedAt.set(call.callId, Date.now());
                     const itemId = newId("itm");
                     toolCallItemIds.set(call.callId, itemId);
-                    const now = s.nowIso();
                     s.commitEvents(() => {
                         const item: ToolCallItem = {
                             id: itemId,
@@ -752,18 +814,14 @@ export class TurnRunner {
                             createdAt: now,
                         };
                         const { event: itemEv } = s.appendItemInTx(item);
-                        s.run(
-                            "UPDATE threads SET active_tool = ?, updated_at = ? WHERE id = ?",
-                            call.toolName,
-                            now,
+                        const updatedThread = s.patchThread(
                             threadId,
-                        );
+                            { activeTool: call.toolName },
+                            { now, bumpRevision: false },
+                        )!;
                         return {
                             result: item,
-                            events: [
-                                itemEv,
-                                ev("thread.updated", { thread: s.getThread(threadId)! }),
-                            ],
+                            events: [itemEv, ev("thread.updated", { thread: updatedThread })],
                         };
                     });
                     if (
@@ -776,6 +834,7 @@ export class TurnRunner {
                 onToolResult: (res) => {
                     tracker.onToolEnd();
                     live.activeToolIds.delete(res.callId);
+                    lastFlushedReasoningText = "";
                     const started = toolCallStartedAt.get(res.callId);
                     const durationMs =
                         started !== undefined ? Math.max(0, Date.now() - started) : undefined;
@@ -823,18 +882,15 @@ export class TurnRunner {
                         }) as ToolResultItem;
                         events.push(s.appendItemInTx(resultItem).event);
                         if (live.activeToolIds.size === 0) {
-                            s.run(
-                                "UPDATE threads SET active_tool = NULL, updated_at = ? WHERE id = ?",
-                                now,
+                            const updatedThread = s.patchThread(
                                 threadId,
-                            );
-                            events.push(ev("thread.updated", { thread: s.getThread(threadId)! }));
+                                { activeTool: null },
+                                { now, bumpRevision: false },
+                            )!;
+                            events.push(ev("thread.updated", { thread: updatedThread }));
                         }
                         return { result: resultItem, events };
                     });
-                    if (live.activeToolIds.size === 0 && activeState.pendingSteers.length > 0) {
-                        for (const p of activeState.pendingSteers) p.preSteerToolsDone = true;
-                    }
                     projectedSync.startBindTimerForCall(live, res.callId);
                 },
                 onPlanUpdate: (steps) => {
@@ -850,18 +906,14 @@ export class TurnRunner {
                             steps,
                             createdAt: now,
                         });
-                        s.run(
-                            "UPDATE threads SET plan_steps_json = ?, updated_at = ? WHERE id = ?",
-                            JSON.stringify(steps),
-                            now,
+                        const updatedThread = s.patchThread(
                             threadId,
-                        );
+                            { planSteps: steps },
+                            { now, bumpRevision: false },
+                        )!;
                         return {
                             result: undefined,
-                            events: [
-                                itemEv,
-                                ev("thread.updated", { thread: s.getThread(threadId)! }),
-                            ],
+                            events: [itemEv, ev("thread.updated", { thread: updatedThread })],
                         };
                     });
                 },
@@ -891,12 +943,8 @@ export class TurnRunner {
                     bus.emitTransient({ type: "transient", kind: "compacting", threadId, active }),
                 onSteerApplied: (seg) => {
                     if (activeState.pendingSteers.length === 0) return;
-                    if (live.activeToolIds.size === 0) {
-                        commitPendingSteers();
-                        currentSegment = Math.max(currentSegment, seg);
-                    } else {
-                        for (const p of activeState.pendingSteers) p.preSteerToolsDone = true;
-                    }
+                    commitPendingSteers();
+                    currentSegment = Math.max(currentSegment, seg);
                 },
                 onExternalSessionId: (extId) => s.persistExternalSessionId(threadId, extId),
                 requestInteraction: (req) =>
@@ -927,8 +975,12 @@ export class TurnRunner {
                               .then((r) => r.accepted === true)
                               .catch(() => false)
                         : false;
-                    if (accepted) this.pushPendingSteer(activeState, live, b);
-                    else s.enqueueTurn(threadId, b.prompt, b.attachments);
+                    if (accepted) {
+                        activeState.pendingSteers.push(b);
+                        activeState.sawPostSteerEvent = false;
+                    } else {
+                        s.enqueueTurn(threadId, b.prompt, b.attachments);
+                    }
                 }
                 this.emitPendingSteers(threadId, activeState);
             }
@@ -957,6 +1009,7 @@ export class TurnRunner {
             live.activeToolIds.clear();
             live.activeTurnId = undefined;
             live.activeAbort = undefined;
+            if (liveRegistry.getBusy(threadId) === "turn") liveRegistry.setBusy(threadId, "idle");
             if (
                 outcome.status === "aborted" &&
                 (thread.driverKind === "agy" || thread.driverKind === "opencode")
@@ -965,59 +1018,22 @@ export class TurnRunner {
             }
             live.touch(nowMs);
 
-            const unconsumedSteers: BufferedSteerEntry[] = [];
+            const unconsumedSteers: SteerEntry[] = [];
             const committed = s.commitEvents(() => {
                 const events: DomainEventSpec[] = [];
-                if (outcome.status === "completed") {
-                    if (activeState.bufferedSteers.length > 0) {
-                        unconsumedSteers.push(...activeState.bufferedSteers.splice(0));
-                    }
-                    if (activeState.pendingSteers.length === 0) {
-                        flushStreamedReasoning(events, now);
-                        flushStreamedText(events, now);
+                // Always flush buffered streamed reasoning & assistant text (including on abort/fail)
+                flushStreamedReasoning(events, now);
+                flushStreamedText(events, now);
+
+                if (activeState.bufferedSteers.length > 0) {
+                    unconsumedSteers.push(...activeState.bufferedSteers.splice(0));
+                }
+                if (activeState.pendingSteers.length > 0) {
+                    if (outcome.status === "completed" && activeState.sawPostSteerEvent) {
+                        commitPendingSteers(events, now);
                     } else {
-                        const remaining = activeState.pendingSteers.splice(0);
-                        const first = remaining[0]!;
-                        if (streamedText.length > first.textOffset && first.textOffset > 0) {
-                            // Case A: Continuous plain-text stream absorbed steer without block switch
-                            flushStreamedReasoning(events, now);
-                            const nlIdx = streamedText.indexOf("\n", first.textOffset);
-                            const splitAt =
-                                nlIdx !== -1 && nlIdx - first.textOffset <= 48
-                                    ? nlIdx + 1
-                                    : first.textOffset;
-                            const before = streamedText.slice(0, splitAt);
-                            const after = streamedText.slice(splitAt);
-                            streamedText = before;
-                            flushStreamedText(events, now);
-                            currentSegment += 1;
-                            for (const st of remaining)
-                                events.push(s.appendItemInTx(buildSteerItem(st, now)).event);
-                            streamedText = after;
-                            flushStreamedText(events, now);
-                        } else if (first.textOffset === 0 && streamedText.trim().length > 0) {
-                            // Case B: Model started streaming text AFTER steer arrived at offset 0
-                            flushStreamedReasoning(events, now);
-                            currentSegment += 1;
-                            for (const st of remaining)
-                                events.push(s.appendItemInTx(buildSteerItem(st, now)).event);
-                            flushStreamedText(events, now);
-                        } else if (first.hadPostSteerActivity) {
-                            flushStreamedReasoning(events, now);
-                            flushStreamedText(events, now);
-                            currentSegment += 1;
-                            for (const st of remaining)
-                                events.push(s.appendItemInTx(buildSteerItem(st, now)).event);
-                        } else {
-                            // Case C: Turn finished before steer could be consumed — re-enqueue cleanly
-                            flushStreamedReasoning(events, now);
-                            flushStreamedText(events, now);
-                            unconsumedSteers.push(...remaining);
-                        }
+                        unconsumedSteers.push(...activeState.pendingSteers.splice(0));
                     }
-                } else {
-                    activeState.pendingSteers.length = 0;
-                    activeState.bufferedSteers.length = 0;
                 }
                 for (const r of s.all<{ id: string; payload_json: string }>(
                     "SELECT id, payload_json FROM items WHERE thread_id = ? AND turn_id = ? AND kind = 'tool_call'",
@@ -1062,6 +1078,7 @@ export class TurnRunner {
                 );
 
                 const cur = s.getThread(threadId);
+                let freshThread: Thread | undefined;
                 if (cur) {
                     const nextStatus: ThreadStatus =
                         cur.status === "frozen"
@@ -1087,30 +1104,26 @@ export class TurnRunner {
                                   ).toISOString(),
                           })
                         : cur.context;
-                    const planJson = latestPlanSteps
-                        ? JSON.stringify(latestPlanSteps)
-                        : cur.planSteps
-                          ? JSON.stringify(cur.planSteps)
-                          : null;
-                    s.run(
-                        `UPDATE threads
-                         SET status = ?, active_since = NULL, active_tool = NULL, elapsed_ms = ?,
-                             context_json = ?, plan_steps_json = ?, usage_limit_reset_at = ?,
-                             revision = ?, updated_at = ?
-                         WHERE id = ?`,
-                        nextStatus,
-                        settleElapsedMs(cur.elapsedMs, cur.activeSince, nowMs),
-                        nextContext ? JSON.stringify(nextContext) : null,
-                        planJson,
-                        outcome.usageLimitResetAt ?? null,
-                        cur.revision + 1,
-                        now,
+                    const clearHandoffPending =
+                        sentHandoff &&
+                        (outcome.status === "completed" || Boolean(outcome.externalSessionId));
+                    freshThread = s.patchThread(
                         threadId,
+                        {
+                            status: nextStatus,
+                            activeSince: null,
+                            activeTool: null,
+                            elapsedMs: settleElapsedMs(cur.elapsedMs, cur.activeSince, nowMs),
+                            context: (nextContext as Thread["context"] | undefined) ?? null,
+                            planSteps: latestPlanSteps ?? cur.planSteps ?? null,
+                            usageLimitResetAt: outcome.usageLimitResetAt ?? null,
+                            ...(clearHandoffPending ? { handoffPending: false } : {}),
+                        },
+                        { now },
                     );
                 }
 
                 const freshTurn = s.getTurn(turn.id);
-                const freshThread = s.getThread(threadId);
                 events.push(
                     ev("turn.completed", { turn: freshTurn ?? null, thread: freshThread ?? null }),
                 );

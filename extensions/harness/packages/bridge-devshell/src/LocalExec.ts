@@ -128,6 +128,7 @@ export async function execLocalCommand(
             stdio: ["pipe", "pipe", "pipe"],
             detached: process.platform !== "win32",
         });
+        child.stdin?.on("error", () => {});
 
         const stdout: BoundedCollector = { chunks: [], bytes: 0, truncated: false };
         const stderr: BoundedCollector = { chunks: [], bytes: 0, truncated: false };

@@ -1,17 +1,78 @@
+import { createHash } from "node:crypto";
+import { resolve } from "node:path";
+
 import type { DevShellPool } from "@portable-devshell/harness-bridge-devshell";
 
+import type { Store } from "../../base/index.js";
 import { mergeTargetEnv, readWorkspaceFile, toExecTarget } from "./Files.js";
 import type {
     ExecScriptResult,
     LifecycleHookPhase,
     LifecycleHookRunResult,
     RepoHarnessConfig,
+    TrustedHookRecord,
     WorkspaceCallOptions,
     WorkspaceTarget,
 } from "./Types.js";
 
 const REPO_CONFIG_FILES = [".devshell-harness.json", "harness.json"] as const;
 const VALID_SUBMODULES = new Set(["recursive", "top-level", "none"]);
+
+export function computeHookDigest(projectPath: string, hookName: string, command: string): string {
+    return createHash("sha256")
+        .update(`${resolve(projectPath)}\0${hookName}\0${command.trim()}`, "utf8")
+        .digest("hex");
+}
+
+export function isHookTrusted(
+    store: Store,
+    projectPath: string,
+    hookName: string,
+    command: string,
+): boolean {
+    const digest = computeHookDigest(projectPath, hookName, command);
+    return Boolean(store.stmt("SELECT 1 FROM trusted_hooks WHERE digest = ?").get(digest));
+}
+
+export function trustHookCommand(
+    store: Store,
+    projectPath: string,
+    hookName: string,
+    command: string,
+): TrustedHookRecord {
+    const trimmedCmd = command.trim();
+    const resolvedPath = resolve(projectPath);
+    const digest = computeHookDigest(resolvedPath, hookName, trimmedCmd);
+    const createdAt = new Date().toISOString();
+    store
+        .stmt(
+            `INSERT OR REPLACE INTO trusted_hooks (digest, project_path, hook_name, command, created_at)
+             VALUES (?, ?, ?, ?, ?)`,
+        )
+        .run(digest, resolvedPath, hookName, trimmedCmd, createdAt);
+    store.noteWrite();
+    return { digest, projectPath: resolvedPath, hookName, command: trimmedCmd, createdAt };
+}
+
+export function revokeTrustedHook(store: Store, digest: string): boolean {
+    const info = store.stmt("DELETE FROM trusted_hooks WHERE digest = ?").run(digest);
+    if (info.changes > 0) store.noteWrite();
+    return info.changes > 0;
+}
+
+export function listTrustedHooks(store: Store): TrustedHookRecord[] {
+    const rows = store.stmt("SELECT * FROM trusted_hooks ORDER BY created_at DESC").all() as Record<
+        string,
+        unknown
+    >[];
+    return rows.map((r) => ({
+        digest: String(r.digest),
+        projectPath: String(r.project_path),
+        hookName: String(r.hook_name),
+        command: String(r.command),
+        createdAt: String(r.created_at),
+    }));
+}
 
 function asStringList(value: unknown): string[] {
     if (typeof value === "string") return value.trim() ? [value.trim()] : [];
@@ -124,13 +185,19 @@ export async function runLifecycleHooks(
     pool: DevShellPool,
     target: WorkspaceTarget,
     phase: LifecycleHookPhase,
-    options: WorkspaceCallOptions & { readonly stopOnError?: boolean } = {},
+    options: WorkspaceCallOptions & {
+        readonly stopOnError?: boolean;
+        readonly store?: Store;
+        readonly trustProjectPath?: string;
+        readonly allowUntrusted?: boolean;
+    } = {},
 ): Promise<LifecycleHookRunResult[]> {
     const config = await loadRepoHarnessConfig(pool, target, options);
     const commands = config ? (phase === "setup" ? config.setup : config.teardown) : [];
     if (commands.length === 0) return [];
 
     const results: LifecycleHookRunResult[] = [];
+    const trustRoot = options.trustProjectPath ?? target.path;
     const hookEnv: Record<string, string | undefined> = {
         ...(mergeTargetEnv(target, options.env) ?? {}),
         HARNESS_HOOK_PHASE: phase,
@@ -139,6 +206,27 @@ export async function runLifecycleHooks(
     };
     for (const command of commands) {
         options.signal?.throwIfAborted();
+        if (options.allowUntrusted !== true) {
+            const trusted =
+                options.store !== undefined &&
+                (isHookTrusted(options.store, trustRoot, phase, command) ||
+                    (trustRoot !== target.path &&
+                        isHookTrusted(options.store, target.path, phase, command)));
+            if (!trusted) {
+                const digest = computeHookDigest(trustRoot, phase, command);
+                results.push({
+                    phase,
+                    command,
+                    ok: false,
+                    exitCode: null,
+                    stdout: "",
+                    stderr: `Blocked untrusted repo ${phase} hook (sha256:${digest}). Explicitly trust this hook digest before execution.`,
+                    durationMs: 0,
+                });
+                if (options.stopOnError) break;
+                continue;
+            }
+        }
         const res = await pool.execCommand(toExecTarget(target), command, {
             cwd: target.path,
             env: hookEnv,

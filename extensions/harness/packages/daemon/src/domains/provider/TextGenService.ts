@@ -24,6 +24,7 @@ export interface TextGenServiceOptions {
         listDrivers(): readonly DriverInstanceConfig[];
         getDriverInstance(id: string): DriverInstanceConfig | undefined;
         getDriver(kind: DriverKind): HarnessDriver | undefined;
+        resolveRuntimeEnv?(instance: DriverInstanceConfig): Record<string, string | undefined>;
     };
     readonly resolveDefaults?: () => TextGenDefaultSelection | undefined;
 }
@@ -103,10 +104,20 @@ export class TextGenService {
         const defaultModelForSelected =
             defaults?.driverInstanceId === instance.id ? defaults.model?.trim() : undefined;
         const model =
-            opts.model?.trim() || defaultModelForSelected || instance.models[0]?.id || undefined;
+            opts.model?.trim() ||
+            defaultModelForSelected ||
+            instance.defaultModel?.trim() ||
+            instance.models[0]?.id ||
+            undefined;
+        const effectiveConfig: DriverInstanceConfig = this.providers.resolveRuntimeEnv
+            ? {
+                  ...instance,
+                  env: this.providers.resolveRuntimeEnv(instance) as Record<string, string>,
+              }
+            : instance;
 
         const raw = await driver.completeText!({
-            instanceConfig: instance,
+            instanceConfig: effectiveConfig,
             ...(model ? { model } : {}),
             system: opts.system?.trim() || spec.system,
             prompt: opts.prompt,

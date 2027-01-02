@@ -20,8 +20,9 @@ const num = (v: unknown): number | undefined =>
 const bool = (v: unknown): boolean | undefined => (typeof v === "boolean" ? v : undefined);
 const strArr = (v: unknown): string[] | undefined => {
     if (!Array.isArray(v)) return undefined;
-    const out = v.filter((x): x is string => typeof x === "string" && x.trim().length > 0);
-    return out.length > 0 ? out : undefined;
+    return v
+        .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+        .map((x) => x.trim());
 };
 
 /**

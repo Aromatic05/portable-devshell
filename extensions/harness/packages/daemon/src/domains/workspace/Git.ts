@@ -3,7 +3,14 @@ import { dirname, isAbsolute, posix, resolve } from "node:path";
 import type { DevShellPool, ExecCommandResult } from "@portable-devshell/harness-bridge-devshell";
 import type { GitDiffFile, GitStatusSnapshot } from "@portable-devshell/harness-contracts";
 
-import { ensureDir, mergeTargetEnv, resolveTargetPath, toExecTarget } from "./Files.js";
+import { truncateUtf8Bytes } from "../../base/index.js";
+import {
+    ensureDir,
+    mergeTargetEnv,
+    readWorkspaceFile,
+    resolveTargetPath,
+    toExecTarget,
+} from "./Files.js";
 import type {
     GitBranchesResult,
     GitCommitResult,
@@ -20,6 +27,11 @@ import type {
 
 const INVALID_BRANCH_REF_CHARS = /[\s~^:?*[\]\\@{}'"`;|&$<>()!]/u;
 const INVALID_REV_CHARS = /[\s:?*[\]\\@{}'"`;|&$<>()!]/u;
+const CONFLICT_XY_CODES = new Set(["DD", "AU", "UD", "UA", "DU", "AA", "UU"]);
+const ALLOWED_CLONE_URL_RE =
+    /^(?:(?:https?|ssh|git):\/\/[A-Za-z0-9[\]]|file:\/\/|[A-Za-z0-9._-]+@[A-Za-z0-9][A-Za-z0-9._-]*:)/u;
+const MAX_FILE_DIFF_BYTES = 256 * 1024;
+const MAX_TOTAL_DIFF_BYTES = 1024 * 1024;
 
 function hasControlChars(value: string): boolean {
     for (let i = 0; i < value.length; i += 1) {
@@ -102,11 +114,36 @@ export function splitPatchByFile(patch: string): Map<string, string> {
     return map;
 }
 
+export function validateCloneUrl(repoUrl: string): string {
+    const trimmed = repoUrl.trim();
+    if (!trimmed) throw new Error("Repository URL must not be empty.");
+    if (trimmed.startsWith("-") || hasControlChars(trimmed)) {
+        throw new Error(`Invalid repository URL "${repoUrl}".`);
+    }
+    if (trimmed.includes("::")) {
+        throw new Error(`Unsupported Git remote helper in URL "${repoUrl}".`);
+    }
+    if (ALLOWED_CLONE_URL_RE.test(trimmed)) {
+        return trimmed;
+    }
+    // Local paths only: no protocol (`://`) and no SCP-style `host:path` (colon before slash, except Windows drive)
+    const slashIdx = trimmed.indexOf("/");
+    const colonIdx = trimmed.indexOf(":");
+    const hasScpColon =
+        colonIdx !== -1 &&
+        (slashIdx === -1 || colonIdx < slashIdx) &&
+        !/^[A-Za-z]:[\\/]/u.test(trimmed);
+    if (!trimmed.includes("://") && !hasScpColon) {
+        return trimmed;
+    }
+    throw new Error(`Unsupported repository URL protocol: "${repoUrl}".`);
+}
+
 export function buildGitEnv(
     target: WorkspaceTarget,
     override?: Readonly<Record<string, string | undefined>>,
 ): Readonly<Record<string, string | undefined>> {
-    return { GIT_TERMINAL_PROMPT: "0", ...(mergeTargetEnv(target, override) ?? {}) };
+    return { LC_ALL: "C", GIT_TERMINAL_PROMPT: "0", ...(mergeTargetEnv(target, override) ?? {}) };
 }
 
 export async function runGit(
@@ -115,18 +152,50 @@ export async function runGit(
     args: readonly string[],
     options: WorkspaceCallOptions & { readonly cwd?: string; readonly allowFailure?: boolean } = {},
 ): Promise<ExecCommandResult> {
-    const res = await pool.execCommand(toExecTarget(target), ["git", ...args], {
-        cwd: options.cwd ?? target.path,
-        env: buildGitEnv(target, options.env),
-        signal: options.signal,
-        timeoutMs: options.timeoutMs,
-    });
+    const res = await pool.execCommand(
+        toExecTarget(target),
+        ["git", "-c", "core.quotepath=false", ...args],
+        {
+            cwd: options.cwd ?? target.path,
+            env: buildGitEnv(target, options.env),
+            signal: options.signal,
+            timeoutMs: options.timeoutMs,
+        },
+    );
     if (!options.allowFailure && res.exitCode !== 0) {
         const msg =
             res.stderr.trim() || res.stdout.trim() || `git exited with code ${res.exitCode}`;
         throw new Error(`git ${args[0] ?? ""} failed: ${msg}`);
     }
     return res;
+}
+
+async function getRepoPrefix(
+    pool: DevShellPool,
+    target: WorkspaceTarget,
+    options: WorkspaceCallOptions,
+): Promise<string> {
+    const res = await runGit(pool, target, ["rev-parse", "--show-prefix"], {
+        ...options,
+        allowFailure: true,
+    });
+    return res.exitCode === 0 ? res.stdout.trim().replace(/^\/+/u, "") : "";
+}
+
+function stripRepoPrefix(repoRelPath: string, prefix: string): string | undefined {
+    if (!prefix) return repoRelPath;
+    if (repoRelPath.startsWith(prefix)) return repoRelPath.slice(prefix.length);
+    return undefined;
+}
+
+function stripMapPrefix<V>(map: Map<string, V>, prefix: string): Map<string, V> {
+    if (!prefix) return map;
+    const mapped = new Map<string, V>();
+    for (const [k, v] of map.entries()) {
+        const stripped = stripRepoPrefix(k, prefix);
+        if (stripped) mapped.set(stripped, v);
+    }
+    return mapped;
 }
 
 export async function getGitStatus(
@@ -142,31 +211,58 @@ export async function getGitStatus(
         return { isRepo: false, files: [] };
     }
 
-    const [statusRes, unstagedStatRes, stagedStatRes] = await Promise.all([
-        runGit(pool, target, ["status", "--porcelain=v1", "-b", "-uall"], options),
-        runGit(pool, target, ["diff", "--numstat"], { ...options, allowFailure: true }),
-        runGit(pool, target, ["diff", "--cached", "--numstat"], { ...options, allowFailure: true }),
+    const [prefix, statusRes, unstagedStatRes, stagedStatRes] = await Promise.all([
+        getRepoPrefix(pool, target, options),
+        runGit(pool, target, ["status", "--porcelain=v1", "-b", "-uall", "-z"], options),
+        runGit(pool, target, ["diff", "--numstat", "--", "."], { ...options, allowFailure: true }),
+        runGit(pool, target, ["diff", "--cached", "--numstat", "--", "."], {
+            ...options,
+            allowFailure: true,
+        }),
     ]);
 
-    const unstagedStats = parseNumstat(unstagedStatRes.stdout);
-    const stagedStats = parseNumstat(stagedStatRes.stdout);
+    const unstagedStats = stripMapPrefix(parseNumstat(unstagedStatRes.stdout), prefix);
+    const stagedStats = stripMapPrefix(parseNumstat(stagedStatRes.stdout), prefix);
     let branch: string | undefined;
     let upstream: string | undefined;
     let ahead: number | undefined;
     let behind: number | undefined;
     const files: GitDiffFile[] = [];
 
-    for (const line of statusRes.stdout.split(/\r?\n/u)) {
-        if (!line) continue;
-        if (line.startsWith("## ")) {
-            ({ branch, upstream, ahead, behind } = parseBranchHeader(line.slice(3)));
+    const tokens = statusRes.stdout.split("\0");
+    for (let i = 0; i < tokens.length; i += 1) {
+        const entry = tokens[i]!;
+        if (!entry) continue;
+        if (entry.startsWith("## ")) {
+            ({ branch, upstream, ahead, behind } = parseBranchHeader(entry.slice(3)));
             continue;
         }
-        if (line.length < 3) continue;
-        const x = line[0]!;
-        const y = line[1]!;
-        const { path, oldPath } = parsePorcelainPath(line.slice(3));
+        if (entry.length < 4) continue;
+        const x = entry[0]!;
+        const y = entry[1]!;
+        const rawPath = entry.slice(3);
+        let rawOldPath: string | undefined;
+        if (x === "R" || x === "C" || y === "R" || y === "C") {
+            rawOldPath = tokens[++i];
+        }
+        const path = stripRepoPrefix(rawPath, prefix);
+        if (!path) continue;
+        const oldPath = rawOldPath
+            ? (stripRepoPrefix(rawOldPath, prefix) ?? rawOldPath)
+            : undefined;
 
+        if (CONFLICT_XY_CODES.has(`${x}${y}`)) {
+            files.push({
+                path,
+                ...(oldPath ? { oldPath } : {}),
+                status: "modified",
+                staged: false,
+                conflicted: true,
+                additions: 0,
+                deletions: 0,
+            });
+            continue;
+        }
         if (x === "?" && y === "?") {
             files.push({ path, status: "untracked", staged: false, additions: 0, deletions: 0 });
             continue;
@@ -203,6 +299,132 @@ export async function getGitStatus(
     };
 }
 
+function buildUntrackedDiff(
+    relPath: string,
+    content: string,
+): {
+    readonly patch: string;
+    readonly additions: number;
+} {
+    if (content.includes("\0")) {
+        return {
+            patch: `diff --git a/${relPath} b/${relPath}\nnew file mode 100644\nBinary files /dev/null and b/${relPath} differ\n`,
+            additions: 0,
+        };
+    }
+    const lines = content.length === 0 ? [] : content.replace(/\r\n/gu, "\n").split("\n");
+    const hasTrailingNl = content.endsWith("\n");
+    const bodyLines = hasTrailingNl ? lines.slice(0, -1) : lines;
+    const header = [
+        `diff --git a/${relPath} b/${relPath}`,
+        "new file mode 100644",
+        "--- /dev/null",
+        `+++ b/${relPath}`,
+    ];
+    if (bodyLines.length === 0) {
+        return { patch: `${header.join("\n")}\n`, additions: 0 };
+    }
+    const hunk = [
+        `@@ -0,0 +1,${bodyLines.length} @@`,
+        ...bodyLines.map((l) => `+${l}`),
+        ...(hasTrailingNl ? [] : ["\\ No newline at end of file"]),
+    ];
+    return {
+        patch: `${header.join("\n")}\n${hunk.join("\n")}\n`,
+        additions: bodyLines.length,
+    };
+}
+
+export function applyDiffCaps(
+    rawFiles: readonly GitDiffFile[],
+    maxTotalBytes = MAX_TOTAL_DIFF_BYTES,
+): GitDiffResult {
+    let remainingTotal = maxTotalBytes;
+    const files: GitDiffFile[] = [];
+    const patches: string[] = [];
+
+    for (const file of rawFiles) {
+        if (file.patch === undefined) {
+            files.push(file);
+            continue;
+        }
+        if (remainingTotal <= 0) {
+            const { patch: _omitted, ...rest } = file;
+            files.push({ ...rest, truncated: true });
+            continue;
+        }
+        const budget = Math.min(MAX_FILE_DIFF_BYTES, remainingTotal);
+        const trunc = truncateUtf8Bytes(file.patch, budget);
+        const finalPatch = trunc.truncated ? `${trunc.text}\n... [diff truncated]\n` : trunc.text;
+        remainingTotal -= Buffer.byteLength(finalPatch, "utf8");
+        patches.push(finalPatch);
+        files.push({
+            ...file,
+            patch: finalPatch,
+            ...(trunc.truncated || file.truncated ? { truncated: true } : {}),
+        });
+    }
+    return { patch: patches.join(""), files };
+}
+
+export async function collectGitDiffSet(
+    pool: DevShellPool,
+    target: WorkspaceTarget,
+    baseArgs: readonly string[],
+    pathArgs: readonly string[],
+    staged: boolean,
+    prefix: string,
+    options: WorkspaceCallOptions,
+): Promise<GitDiffFile[]> {
+    const [patchRes, numstatRes, nameStatusRes] = await Promise.all([
+        runGit(pool, target, [...baseArgs, ...pathArgs], { ...options, allowFailure: true }),
+        runGit(pool, target, [...baseArgs, "--numstat", ...pathArgs], {
+            ...options,
+            allowFailure: true,
+        }),
+        runGit(pool, target, [...baseArgs, "--name-status", "-z", ...pathArgs], {
+            ...options,
+            allowFailure: true,
+        }),
+    ]);
+
+    const numstats = stripMapPrefix(parseNumstat(numstatRes.stdout), prefix);
+    const patches = stripMapPrefix(splitPatchByFile(patchRes.stdout), prefix);
+
+    const files: GitDiffFile[] = [];
+    const tokens = nameStatusRes.stdout.split("\0");
+    for (let i = 0; i < tokens.length; i += 1) {
+        const statusTok = tokens[i];
+        if (!statusTok) continue;
+        const code = statusTok[0] ?? "M";
+        const isRenameOrCopy = code === "R" || code === "C";
+        const rawFirst = tokens[++i];
+        if (!rawFirst) break;
+        let rawOldPath: string | undefined;
+        let rawFilePath = rawFirst;
+        if (isRenameOrCopy) {
+            rawOldPath = rawFirst;
+            rawFilePath = tokens[++i] ?? "";
+            if (!rawFilePath) break;
+        }
+        const filePath = stripRepoPrefix(rawFilePath, prefix);
+        if (!filePath) continue;
+        const oldPath = rawOldPath
+            ? (stripRepoPrefix(rawOldPath, prefix) ?? rawOldPath)
+            : undefined;
+        const filePatch = patches.get(filePath);
+        files.push({
+            path: filePath,
+            ...(oldPath ? { oldPath } : {}),
+            status: porcelainCharToStatus(code),
+            staged,
+            ...(numstats.get(filePath) ?? { additions: 0, deletions: 0 }),
+            ...(filePatch !== undefined ? { patch: filePatch } : {}),
+        });
+    }
+    return files;
+}
+
 export async function getGitDiff(
     pool: DevShellPool,
     target: WorkspaceTarget,
@@ -212,47 +434,87 @@ export async function getGitDiff(
         ? validateGitRef("baseRef", options.baseRef, { allowRevOperators: true })
         : undefined;
     const safePath = options.path?.trim() ? validateRelativeRepoPath(options.path) : undefined;
-    const baseArgs = [
-        "-c",
-        "core.quotepath=false",
+    const prefix = await getRepoPrefix(pool, target, options);
+    const commonArgs = [
         "diff",
         "--no-color",
         "--no-ext-diff",
         "--src-prefix=a/",
         "--dst-prefix=b/",
         ...(options.ignoreWhitespace ? ["-w"] : []),
-        ...(safeBaseRef ? [`${safeBaseRef}...HEAD`] : options.staged ? ["--cached"] : []),
     ];
-    const pathArgs = safePath ? ["--", safePath] : [];
+    const pathArgs = safePath ? ["--", safePath] : ["--", "."];
 
-    const [patchRes, numstatRes, nameStatusRes] = await Promise.all([
-        runGit(pool, target, [...baseArgs, ...pathArgs], options),
-        runGit(pool, target, [...baseArgs, "--numstat", ...pathArgs], options),
-        runGit(pool, target, [...baseArgs, "--name-status", ...pathArgs], options),
+    const mode: "working" | "staged" | "unstaged" =
+        options.mode ??
+        (options.staged === true ? "staged" : options.staged === false ? "unstaged" : "working");
+
+    if (safeBaseRef || mode === "staged" || mode === "unstaged") {
+        const extra = safeBaseRef
+            ? [`${safeBaseRef}...HEAD`]
+            : mode === "staged"
+              ? ["--cached"]
+              : [];
+        const files = await collectGitDiffSet(
+            pool,
+            target,
+            [...commonArgs, ...extra],
+            pathArgs,
+            !safeBaseRef && mode === "staged",
+            prefix,
+            options,
+        );
+        return applyDiffCaps(files);
+    }
+
+    // Default "working" mode: staged + unstaged + synthesized untracked file diffs
+    const [stagedFiles, unstagedFiles, untrackedRes] = await Promise.all([
+        collectGitDiffSet(
+            pool,
+            target,
+            [...commonArgs, "--cached"],
+            pathArgs,
+            true,
+            prefix,
+            options,
+        ),
+        collectGitDiffSet(pool, target, commonArgs, pathArgs, false, prefix, options),
+        runGit(pool, target, ["ls-files", "--others", "--exclude-standard", "-z", ...pathArgs], {
+            ...options,
+            allowFailure: true,
+        }),
     ]);
 
-    const numstats = parseNumstat(numstatRes.stdout);
-    const patches = splitPatchByFile(patchRes.stdout);
-    const files: GitDiffFile[] = [];
-    for (const line of nameStatusRes.stdout.split(/\r?\n/u)) {
-        if (!line.trim()) continue;
-        const parts = line.split("\t");
-        const code = parts[0]?.[0] ?? "M";
-        const isRename = code === "R" && parts.length >= 3;
-        const oldPath = isRename ? parts[1] : undefined;
-        const filePath = isRename ? parts[2]! : parts[1];
-        if (!filePath) continue;
-        const filePatch = patches.get(filePath);
-        files.push({
-            path: filePath,
-            ...(oldPath ? { oldPath } : {}),
-            status: porcelainCharToStatus(code),
-            staged: !safeBaseRef && options.staged === true,
-            ...(numstats.get(filePath) ?? { additions: 0, deletions: 0 }),
-            ...(filePatch !== undefined ? { patch: filePatch } : {}),
+    const untrackedFiles: GitDiffFile[] = [];
+    const untrackedPaths = untrackedRes.stdout.split("\0").filter(Boolean);
+    for (const relPath of untrackedPaths) {
+        const readRes = await readWorkspaceFile(pool, target, relPath, {
+            ...options,
+            maxBytes: MAX_FILE_DIFF_BYTES,
+        }).catch(() => undefined);
+        if (!readRes) {
+            untrackedFiles.push({
+                path: relPath,
+                status: "untracked",
+                staged: false,
+                additions: 0,
+                deletions: 0,
+            });
+            continue;
+        }
+        const synth = buildUntrackedDiff(relPath, readRes.content);
+        untrackedFiles.push({
+            path: relPath,
+            status: "untracked",
+            staged: false,
+            additions: synth.additions,
+            deletions: 0,
+            patch: synth.patch,
+            ...(readRes.truncated ? { truncated: true } : {}),
         });
     }
-    return { patch: patchRes.stdout, files };
+
+    return applyDiffCaps([...stagedFiles, ...unstagedFiles, ...untrackedFiles]);
 }
 
 export async function switchGitBranch(
@@ -335,7 +597,13 @@ export async function stageGitFiles(
     paths?: readonly string[],
     options: WorkspaceCallOptions = {},
 ): Promise<void> {
-    await runGit(pool, target, paths?.length ? ["add", "--", ...paths] : ["add", "-A"], options);
+    const safePaths = paths?.length ? [...new Set(paths.map(validateRelativeRepoPath))] : undefined;
+    await runGit(
+        pool,
+        target,
+        safePaths?.length ? ["add", "--", ...safePaths] : ["add", "-A", "--", "."],
+        options,
+    );
 }
 
 export async function unstageGitFiles(
@@ -344,6 +612,7 @@ export async function unstageGitFiles(
     paths?: readonly string[],
     options: WorkspaceCallOptions = {},
 ): Promise<void> {
+    const safePaths = paths?.length ? [...new Set(paths.map(validateRelativeRepoPath))] : undefined;
     const hasHead =
         (
             await runGit(pool, target, ["rev-parse", "--verify", "HEAD"], {
@@ -355,16 +624,18 @@ export async function unstageGitFiles(
         await runGit(
             pool,
             target,
-            paths?.length ? ["reset", "HEAD", "--", ...paths] : ["reset", "HEAD"],
+            safePaths?.length
+                ? ["reset", "HEAD", "--", ...safePaths]
+                : ["reset", "HEAD", "--", "."],
             options,
         );
     } else {
         await runGit(
             pool,
             target,
-            paths?.length
-                ? ["rm", "--cached", "-r", "--", ...paths]
-                : ["rm", "--cached", "-r", "."],
+            safePaths?.length
+                ? ["rm", "--cached", "-r", "--", ...safePaths]
+                : ["rm", "--cached", "-r", "--", "."],
             { ...options, allowFailure: true },
         );
     }
@@ -417,7 +688,7 @@ export async function pushGit(
         forceWithLease?: boolean;
     } = {},
 ): Promise<GitPushResult> {
-    const remote = options.remote?.trim() || "origin";
+    const remote = validateGitRef("remote", options.remote?.trim() || "origin");
     let branch = options.branch?.trim();
     if (!branch) {
         const branchRes = await runGit(
@@ -431,15 +702,17 @@ export async function pushGit(
             throw new Error("Cannot push from detached HEAD without specifying a branch.");
         }
     }
+    const safeBranch = validateGitRef("branch", branch);
     const args = [
         "push",
         ...(options.setUpstream ? ["-u"] : []),
         ...(options.forceWithLease ? ["--force-with-lease"] : []),
+        "--",
         remote,
-        branch,
+        safeBranch,
     ];
     const res = await runGit(pool, target, args, options);
-    return { remote, branch, stdout: res.stdout, stderr: res.stderr };
+    return { remote, branch: safeBranch, stdout: res.stdout, stderr: res.stderr };
 }
 
 export async function listGitBranches(
@@ -476,7 +749,7 @@ export async function initGitRepo(
     options: WorkspaceCallOptions & { defaultBranch?: string; initialCommit?: boolean } = {},
 ): Promise<{ readonly path: string; readonly branch: string }> {
     await ensureDir(pool, target, target.path, options);
-    const defaultBranch = options.defaultBranch?.trim() || "main";
+    const defaultBranch = validateGitRef("defaultBranch", options.defaultBranch?.trim() || "main");
     const initRes = await runGit(pool, target, ["init", "-b", defaultBranch], {
         ...options,
         allowFailure: true,
@@ -512,8 +785,8 @@ export async function cloneGitRepo(
     destPath: string,
     options: WorkspaceCallOptions & { branch?: string; depth?: number; submodules?: boolean } = {},
 ): Promise<{ readonly path: string }> {
-    const trimmedUrl = repoUrl.trim();
-    if (!trimmedUrl) throw new Error("Repository URL must not be empty.");
+    const trimmedUrl = validateCloneUrl(repoUrl);
+    const safeBranch = options.branch ? validateGitRef("branch", options.branch) : undefined;
     const parentDir = pool.isLocalInstance(target.instance)
         ? dirname(resolve(destPath))
         : posix.dirname(destPath);
@@ -521,11 +794,12 @@ export async function cloneGitRepo(
 
     const args = [
         "clone",
-        ...(options.branch ? ["--branch", options.branch] : []),
+        ...(safeBranch ? ["--branch", safeBranch] : []),
         ...(options.depth !== undefined && options.depth > 0
             ? ["--depth", String(options.depth)]
             : []),
         ...(options.submodules ? ["--recurse-submodules"] : []),
+        "--",
         trimmedUrl,
         destPath,
     ];
@@ -663,28 +937,6 @@ export function parseBranchHeader(header: string): {
         ...(aheadMatch ? { ahead: Number(aheadMatch[1]) } : {}),
         ...(behindMatch ? { behind: Number(behindMatch[1]) } : {}),
     };
-}
-
-function parsePorcelainPath(raw: string): { path: string; oldPath?: string } {
-    const arrow = raw.indexOf(" -> ");
-    if (arrow !== -1) {
-        return {
-            oldPath: unquoteGitPath(raw.slice(0, arrow)),
-            path: unquoteGitPath(raw.slice(arrow + 4)),
-        };
-    }
-    return { path: unquoteGitPath(raw) };
-}
-
-function unquoteGitPath(value: string): string {
-    if (value.startsWith('"') && value.endsWith('"')) {
-        try {
-            return JSON.parse(value) as string;
-        } catch {
-            return value.slice(1, -1);
-        }
-    }
-    return value;
 }
 
 function porcelainCharToStatus(ch: string): GitDiffFile["status"] {

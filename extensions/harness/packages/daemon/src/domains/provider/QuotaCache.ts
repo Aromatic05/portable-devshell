@@ -140,16 +140,17 @@ export class QuotaCache {
                 ? { ...raw, driverInstanceId: driverId }
                 : { ...raw, driverInstanceId: driverId, windows: [] };
 
-            if (!normalized.authenticated) {
-                // R22: unauthenticated provider clears any previously cached windows
-                this.deleteDriverEntries(driverId);
-            }
+            // Evict any prior accountKey entries for this driver on unauth or account switch
+            this.deleteDriverEntries(driverId);
 
             this.entries.set(quotaKey(driverId, normalized.accountKey), {
                 snapshot: normalized,
                 fetchedAt: this.now(),
             });
             return normalized;
+        } catch {
+            // Preserve previously cached quota on transient/timeout/abort errors
+            return undefined;
         } finally {
             if (this.inFlight.get(driverId) === controller) {
                 this.inFlight.delete(driverId);

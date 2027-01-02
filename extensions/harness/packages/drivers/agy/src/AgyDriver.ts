@@ -44,6 +44,7 @@ export class AgyDriver implements HarnessDriver {
     ): Promise<DriverQuotaSnapshot | undefined> {
         const command = config.command?.trim() || "agy";
         const updatedAt = new Date().toISOString();
+        if (signal?.aborted) return undefined;
         const env = { ...config.env };
         let cap = await runCliCapture(command, ["usage", "--json"], {
             env,
@@ -64,6 +65,7 @@ export class AgyDriver implements HarnessDriver {
             cap = await runCliCapture(command, ["usage"], { env, timeoutMs: 15_000, signal });
             if (cap.ok) return parseAgyUsageTextOutput(cap.stdout, config.id, updatedAt);
         }
+        if (signal?.aborted || cap.code === null) return undefined;
         return {
             driverInstanceId: config.id,
             accountKey: "unauthenticated",
