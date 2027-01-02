@@ -325,6 +325,7 @@ export type MemoryScope = "global" | "project" | "session" | "thread";
 export interface MemoryEntry {
     readonly id: string;
     readonly scope: MemoryScope;
+    readonly memoryScopeId?: string;
     readonly projectId?: string;
     readonly sessionId?: string;
     readonly threadId?: string;
@@ -478,7 +479,12 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = Object.freeze({
     idleCompactionMinutes: 0,
 });
 
-export type TriggerKind = "cron" | "interval" | "event" | "callback";
+export type TriggerKind = "cron" | "interval" | "event" | "callback" | "at";
+
+export interface TriggerActiveHours {
+    readonly start: string;
+    readonly end: string;
+}
 
 export interface TriggerRecord {
     readonly id: string;
@@ -497,36 +503,173 @@ export interface TriggerRecord {
     readonly isolated: boolean;
     readonly once?: boolean;
     readonly deliveryMode?: InteractMode;
+    readonly at?: string;
+    readonly timezone?: string;
+    readonly activeHours?: TriggerActiveHours;
+    readonly idleOnly?: boolean;
+    readonly silentWhenOk?: boolean;
+    readonly bindingId?: string;
+    readonly staticText?: string;
     readonly lastFiredAt?: string;
     readonly nextFireAt?: string;
     readonly createdAt: string;
     readonly updatedAt: string;
 }
 
-export type BotPlatform = "telegram" | "webhook";
+export type BotPlatform = "telegram" | "matrix" | "onebot" | "webhook";
 export type BotRuntimeStatus = "running" | "error" | "unconfigured" | "stopped";
 export type BotEventSubscription = "turn.completed" | "approval.requested" | "turn.failed";
 export type ChannelReplyMode = "fallback" | "auto" | "explicit_only";
+export type ChannelChatType = "dm" | "group" | "supergroup" | "channel" | "room" | "unknown";
+export type BotPrincipalRole = "owner" | "trusted" | "member";
+export type BotToolProfile = "none" | "readonly" | "workspace" | "full";
+export type BotLongMessageMode = "auto" | "forward" | "card" | "text";
 
-export interface BotDeliveryRecord {
-    readonly timestamp: string;
-    readonly direction: "in" | "out";
-    readonly ok: boolean;
-    readonly statusCode?: number;
-    readonly summary: string;
+export interface BindingPolicy {
+    readonly toolProfile?: BotToolProfile;
+    readonly approvalProfile?: ApprovalProfile;
+    readonly requireMention?: boolean;
+    readonly triggerKeywords?: readonly string[];
+    readonly maxTurnsPerDay?: number;
+    readonly maxTurnsPerSenderPerDay?: number;
+    readonly maxTokensPerDay?: number;
+    readonly maxTokensPerSenderPerDay?: number;
+    readonly longMessageMode?: BotLongMessageMode;
+    readonly enableGroupContext?: boolean;
+    readonly streamingEdit?: boolean;
+    readonly enableNoticeEvents?: boolean;
+}
+
+export interface SessionBotPolicy {
+    readonly toolProfile?: BotToolProfile;
+    readonly allowProjectMemory?: boolean;
+    readonly allowCrossChannelSend?: boolean;
+    readonly queueMode?: "followup" | "steer" | "interrupt" | "collect";
+    readonly maxPendingQueue?: number;
+    readonly queueDropPolicy?: "drop_oldest" | "drop_newest";
+}
+
+export interface DiscoveredChat {
+    readonly chatType: ChannelChatType;
+    readonly externalChatId: string;
+    readonly title: string;
+    readonly memberCount?: number;
+    readonly encrypted?: boolean;
+}
+
+export interface BotQuotaUsage {
+    readonly botId: string;
+    readonly windowStartUtc: string;
+    readonly botUsed: number;
+    readonly botLimit?: number;
+    readonly senderLimit?: number;
+    readonly botTokensUsed?: number;
+    readonly botInputTokens?: number;
+    readonly botOutputTokens?: number;
+    readonly botCachedTokens?: number;
+    readonly botTokenLimit?: number;
+    readonly senderTokenLimit?: number;
+    readonly byChat: readonly {
+        readonly externalChatId: string;
+        readonly used: number;
+        readonly limit?: number;
+        readonly tokensUsed?: number;
+        readonly tokenLimit?: number;
+    }[];
+    readonly bySender: readonly {
+        readonly senderId: string;
+        readonly used: number;
+        readonly limit?: number;
+        readonly tokensUsed?: number;
+        readonly tokenLimit?: number;
+    }[];
+}
+
+export interface MatrixPendingVerification {
+    readonly transactionId: string;
+    readonly otherUserId: string;
+    readonly otherDeviceId?: string;
+    readonly roomId?: string;
+    readonly emojis: readonly { readonly symbol: string; readonly description: string }[];
+    readonly createdAt: string;
+}
+
+export interface MatrixE2eeStatus {
+    readonly botId: string;
+    readonly enabled: boolean;
+    readonly ready: boolean;
+    readonly userId?: string;
+    readonly deviceId?: string;
+    readonly encryptedRoomCount: number;
+    readonly pendingVerifications: readonly MatrixPendingVerification[];
+    readonly lastError?: string;
+}
+
+export interface BotPrincipalCapabilities {
+    readonly workspace?: boolean;
+    readonly remoteInstances?: boolean;
+    readonly approvals?: boolean;
+    readonly stopOthers?: boolean;
+    readonly switchModel?: boolean;
+    readonly automations?: boolean;
+    readonly crossChannelSend?: boolean;
+    readonly writeLongTermMemory?: boolean;
+}
+
+export interface BotPrincipalRecord {
+    readonly id: string;
+    readonly botId: string;
+    readonly platformUserId: string;
+    readonly displayName?: string;
+    readonly role: BotPrincipalRole;
+    readonly capabilities?: BotPrincipalCapabilities;
+    readonly enabled: boolean;
+    readonly createdAt: string;
+    readonly updatedAt: string;
+}
+
+export interface BotPairingChallenge {
+    readonly code: string;
+    readonly botId: string;
+    readonly platformUserId: string;
+    readonly displayName?: string;
+    readonly chatType: ChannelChatType;
+    readonly externalChatId: string;
+    readonly topicId: string;
+    readonly lastText?: string;
+    readonly createdAt: string;
+    readonly expiresAt: string;
+    readonly status: "pending" | "approved" | "revoked" | "expired";
+}
+
+export interface BotEndpointInfo {
+    readonly directBaseUrl: string;
+    readonly directWsBaseUrl: string;
+}
+
+export interface BotProfile {
+    readonly id: string;
+    readonly name: string;
+    readonly description?: string;
+    readonly systemPrompt?: string;
+    readonly avatar?: string;
+    readonly defaultMemoryScopeId?: string;
+    readonly enabled: boolean;
+    readonly createdAt: string;
+    readonly updatedAt: string;
 }
 
 export interface BotRecord {
     readonly id: string;
     readonly name: string;
     readonly platform: BotPlatform;
+    readonly profileId?: string;
     readonly enabled: boolean;
     readonly config: JsonObject;
     readonly status?: BotRuntimeStatus;
     readonly messagesIn?: number;
     readonly messagesOut?: number;
     readonly lastError?: string;
-    readonly recentDeliveries?: readonly BotDeliveryRecord[];
     readonly createdAt: string;
     readonly updatedAt: string;
 }
@@ -537,6 +680,7 @@ export interface SessionPersona {
     readonly description?: string;
     readonly systemPrompt?: string;
     readonly avatar?: string;
+    readonly policy?: SessionBotPolicy;
     readonly enabled?: boolean;
     readonly updatedAt: string;
 }
@@ -552,11 +696,70 @@ export interface ChannelBinding {
     readonly id: string;
     readonly botId: string;
     readonly sessionId: string;
+    readonly chatType?: ChannelChatType;
     readonly externalChatId: string;
+    readonly topicId?: string;
+    readonly bindingVersion?: number;
+    readonly memoryScopeId?: string;
+    readonly profileId?: string;
     readonly label?: string;
     readonly replyMode?: ChannelReplyMode;
     readonly inboundEnabled?: boolean;
     readonly outboundEnabled?: boolean;
+    readonly policy?: BindingPolicy;
     readonly enabled: boolean;
     readonly createdAt: string;
+}
+
+export type BotInboxStatus = "pending" | "processing" | "completed" | "failed";
+
+export interface BotInboxRecord {
+    readonly id: string;
+    readonly platform: BotPlatform;
+    readonly botId: string;
+    readonly platformEventId: string;
+    readonly chatType: ChannelChatType;
+    readonly externalChatId: string;
+    readonly topicId: string;
+    readonly senderId?: string;
+    readonly messageId?: string;
+    readonly mediaGroupId?: string;
+    readonly payloadJson: string;
+    readonly status: BotInboxStatus;
+    readonly attempts: number;
+    readonly turnId?: string;
+    readonly rejectReason?: string;
+    readonly lastError?: string;
+    readonly createdAt: string;
+    readonly updatedAt: string;
+}
+
+export interface BotSyncCursorRecord {
+    readonly botId: string;
+    readonly cursorKey: string;
+    readonly cursorValue: string;
+    readonly updatedAt: string;
+}
+
+export type BotOutboxStatus =
+    "pending" | "sending" | "delivered" | "retryable" | "uncertain" | "failed";
+
+export interface BotOutboxRecord {
+    readonly id: string;
+    readonly operationId: string;
+    readonly botId: string;
+    readonly bindingId: string;
+    readonly bindingVersion: number;
+    readonly topicId: string;
+    readonly chunkIndex: number;
+    readonly turnId?: string;
+    readonly payloadJson: string;
+    readonly status: BotOutboxStatus;
+    readonly attempts: number;
+    readonly nextAttemptAt?: string;
+    readonly platformMessageId?: string;
+    readonly errorCode?: string;
+    readonly errorMessage?: string;
+    readonly createdAt: string;
+    readonly updatedAt: string;
 }

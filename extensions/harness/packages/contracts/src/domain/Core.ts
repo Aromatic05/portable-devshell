@@ -10,7 +10,14 @@ import type {
     TokenUsage,
     TurnTiming,
 } from "./Primitives.js";
-import type { CapabilityBoundary } from "./Domains.js";
+import type {
+    BotLongMessageMode,
+    BotPlatform,
+    BotPrincipalRole,
+    BotToolProfile,
+    CapabilityBoundary,
+    ChannelChatType,
+} from "./Domains.js";
 
 export interface ProjectDefaults {
     readonly driverInstanceId?: string;
@@ -76,6 +83,8 @@ export interface Session {
     readonly id: string;
     readonly projectId: string;
     readonly activeThreadId?: string;
+    readonly memoryScopeId?: string;
+    readonly profileId?: string;
     readonly title: string;
     readonly titleLocked?: boolean;
     readonly lifecycle: SessionLifecycle;
@@ -177,12 +186,40 @@ export interface Thread {
 
 export type TurnState = "queued" | "running" | "completed" | "failed" | "aborted";
 
+export type TurnOriginKind = "bot" | "host" | "trigger" | "subagent";
+
+export interface TurnOrigin {
+    readonly kind: TurnOriginKind;
+    readonly platform?: BotPlatform;
+    readonly botId?: string;
+    readonly bindingId?: string;
+    readonly bindingVersion?: number;
+    readonly chatType?: ChannelChatType;
+    readonly externalChatId?: string;
+    readonly topicId?: string;
+    readonly senderId?: string;
+    readonly messageId?: string;
+    readonly messageIds?: readonly string[];
+    readonly memoryScopeId?: string;
+    readonly senderRole?: BotPrincipalRole;
+    readonly toolProfile?: BotToolProfile;
+    readonly effectiveBoundary?: CapabilityBoundary;
+    readonly effectiveApprovalProfile?: ApprovalProfile;
+    readonly canCrossChannelSend?: boolean;
+    readonly longMessageMode?: BotLongMessageMode;
+    readonly triggerId?: string;
+    readonly parentTurnId?: string;
+    readonly silentWhenOk?: boolean;
+    readonly capturedAt: string;
+}
+
 export interface Turn {
     readonly id: string;
     readonly threadId: string;
     readonly state: TurnState;
     readonly prompt: string;
     readonly attachments?: readonly AttachmentRef[];
+    readonly origin?: TurnOrigin;
     readonly checkpointRef?: string;
     readonly usage?: TokenUsage;
     readonly timing?: TurnTiming;
