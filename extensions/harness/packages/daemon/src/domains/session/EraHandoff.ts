@@ -59,15 +59,19 @@ export class EraHandoffController {
     }> {
         const { s, bus, providers, liveRegistry } = this.deps;
 
-        // P1-3: Serialize against active turns under threadMutex
+        // P1-3: Serialize against active turns / overlapping compact or rollback under threadMutex
         const { thread, live, compactFn } = await liveRegistry.threadMutex.run(
             threadId,
             async () => {
                 const t = s.requireThread(threadId);
                 const lt = liveRegistry.get(threadId);
-                if (lt?.activeTurnId !== undefined || t.status === "running") {
-                    throw new Error(`Cannot compact thread "${threadId}" while a turn is running`);
+                const busy = liveRegistry.getBusy(threadId);
+                if (lt?.activeTurnId !== undefined || busy !== "idle" || t.status === "running") {
+                    throw new Error(
+                        `Cannot compact thread "${threadId}" while ${busy !== "idle" ? busy : "a turn"} is in progress`,
+                    );
                 }
+                liveRegistry.setBusy(threadId, "compact");
                 return { thread: t, live: lt, compactFn: lt?.handle?.compact?.bind(lt.handle) };
             },
         );
@@ -128,6 +132,11 @@ export class EraHandoffController {
             if (live) live.needsHandleReset = true;
             return { thread: updated, handoff, summary: handoff.summary };
         } finally {
+            await liveRegistry.threadMutex.run(threadId, async () => {
+                if (liveRegistry.getBusy(threadId) === "compact") {
+                    liveRegistry.setBusy(threadId, "idle");
+                }
+            });
             bus.emitTransient({ type: "transient", kind: "compacting", threadId, active: false });
         }
     }
@@ -242,16 +251,20 @@ export class EraHandoffController {
                     : targetDriver.models[0]?.id);
 
             return s.commitEvents(() => {
-                s.run(
-                    `UPDATE threads
-                     SET segment = ?, status = 'frozen', active_since = NULL, active_tool = NULL,
-                         elapsed_ms = ?, revision = ?, updated_at = ?
-                     WHERE id = ?`,
-                    eraSegment,
-                    settleElapsedMs(oldMain.elapsedMs, oldMain.activeSince, Date.parse(now)),
-                    oldMain.revision + 1,
-                    now,
+                s.patchThread(
                     oldMain.id,
+                    {
+                        segment: eraSegment,
+                        status: "frozen",
+                        activeSince: null,
+                        activeTool: null,
+                        elapsedMs: settleElapsedMs(
+                            oldMain.elapsedMs,
+                            oldMain.activeSince,
+                            Date.parse(now),
+                        ),
+                    },
+                    { now },
                 );
 
                 s.insertThreadRow(
@@ -263,6 +276,7 @@ export class EraHandoffController {
                         status: "idle" as const,
                         backing: inheritOwnedBacking(oldMain),
                         handoff: params.handoff,
+                        handoffPending: true,
                         driverInstanceId: targetDriver.id,
                         driverKind: targetDriver.kind,
                         model,
@@ -355,136 +369,223 @@ export class EraHandoffController {
         target: { readonly turnId?: string; readonly seq?: number },
         opts: { readonly restoreFiles?: boolean } = {},
     ): Promise<Thread> {
-        const { s, liveRegistry, workspace, abortThread } = this.deps;
-        const thread = s.requireThread(threadId);
-        const project = s.requireProject(s.requireSession(thread.sessionId).projectId);
+        const { s, providers, liveRegistry, workspace, abortThread } = this.deps;
         if (liveRegistry.get(threadId)?.activeTurnId) await abortThread(threadId);
 
-        let cutoffSeq: number;
-        let checkpointRef: string | undefined;
-        let deleteFromRowid: number | undefined;
-
-        if (target.turnId) {
-            const targetTurn = s.requireTurn(target.turnId);
-            if (targetTurn.threadId !== threadId) {
-                throw new Error(`Turn "${target.turnId}" does not belong to thread "${threadId}"`);
-            }
-            checkpointRef = targetTurn.checkpointRef;
-            const rowidRow = s.one<{ rowid: number }>(
-                "SELECT rowid FROM turns WHERE id = ?",
-                target.turnId,
-            );
-            deleteFromRowid = rowidRow ? Number(rowidRow.rowid) : undefined;
-            const firstItem = s.one<{ min_seq: number | null }>(
-                "SELECT MIN(seq) AS min_seq FROM items WHERE thread_id = ? AND turn_id = ?",
-                threadId,
-                target.turnId,
-            );
-            cutoffSeq =
-                firstItem?.min_seq !== null && firstItem?.min_seq !== undefined
-                    ? Number(firstItem.min_seq) - 1
-                    : deleteFromRowid !== undefined
-                      ? Number(
-                            s.one<{ max_seq: number }>(
-                                `SELECT COALESCE(MAX(i.seq), 0) AS max_seq FROM items i
-                                 JOIN turns t ON t.id = i.turn_id WHERE i.thread_id = ? AND t.rowid < ?`,
-                                threadId,
-                                deleteFromRowid,
-                            )?.max_seq ?? 0,
-                        )
-                      : 0;
-        } else if (target.seq !== undefined) {
-            cutoffSeq = Math.max(0, Math.trunc(target.seq));
-            const firstDropped = s.one<{
-                id: string;
-                rowid: number;
-                checkpoint_ref: string | null;
-            }>(
-                `SELECT t.id, t.rowid, t.checkpoint_ref FROM items i
-                 JOIN turns t ON t.id = i.turn_id WHERE i.thread_id = ? AND i.seq > ?
-                 ORDER BY i.seq ASC LIMIT 1`,
-                threadId,
-                cutoffSeq,
-            );
-            if (firstDropped) {
-                checkpointRef = firstDropped.checkpoint_ref ?? undefined;
-                deleteFromRowid = Number(firstDropped.rowid);
-                const turnStart = s.one<{ min_seq: number | null }>(
-                    "SELECT MIN(seq) AS min_seq FROM items WHERE thread_id = ? AND turn_id = ?",
-                    threadId,
-                    firstDropped.id,
-                );
-                if (
-                    turnStart?.min_seq !== null &&
-                    turnStart?.min_seq !== undefined &&
-                    Number(turnStart.min_seq) <= cutoffSeq
-                ) {
-                    cutoffSeq = Number(turnStart.min_seq) - 1;
-                }
-            }
-        } else {
-            throw new Error("rollbackThread requires target.turnId or target.seq");
-        }
-
-        if (opts.restoreFiles && checkpointRef && workspace) {
-            await workspace.restoreCheckpoint(
-                {
-                    instance: project.instance,
-                    path: thread.workspaceOverride?.path ?? project.path,
-                },
-                checkpointRef,
-            );
-        }
-
-        const now = s.nowIso();
-        const updated = s.commitTx("thread.rolled_back", () => {
-            const deletedTurnIds =
-                deleteFromRowid !== undefined
-                    ? s
-                          .all<{ id: string }>(
-                              "SELECT id FROM turns WHERE thread_id = ? AND rowid >= ?",
-                              threadId,
-                              deleteFromRowid,
-                          )
-                          .map((r) => r.id)
-                    : [];
-
-            s.run("DELETE FROM items WHERE thread_id = ? AND seq > ?", threadId, cutoffSeq);
-            if (deleteFromRowid !== undefined) {
-                s.run(
-                    "DELETE FROM turns WHERE thread_id = ? AND rowid >= ?",
-                    threadId,
-                    deleteFromRowid,
+        const live = await liveRegistry.threadMutex.run(threadId, async () => {
+            const busy = liveRegistry.getBusy(threadId);
+            if (busy !== "idle") {
+                throw new Error(
+                    `Cannot rollback thread "${threadId}" while ${busy} is in progress`,
                 );
             }
-
-            const nextBacking =
-                thread.backing.kind === "owned" ? inheritOwnedBacking(thread) : thread.backing;
-            s.run(
-                `UPDATE threads
-                 SET context_json = NULL, plan_steps_json = NULL, suggested_prompt = NULL,
-                     backing_json = ?, revision = ?, updated_at = ?
-                 WHERE id = ?`,
-                JSON.stringify(nextBacking),
-                thread.revision + 1,
-                now,
-                threadId,
-            );
-            const fresh = s.getThread(threadId)!;
-            return {
-                result: fresh,
-                payload: compactObject({
-                    thread: fresh,
-                    cutoffSeq,
-                    deletedTurnIds,
-                    restoredCheckpoint: opts.restoreFiles ? checkpointRef : undefined,
-                }),
-            };
+            liveRegistry.setBusy(threadId, "rollback");
+            return liveRegistry.get(threadId);
         });
 
-        const live = liveRegistry.get(threadId);
-        if (live) live.needsHandleReset = true;
-        return updated;
+        try {
+            const thread = s.requireThread(threadId);
+            const session = s.requireSession(thread.sessionId);
+            const project = s.requireProject(session.projectId);
+
+            let cutoffSeq: number;
+            let checkpointRef: string | undefined;
+            let deleteFromRowid: number | undefined;
+
+            if (target.turnId) {
+                const targetTurn = s.requireTurn(target.turnId);
+                if (targetTurn.threadId !== threadId) {
+                    throw new Error(
+                        `Turn "${target.turnId}" does not belong to thread "${threadId}"`,
+                    );
+                }
+                checkpointRef = targetTurn.checkpointRef;
+                const rowidRow = s.one<{ rowid: number }>(
+                    "SELECT rowid FROM turns WHERE id = ?",
+                    target.turnId,
+                );
+                deleteFromRowid = rowidRow ? Number(rowidRow.rowid) : undefined;
+                const firstItem = s.one<{ min_seq: number | null }>(
+                    "SELECT MIN(seq) AS min_seq FROM items WHERE thread_id = ? AND turn_id = ?",
+                    threadId,
+                    target.turnId,
+                );
+                cutoffSeq =
+                    firstItem?.min_seq !== null && firstItem?.min_seq !== undefined
+                        ? Number(firstItem.min_seq) - 1
+                        : deleteFromRowid !== undefined
+                          ? Number(
+                                s.one<{ max_seq: number }>(
+                                    `SELECT COALESCE(MAX(i.seq), 0) AS max_seq FROM items i
+                                     JOIN turns t ON t.id = i.turn_id WHERE i.thread_id = ? AND t.rowid < ?`,
+                                    threadId,
+                                    deleteFromRowid,
+                                )?.max_seq ?? 0,
+                            )
+                          : 0;
+            } else if (target.seq !== undefined) {
+                cutoffSeq = Math.max(0, Math.trunc(target.seq));
+                const firstDropped = s.one<{
+                    id: string;
+                    rowid: number;
+                    checkpoint_ref: string | null;
+                }>(
+                    `SELECT t.id, t.rowid, t.checkpoint_ref FROM items i
+                     JOIN turns t ON t.id = i.turn_id WHERE i.thread_id = ? AND i.seq > ?
+                     ORDER BY i.seq ASC LIMIT 1`,
+                    threadId,
+                    cutoffSeq,
+                );
+                if (firstDropped) {
+                    checkpointRef = firstDropped.checkpoint_ref ?? undefined;
+                    deleteFromRowid = Number(firstDropped.rowid);
+                    const turnStart = s.one<{ min_seq: number | null }>(
+                        "SELECT MIN(seq) AS min_seq FROM items WHERE thread_id = ? AND turn_id = ?",
+                        threadId,
+                        firstDropped.id,
+                    );
+                    if (
+                        turnStart?.min_seq !== null &&
+                        turnStart?.min_seq !== undefined &&
+                        Number(turnStart.min_seq) <= cutoffSeq
+                    ) {
+                        cutoffSeq = Number(turnStart.min_seq) - 1;
+                    }
+                }
+            } else {
+                throw new Error("rollbackThread requires target.turnId or target.seq");
+            }
+
+            // Shared-workspace safety check: never overwrite files on a shared non-worktree project
+            // path while another non-frozen thread shares the exact same workspace directory.
+            if (opts.restoreFiles && checkpointRef && workspace) {
+                if (!thread.workspaceOverride) {
+                    const otherShared = s.one<{ id: string }>(
+                        `SELECT t.id FROM threads t
+                         JOIN sessions sess ON sess.id = t.session_id
+                         JOIN projects p ON p.id = sess.project_id
+                         WHERE t.id != ?
+                           AND t.status NOT IN ('frozen', 'terminated')
+                           AND p.instance = ?
+                           AND p.path = ?
+                           AND t.workspace_override_json IS NULL
+                         LIMIT 1`,
+                        threadId,
+                        project.instance,
+                        project.path,
+                    );
+                    if (otherShared) {
+                        throw new Error(
+                            `Cannot restore workspace files on shared path "${project.path}" while another active thread (${otherShared.id}) uses the same non-worktree workspace. Roll back conversation only (restoreFiles: false) or run this session in an isolated worktree.`,
+                        );
+                    }
+                }
+                await workspace.restoreCheckpoint(
+                    {
+                        instance: project.instance,
+                        path: thread.workspaceOverride?.path ?? project.path,
+                    },
+                    checkpointRef,
+                );
+            }
+
+            const numTurnsToRollback =
+                deleteFromRowid !== undefined
+                    ? Number(
+                          s.one<{ c: number }>(
+                              "SELECT COUNT(*) AS c FROM turns WHERE thread_id = ? AND rowid >= ? AND state != 'queued'",
+                              threadId,
+                              deleteFromRowid,
+                          )?.c ?? 0,
+                      )
+                    : 0;
+
+            let nativeRolledBack = false;
+            if (live?.handle?.rollback && numTurnsToRollback > 0) {
+                nativeRolledBack = await live.handle
+                    .rollback(numTurnsToRollback)
+                    .catch(() => false);
+            }
+
+            // If driver does not support native rollback, preserve prior context via ContextHandoff
+            // so the next turn never suffers amnesia about items <= cutoffSeq.
+            let rollbackHandoff: ContextHandoff | undefined;
+            if (!nativeRolledBack && cutoffSeq > 0) {
+                rollbackHandoff = await buildContextHandoff({
+                    store: s.store,
+                    providers,
+                    project,
+                    session,
+                    fromThread: thread,
+                    fromPath: s.resolveThreadPath(thread.id),
+                    reason: "compact",
+                    explicitFromSeq: cutoffSeq,
+                    handoffNotes: await this.deps.collectHandoffNotes(project, session, thread),
+                    now: s.nowIso(),
+                });
+            }
+
+            const now = s.nowIso();
+            const updated = s.commitTx("thread.rolled_back", () => {
+                const deletedTurnIds =
+                    deleteFromRowid !== undefined
+                        ? s
+                              .all<{ id: string }>(
+                                  "SELECT id FROM turns WHERE thread_id = ? AND rowid >= ?",
+                                  threadId,
+                                  deleteFromRowid,
+                              )
+                              .map((r) => r.id)
+                        : [];
+
+                s.run("DELETE FROM items WHERE thread_id = ? AND seq > ?", threadId, cutoffSeq);
+                if (deleteFromRowid !== undefined) {
+                    s.run(
+                        "DELETE FROM turns WHERE thread_id = ? AND rowid >= ?",
+                        threadId,
+                        deleteFromRowid,
+                    );
+                }
+
+                const nextBacking =
+                    !nativeRolledBack && thread.backing.kind === "owned"
+                        ? inheritOwnedBacking(thread)
+                        : thread.backing;
+                const fresh = s.patchThread(
+                    threadId,
+                    {
+                        context: null,
+                        planSteps: null,
+                        suggestedPrompt: null,
+                        backing: nextBacking,
+                        ...(!nativeRolledBack
+                            ? rollbackHandoff
+                                ? { handoff: rollbackHandoff, handoffPending: true }
+                                : { handoff: null, handoffPending: false }
+                            : {}),
+                    },
+                    { now },
+                )!;
+                return {
+                    result: fresh,
+                    payload: compactObject({
+                        thread: fresh,
+                        cutoffSeq,
+                        deletedTurnIds,
+                        restoredCheckpoint: opts.restoreFiles ? checkpointRef : undefined,
+                    }),
+                };
+            });
+
+            if (live && !nativeRolledBack) live.needsHandleReset = true;
+            return updated;
+        } finally {
+            await liveRegistry.threadMutex.run(threadId, async () => {
+                if (liveRegistry.getBusy(threadId) === "rollback") {
+                    liveRegistry.setBusy(threadId, "idle");
+                }
+            });
+        }
     }
 
     private recordCompactionInTx(
@@ -514,19 +615,15 @@ export class EraHandoffController {
                 opts.resetSession && thread.backing.kind === "owned"
                     ? inheritOwnedBacking(thread)
                     : thread.backing;
-            s.run(
-                `UPDATE threads
-                 SET handoff_json = COALESCE(?, handoff_json), context_json = ?, backing_json = ?,
-                     revision = ?, updated_at = ?
-                 WHERE id = ?`,
-                opts.handoff ? JSON.stringify(opts.handoff) : null,
-                opts.nextContext ? JSON.stringify(opts.nextContext) : null,
-                JSON.stringify(nextBacking),
-                thread.revision + 1,
-                now,
+            const fresh = s.patchThread(
                 thread.id,
-            );
-            const fresh = s.getThread(thread.id)!;
+                {
+                    ...(opts.handoff ? { handoff: opts.handoff, handoffPending: true } : {}),
+                    context: opts.nextContext,
+                    backing: nextBacking,
+                },
+                { now },
+            )!;
             return { result: fresh, events: [itemEv, ev("thread.updated", { thread: fresh })] };
         });
     }

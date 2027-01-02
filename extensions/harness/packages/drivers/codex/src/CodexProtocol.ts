@@ -488,6 +488,21 @@ function extractCollabSubagents(item: Record<string, unknown>): CollabSubagentEx
     return [...byId.values()];
 }
 
+export function formatCommandDisplay(command: unknown): string | undefined {
+    if (typeof command === "string") {
+        const trimmed = command.trim();
+        return trimmed || undefined;
+    }
+    if (Array.isArray(command)) {
+        const parts = command
+            .filter((part): part is string => typeof part === "string" && part.length > 0)
+            .map((part) => part.trim())
+            .filter(Boolean);
+        return parts.length > 0 ? parts.join(" ") : undefined;
+    }
+    return undefined;
+}
+
 export function extractToolInfoFromItem(item: Record<string, unknown>): CodexToolInfo | null {
     const itemType = asString(item.type);
     const callId = asString(item.id) ?? asString(item.callId);
@@ -495,12 +510,17 @@ export function extractToolInfoFromItem(item: Record<string, unknown>): CodexToo
     const kind = itemType.replace(/_/gu, "").toLowerCase();
 
     if (kind === "commandexecution") {
+        const formattedCmd = formatCommandDisplay(item.command);
         return {
             callId,
             toolName: "commandExecution",
             input:
                 toJsonValue({
-                    ...(item.command !== undefined ? { command: item.command } : {}),
+                    ...(formattedCmd !== undefined
+                        ? { command: formattedCmd }
+                        : item.command !== undefined
+                          ? { command: item.command }
+                          : {}),
                     ...(item.cwd !== undefined ? { cwd: item.cwd } : {}),
                 }) ?? {},
         };
@@ -582,29 +602,34 @@ export function extractItemOutput(item: Record<string, unknown>): {
               .join("\n") || undefined
         : undefined;
     const err = item.error;
-    const outText = pickString(item, "aggregatedOutput", "aggregated_output", "output", "stdout");
-    const errMsg =
+    const failedStatus = status === "failed" || status === "declined" || status === "cancelled";
+    const explicitErr =
         typeof err === "string"
-            ? err
+            ? err.trim() || undefined
             : isRecord(err)
               ? (asString(err.message) ?? JSON.stringify(toJsonValue(err) ?? null))
-              : status === "failed" || status === "declined" || status === "cancelled"
-                ? (pickString(item, "stderr", "aggregatedOutput", "aggregated_output") ??
-                  collabOut ??
-                  `Tool ${status}`)
-                : undefined;
+              : undefined;
+    const stderrText = pickString(item, "stderr");
+    const outText = pickString(item, "aggregatedOutput", "aggregated_output", "output", "stdout");
     const resStr =
         item.result === undefined
             ? undefined
             : typeof item.result === "string"
-              ? item.result
+              ? item.result.trim() || undefined
               : JSON.stringify(toJsonValue(item.result) ?? null);
-    const rawText = errMsg ?? outText ?? collabOut ?? resStr;
-    if (rawText === undefined) return { isError: errMsg !== undefined };
+    const isError = explicitErr !== undefined || failedStatus;
+    const parts: string[] = [];
+    if (explicitErr) parts.push(explicitErr);
+    if (stderrText && !parts.includes(stderrText)) parts.push(stderrText);
+    const primaryBody = outText ?? collabOut ?? resStr;
+    if (primaryBody && !parts.includes(primaryBody)) parts.push(primaryBody);
+    const rawText =
+        parts.length > 0 ? parts.join("\n") : failedStatus ? `Tool ${status}` : undefined;
+    if (rawText === undefined) return { isError };
     const trunc = truncateOutputHeadTail(rawText, 16_000);
     return {
         output: trunc.text,
-        isError: errMsg !== undefined,
+        isError,
         ...(trunc.truncated ? { truncated: true } : {}),
         ...(trunc.artifactPath ? { artifactPath: trunc.artifactPath } : {}),
     };

@@ -61,10 +61,13 @@ export class ProjectedSync {
         const host = this.s.getThread(hostThreadId);
         if (!host) return;
         const live = this.liveRegistry.get(hostThreadId);
-        const caps = {
-            canInteract: Boolean(live?.handle?.interactNativeSubagent),
-            canInterrupt: Boolean(live?.handle?.interruptNativeSubagent),
-        };
+        const liveCaps = live?.handle
+            ? {
+                  canInteract: Boolean(live.handle.interactNativeSubagent),
+                  canInterrupt: Boolean(live.handle.interruptNativeSubagent),
+              }
+            : undefined;
+        const defaultCaps = liveCaps ?? { canInteract: false, canInterrupt: false };
         const now = this.s.nowIso();
         const nowMs = Date.parse(now);
         const nodes = topoSortSnapshots(rawNodes);
@@ -72,9 +75,14 @@ export class ProjectedSync {
         const byExt = new Map<string, Thread>();
         const byCall = new Map<string, Thread>();
         for (const t of this.s.listThreads(host.sessionId)) {
-            if (t.backing.kind !== "projected" || t.backing.hostThreadId !== hostThreadId) continue;
-            if (t.backing.externalId) byExt.set(t.backing.externalId, t);
-            else if (t.spawnedBy?.callId) byCall.set(t.spawnedBy.callId, t);
+            if (t.backing.kind !== "projected") continue;
+            // Match externalId across the whole session for this driver (unique index scope)
+            // so era handoffs never collide on (session_id, driver_instance_id, external_id).
+            if (t.backing.externalId && t.driverInstanceId === host.driverInstanceId) {
+                byExt.set(t.backing.externalId, t);
+            } else if (t.backing.hostThreadId === hostThreadId && t.spawnedBy?.callId) {
+                byCall.set(t.spawnedBy.callId, t);
+            }
         }
 
         this.s.commitTx("thread.projected_synced", () => {
@@ -97,8 +105,22 @@ export class ProjectedSync {
                         const agentType = node.agentType ?? existing.agentType;
                         const model = node.model ?? existing.model;
 
+                        const existingCaps =
+                            existing.backing.kind === "projected"
+                                ? existing.backing.capabilities
+                                : defaultCaps;
+                        const nextCaps = liveCaps ?? existingCaps;
+                        const hostChanged =
+                            existing.backing.kind === "projected" &&
+                            existing.backing.hostThreadId !== hostThreadId;
+                        const capsChanged =
+                            existingCaps.canInteract !== nextCaps.canInteract ||
+                            existingCaps.canInterrupt !== nextCaps.canInterrupt;
+
                         if (
                             !wasUnbound &&
+                            !hostChanged &&
+                            !capsChanged &&
                             existing.status === node.status &&
                             existing.activeTool === activeTool &&
                             existing.activeSince === timing.activeSince &&
@@ -114,31 +136,26 @@ export class ProjectedSync {
                             if (existing.spawnedBy?.callId)
                                 byCall.delete(existing.spawnedBy.callId);
                         }
-                        this.s.run(
-                            `UPDATE threads
-                             SET status = ?, backing_json = ?, external_id = ?, display_name = ?,
-                                 agent_type = ?, model = ?, active_tool = ?, active_since = ?,
-                                 elapsed_ms = ?, revision = ?, updated_at = ?
-                             WHERE id = ?`,
-                            node.status,
-                            JSON.stringify({
-                                kind: "projected",
-                                hostThreadId,
-                                externalId: node.externalId,
-                                capabilities: caps,
-                            }),
-                            node.externalId,
-                            displayName ?? null,
-                            agentType ?? null,
-                            model ?? null,
-                            activeTool ?? null,
-                            timing.activeSince ?? null,
-                            timing.elapsedMs,
-                            existing.revision + 1,
-                            now,
+                        const updated = this.s.patchThread(
                             existing.id,
-                        );
-                        const updated = this.s.getThread(existing.id)!;
+                            {
+                                status: node.status,
+                                backing: {
+                                    kind: "projected",
+                                    hostThreadId,
+                                    externalId: node.externalId,
+                                    capabilities: nextCaps,
+                                },
+                                externalId: node.externalId,
+                                displayName: displayName ?? null,
+                                agentType: agentType ?? null,
+                                model: model ?? null,
+                                activeTool: activeTool ?? null,
+                                activeSince: timing.activeSince ?? null,
+                                elapsedMs: timing.elapsedMs,
+                            },
+                            { now },
+                        )!;
                         byExt.set(node.externalId, updated);
                         changed.push(updated);
                     } else {
@@ -173,7 +190,7 @@ export class ProjectedSync {
                                     kind: "projected" as const,
                                     hostThreadId,
                                     externalId: node.externalId,
-                                    capabilities: caps,
+                                    capabilities: defaultCaps,
                                 },
                                 externalId: node.externalId,
                                 driverInstanceId: host.driverInstanceId,
@@ -195,7 +212,7 @@ export class ProjectedSync {
                         live.activeTurnId ?? "native",
                         node.callId,
                         node.displayName || node.agentType || "subagent",
-                        caps,
+                        defaultCaps,
                         now,
                     );
                     byCall.set(node.callId, created);
@@ -283,17 +300,24 @@ export class ProjectedSync {
             if (!cur || cur.backing.kind !== "projected" || cur.backing.externalId) return;
             const now = this.s.nowIso();
             this.s.commitTx("thread.updated", () => {
-                this.s.run(
-                    `UPDATE threads
-                     SET status = 'failed', active_since = NULL, active_tool = NULL,
-                         elapsed_ms = ?, revision = ?, updated_at = ?
-                     WHERE id = ? AND external_id IS NULL`,
-                    settleElapsedMs(cur.elapsedMs, cur.activeSince, Date.parse(now)),
-                    cur.revision + 1,
-                    now,
+                const latest = this.s.getThread(projectedThreadId);
+                if (!latest || latest.backing.kind !== "projected" || latest.backing.externalId) {
+                    return { result: latest, payload: null, skipPublish: true };
+                }
+                const updated = this.s.patchThread(
                     projectedThreadId,
-                );
-                const updated = this.s.getThread(projectedThreadId)!;
+                    {
+                        status: "failed",
+                        activeSince: null,
+                        activeTool: null,
+                        elapsedMs: settleElapsedMs(
+                            latest.elapsedMs,
+                            latest.activeSince,
+                            Date.parse(now),
+                        ),
+                    },
+                    { now },
+                )!;
                 return { result: updated, payload: { thread: updated } };
             });
             this.liveRegistry.syncKeepAwake();

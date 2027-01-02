@@ -26,6 +26,7 @@ import {
     type ThreadRole,
     type ThreadStatus,
     type ThreadTranscriptPage,
+    type ToolCallItem,
     type Turn,
     type UiRenderItem,
 } from "@portable-devshell/harness-contracts";
@@ -276,6 +277,7 @@ export class SessionDomain {
             countQueuedTurns: this.s.countQueuedTurns,
             countRunningProjectedChildren: this.s.countRunningProjectedChildren,
             countAllRunningProjected: this.s.countAllRunningProjected,
+            hasActiveListeningPorts: (live) => this.hasActivePortsForLiveThread(live),
             ...options.liveRegistryOptions,
         });
         this.projectedSync = new ProjectedSync(
@@ -345,13 +347,6 @@ export class SessionDomain {
     // ─── Session CRUD & Lifecycle ───────────────────────────────────────────────
 
     createSession(input: CreateSessionInput): SessionWithMainThread {
-        if (input.idempotencyKey) {
-            const cached = this.s.getIdempotentResult<SessionWithMainThread>(
-                input.idempotencyKey,
-                "sessions.create",
-            );
-            if (cached) return cached;
-        }
         const project = this.s.requireProject(input.projectId);
         const settings = this.s.readGlobalSettings();
         const d = project.defaults;
@@ -374,10 +369,17 @@ export class SessionDomain {
             settings?.defaultApprovalProfile ??
             "workspace-auto";
         const now = this.s.nowIso();
-        const sid = this.s.allocateUniqueSid();
-        const threadId = newId("thr");
 
         return this.s.commitTx("session.created", () => {
+            if (input.idempotencyKey) {
+                const cached = this.s.getIdempotentResult<SessionWithMainThread>(
+                    input.idempotencyKey,
+                    "sessions.create",
+                );
+                if (cached) return { result: cached, payload: null, skipPublish: true };
+            }
+            const sid = this.s.allocateUniqueSid();
+            const threadId = newId("thr");
             this.s.run(
                 `INSERT INTO sessions (id, project_id, active_thread_id, title, title_locked, lifecycle, revision, created_at, updated_at)
                  VALUES (?, ?, NULL, ?, ?, 'alive', 1, ?, ?)`,
@@ -450,20 +452,60 @@ export class SessionDomain {
     }
 
     renameSession(sessionId: string, title: string): Session {
-        const clean = title.trim();
-        if (!clean) throw new Error("Session title must not be empty");
+        return this.updateSession(sessionId, { title, titleLocked: true });
+    }
+
+    updateSession(
+        sessionId: string,
+        patch: { readonly title?: string; readonly titleLocked?: boolean },
+    ): Session {
+        const cleanTitle = patch.title !== undefined ? patch.title.trim() : undefined;
+        if (patch.title !== undefined && !cleanTitle) {
+            throw new Error("Session title must not be empty");
+        }
         const now = this.s.nowIso();
         return this.s.commitTx("session.updated", () => {
             const existing = this.s.requireSession(sessionId);
+            const nextTitle = cleanTitle ?? existing.title;
+            const nextLocked =
+                patch.titleLocked !== undefined
+                    ? patch.titleLocked
+                    : cleanTitle !== undefined
+                      ? true
+                      : Boolean(existing.titleLocked);
+            if (nextTitle === existing.title && nextLocked === Boolean(existing.titleLocked)) {
+                return { result: existing, payload: null, skipPublish: true };
+            }
             this.s.run(
-                "UPDATE sessions SET title = ?, title_locked = 1, revision = ?, updated_at = ? WHERE id = ?",
-                clean,
+                "UPDATE sessions SET title = ?, title_locked = ?, revision = ?, updated_at = ? WHERE id = ?",
+                nextTitle,
+                nextLocked ? 1 : 0,
                 existing.revision + 1,
                 now,
                 sessionId,
             );
             const updated = this.s.getSession(sessionId)!;
             return { result: updated, payload: { session: updated } };
+        });
+    }
+
+    async cancelPendingSwitch(sessionId: string): Promise<Session> {
+        const session = this.s.requireSession(sessionId);
+        if (!session.pendingSwitch) return session;
+        const main = session.activeThreadId ? this.s.getThread(session.activeThreadId) : undefined;
+        if (main) return this.switchDriver(sessionId, main.driverInstanceId);
+        const now = this.s.nowIso();
+        return this.s.commitTx("session.updated", () => {
+            const cur = this.s.requireSession(sessionId);
+            if (!cur.pendingSwitch) return { result: cur, payload: null, skipPublish: true };
+            this.s.run(
+                "UPDATE sessions SET pending_switch_json = NULL, revision = ?, updated_at = ? WHERE id = ?",
+                cur.revision + 1,
+                now,
+                sessionId,
+            );
+            const fresh = this.s.getSession(sessionId)!;
+            return { result: fresh, payload: { session: fresh } };
         });
     }
 
@@ -533,8 +575,18 @@ export class SessionDomain {
         });
     }
 
-    settleSession = (sessionId: string) =>
-        this.setSessionLifecycle(sessionId, "settled", "session.settled");
+    async settleSession(sessionId: string): Promise<Session> {
+        const settled = await this.setSessionLifecycle(sessionId, "settled", "session.settled", {
+            freezeThreads: true,
+        });
+        if (this.workspace) {
+            await this.workspace
+                .cleanupSessionWorktrees(sessionId, { force: true, deleteBranch: true })
+                .catch(() => {});
+        }
+        return settled;
+    }
+
     archiveSession = (sessionId: string) =>
         this.setSessionLifecycle(sessionId, "archived", "session.archived");
 
@@ -542,12 +594,28 @@ export class SessionDomain {
         const existing = this.s.getSession(sessionId);
         if (!existing) return false;
         await this.abortAndEvictSession(sessionId);
-        return this.s.commitTx("session.deleted", () => {
+        // Capture worktree IDs BEFORE deleting session rows (ON DELETE SET NULL clears session_id)
+        const capturedWorktreeIds = this.workspace
+            ? this.workspace.listWorktrees({ sessionId }).map((w) => w.id)
+            : [];
+        const deleted = this.s.commitTx("session.deleted", () => {
             const info = this.s.run("DELETE FROM sessions WHERE id = ?", sessionId);
             return info.changes === 0
                 ? { result: false, payload: null, skipPublish: true }
                 : { result: true, payload: { sessionId, projectId: existing.projectId } };
         });
+        if (deleted && this.workspace) {
+            for (const wtId of capturedWorktreeIds) {
+                await this.workspace
+                    .removeWorktree(wtId, {
+                        force: true,
+                        deleteBranch: true,
+                        skipIfProtected: true,
+                    })
+                    .catch(() => {});
+            }
+        }
+        return deleted;
     }
 
     async forkSession(
@@ -563,6 +631,10 @@ export class SessionDomain {
                 ?.handle?.fork?.(handoff.fromSeq)
                 .then((r) => r?.externalSessionId)
                 .catch(() => undefined);
+            // NEVER copy parent's externalSessionId (e.g. Codex concurrent writer crash)
+            if (forkedExtId && forkedExtId === sourceThread.backing.externalSessionId) {
+                forkedExtId = undefined;
+            }
         }
 
         const now = this.s.nowIso();
@@ -592,6 +664,7 @@ export class SessionDomain {
                     status: "idle" as const,
                     backing: inheritOwnedBacking(sourceThread, forkedExtId),
                     handoff,
+                    handoffPending: !forkedExtId,
                     driverInstanceId: driver.id,
                     driverKind: driver.kind,
                     model,
@@ -848,7 +921,11 @@ export class SessionDomain {
                 const thread = this.s.requireThread(threadId);
                 this.assertClearableThread(thread);
                 const live = this.liveRegistry.get(threadId);
-                if (live?.activeTurnId !== undefined || thread.status === "running") {
+                if (
+                    live?.activeTurnId !== undefined ||
+                    this.liveRegistry.getBusy(threadId) !== "idle" ||
+                    thread.status === "running"
+                ) {
                     throw new Error(`Thread "${threadId}" is busy; try clearing again`);
                 }
                 this.runner.clearTimerForThread(threadId);
@@ -889,28 +966,24 @@ export class SessionDomain {
                         thread.backing.kind === "owned"
                             ? inheritOwnedBacking(thread)
                             : thread.backing;
-                    this.s.run(
-                        `UPDATE threads
-                         SET status = 'idle',
-                             backing_json = ?,
-                             handoff_json = NULL,
-                             context_json = NULL,
-                             plan_steps_json = NULL,
-                             suggested_prompt = NULL,
-                             active_tool = NULL,
-                             usage_limit_reset_at = NULL,
-                             restart_note = NULL,
-                             active_since = NULL,
-                             elapsed_ms = 0,
-                             revision = ?,
-                             updated_at = ?
-                         WHERE id = ?`,
-                        JSON.stringify(nextBacking),
-                        thread.revision + 1,
-                        now,
+                    const fresh = this.s.patchThread(
                         threadId,
-                    );
-                    const fresh = this.s.requireThread(threadId);
+                        {
+                            status: "idle",
+                            backing: nextBacking,
+                            handoff: null,
+                            handoffPending: false,
+                            context: null,
+                            planSteps: null,
+                            suggestedPrompt: null,
+                            activeTool: null,
+                            usageLimitResetAt: null,
+                            restartNote: null,
+                            activeSince: null,
+                            elapsedMs: 0,
+                        },
+                        { now },
+                    )!;
                     events.push(ev("thread.cleared", { thread: fresh }));
                     return { result: fresh, events };
                 });
@@ -1039,16 +1112,23 @@ export class SessionDomain {
                         queued: steerRes.queued,
                     };
             }
-            const queuedTurn = this.s.enqueueTurn(target.id, input.prompt, input.attachments);
-            const result: SendMessageResult = {
-                sessionId: session.id,
-                threadId: target.id,
-                turn: queuedTurn,
-                queued: true,
-            };
-            if (input.idempotencyKey)
-                this.s.saveIdempotentResult(input.idempotencyKey, "threads.send", result);
-            return result;
+            return this.liveRegistry.threadMutex.run(
+                target.id,
+                async () =>
+                    this.s.enqueueTurnIdempotent<SendMessageResult>({
+                        threadId: target.id,
+                        prompt: input.prompt,
+                        attachments: input.attachments,
+                        idempotencyKey: input.idempotencyKey,
+                        idempotencyMethod: "threads.send",
+                        buildResult: (turn) => ({
+                            sessionId: session.id,
+                            threadId: target.id,
+                            turn,
+                            queued: true,
+                        }),
+                    }).result,
+            );
         }
 
         let eraHandoff: EraHandoffResult | undefined;
@@ -1139,13 +1219,9 @@ export class SessionDomain {
                 turnId,
             );
             if (steered) return steered;
-            this.s.run(
-                "UPDATE turns SET created_at = '1970-01-01T00:00:00.000Z' WHERE id = ?",
-                turnId,
-            );
             await this.abortThread(turn.threadId);
-            await this.runner.drainNextQueuedTurn(turn.threadId);
-            return { accepted: false, queued: true, turn: this.s.getTurn(turnId) ?? turn };
+            await this.runner.drainNextQueuedTurn(turn.threadId, turnId);
+            return { accepted: false, queued: false, turn: this.s.getTurn(turnId) ?? turn };
         }
         this.cancelQueuedTurn(turnId);
         return this.sendMessage(turn.threadId, {
@@ -1186,14 +1262,7 @@ export class SessionDomain {
         if (existing.model === clean) return existing;
         const now = this.s.nowIso();
         const updated = this.s.commitTx("thread.updated", () => {
-            this.s.run(
-                "UPDATE threads SET model = ?, revision = ?, updated_at = ? WHERE id = ?",
-                clean,
-                existing.revision + 1,
-                now,
-                threadId,
-            );
-            const t = this.s.getThread(threadId)!;
+            const t = this.s.patchThread(threadId, { model: clean }, { now })!;
             return { result: t, payload: { thread: t } };
         });
         const live = this.liveRegistry.get(threadId);
@@ -1215,14 +1284,11 @@ export class SessionDomain {
         if (existing.reasoningEffort === reasoningEffort) return existing;
         const now = this.s.nowIso();
         const updated = this.s.commitTx("thread.updated", () => {
-            this.s.run(
-                "UPDATE threads SET reasoning_effort = ?, revision = ?, updated_at = ? WHERE id = ?",
-                reasoningEffort ?? null,
-                existing.revision + 1,
-                now,
+            const t = this.s.patchThread(
                 threadId,
-            );
-            const t = this.s.getThread(threadId)!;
+                { reasoningEffort: reasoningEffort ?? null },
+                { now },
+            )!;
             return { result: t, payload: { thread: t } };
         });
         const live = this.liveRegistry.get(threadId);
@@ -1232,6 +1298,54 @@ export class SessionDomain {
                 .catch(() => {});
         }
         return updated;
+    }
+
+    async setThreadConfig(
+        threadId: string,
+        patch: {
+            readonly model?: string;
+            readonly reasoningEffort?: ReasoningEffort;
+            readonly approvalProfile?: ApprovalProfile;
+            readonly executionMode?: ExecutionMode;
+        },
+    ): Promise<Thread> {
+        let thread = this.s.requireThread(threadId);
+        if (patch.model) thread = await this.switchModel(threadId, patch.model);
+        if (patch.reasoningEffort) {
+            thread = await this.switchReasoning(threadId, patch.reasoningEffort);
+        }
+        if ((patch.approvalProfile || patch.executionMode) && thread.backing.kind === "owned") {
+            const now = this.s.nowIso();
+            thread = this.s.commitTx("thread.updated", () => {
+                const cur = this.s.requireThread(threadId);
+                if (cur.backing.kind !== "owned") {
+                    return { result: cur, payload: null, skipPublish: true };
+                }
+                const nextBacking = {
+                    ...cur.backing,
+                    ...(patch.approvalProfile ? { approvalProfile: patch.approvalProfile } : {}),
+                    ...(patch.executionMode ? { executionMode: patch.executionMode } : {}),
+                };
+                const fresh = this.s.patchThread(threadId, { backing: nextBacking }, { now })!;
+                return { result: fresh, payload: { thread: fresh } };
+            });
+            const live = this.liveRegistry.get(threadId);
+            if (live) {
+                this.mcpGateway.updateScope(
+                    live.mcpScope.scopeId,
+                    compactObject({
+                        approvalProfile: patch.approvalProfile,
+                        executionMode: patch.executionMode,
+                    }),
+                );
+                if (patch.approvalProfile) {
+                    await live.handle
+                        ?.setConfig?.({ approvalProfile: patch.approvalProfile })
+                        .catch(() => {});
+                }
+            }
+        }
+        return thread;
     }
 
     async switchDriver(
@@ -1380,13 +1494,12 @@ export class SessionDomain {
                 const nextStatus: ThreadStatus = this.liveRegistry.get(thread.id)?.activeTurnId
                     ? "running"
                     : "idle";
-                this.s.run(
-                    "UPDATE threads SET status = ?, updated_at = ? WHERE id = ?",
-                    nextStatus,
-                    now,
+                const updatedThread = this.s.patchThread(
                     thread.id,
-                );
-                events.push(ev("thread.updated", { thread: this.s.getThread(thread.id)! }));
+                    { status: nextStatus },
+                    { now, bumpRevision: false },
+                )!;
+                events.push(ev("thread.updated", { thread: updatedThread }));
             }
             return { result: fresh, events };
         });
@@ -1552,13 +1665,63 @@ export class SessionDomain {
         readonly path: string;
         readonly interrupted: boolean;
     }> {
+        const caller = this.s.requireThread(callerThreadId);
         const target = this.resolveTargetThread(callerThreadId, targetRef);
+        if (target.id === caller.id) {
+            throw new Error("Cannot interrupt self");
+        }
+        const all = this.s.listThreads(caller.sessionId);
+        const byId = new Map(all.map((t) => [t.id, t] as const));
+        let cur: Thread | undefined = caller;
+        const visited = new Set<string>();
+        while (cur?.parentThreadId && !visited.has(cur.parentThreadId)) {
+            visited.add(cur.parentThreadId);
+            if (cur.parentThreadId === target.id) {
+                throw new Error(`Cannot interrupt ancestor thread "${target.id}"`);
+            }
+            cur = byId.get(cur.parentThreadId);
+        }
+        if (caller.role === "subagent" && target.role === "main") {
+            throw new Error(`Subagent cannot interrupt main thread "${target.id}"`);
+        }
         await this.abortThread(target.id);
         return {
             threadId: target.id,
             path: this.s.resolveThreadPath(target.id),
             interrupted: true,
         };
+    }
+
+    cancelAllPendingInteractions(): number {
+        for (const tid of this.liveRegistry.listLiveThreadIds()) {
+            this.liveRegistry.get(tid)?.cancelAllPendingInteractions();
+        }
+        const now = this.s.nowIso();
+        return this.s.commitEvents(() => {
+            const pending = this.s.all<{ id: string; thread_id: string }>(
+                "SELECT id, thread_id FROM interactions WHERE status = 'pending'",
+            );
+            if (pending.length === 0) return { result: 0, events: [] };
+            this.s.run(
+                "UPDATE interactions SET status = 'cancelled', updated_at = ? WHERE status = 'pending'",
+                now,
+            );
+            const events: DomainEventSpec[] = pending.map((r) => ({
+                topic: "session",
+                kind: "interaction.cancelled",
+                payload: { interactionId: r.id, threadId: r.thread_id },
+            }));
+            for (const threadId of new Set(pending.map((r) => r.thread_id))) {
+                const thread = this.s.getThread(threadId);
+                if (!thread || thread.status !== "waiting") continue;
+                const nextStatus: ThreadStatus = this.liveRegistry.get(threadId)?.activeTurnId
+                    ? "running"
+                    : "idle";
+                const fresh = this.s.patchThread(threadId, { status: nextStatus }, { now });
+                if (fresh) events.push(ev("thread.updated", { thread: fresh }));
+            }
+            return { result: pending.length, events };
+        });
     }
 
     renderUi(threadId: string, spec: JsonObject, title?: string): UiRenderItem {
@@ -1596,6 +1759,30 @@ export class SessionDomain {
                     r.id,
                 );
             }
+            // Mark orphaned running tool_call items as cancelled so ContextHandoff never truncates
+            const orphanToolCalls = this.s.all<{ id: string; payload_json: string }>(
+                "SELECT id, payload_json FROM items WHERE kind = 'tool_call' AND json_extract(payload_json, '$.status') = 'running'",
+            );
+            for (const r of orphanToolCalls) {
+                const tc = JSON.parse(r.payload_json) as ToolCallItem;
+                const updatedTc: ToolCallItem = { ...tc, status: "cancelled" };
+                this.s.run(
+                    "UPDATE items SET payload_json = ? WHERE id = ?",
+                    JSON.stringify(updatedTc),
+                    r.id,
+                );
+            }
+            // Fail stranded queued turns (except threads awaiting scheduled usage-limit auto-resume)
+            this.s.run(
+                `UPDATE turns SET state = 'failed', error = ?, completed_at = ?
+                 WHERE state = 'queued'
+                   AND thread_id NOT IN (
+                       SELECT id FROM threads
+                       WHERE usage_limit_auto_resume = 1 AND usage_limit_reset_at IS NOT NULL
+                   )`,
+                "Interrupted by daemon restart",
+                now,
+            );
             const staleThreads = this.s.all<{ id: string }>(
                 "SELECT id FROM threads WHERE status IN ('running', 'waiting')",
             );
@@ -1603,17 +1790,16 @@ export class SessionDomain {
                 const t = this.s.getThread(r.id)!;
                 const nextStatus: ThreadStatus =
                     t.backing.kind === "projected" && !t.backing.externalId ? "failed" : "idle";
-                this.s.run(
-                    `UPDATE threads
-                     SET status = ?, active_since = NULL, active_tool = NULL, elapsed_ms = ?,
-                         restart_note = ?, revision = ?, updated_at = ?
-                     WHERE id = ?`,
-                    nextStatus,
-                    settleElapsedMs(t.elapsedMs, t.activeSince, nowMs),
-                    "Interrupted by daemon restart",
-                    t.revision + 1,
-                    now,
+                this.s.patchThread(
                     t.id,
+                    {
+                        status: nextStatus,
+                        activeSince: null,
+                        activeTool: null,
+                        elapsedMs: settleElapsedMs(t.elapsedMs, t.activeSince, nowMs),
+                        restartNote: "Interrupted by daemon restart",
+                    },
+                    { now },
                 );
             }
             const cancelled = this.s.run(
@@ -1694,12 +1880,31 @@ export class SessionDomain {
         sessionId: string,
         lifecycle: SessionLifecycle,
         eventKind: string,
+        opts: { readonly freezeThreads?: boolean } = {},
     ): Promise<Session> {
         this.s.requireSession(sessionId);
         await this.abortAndEvictSession(sessionId);
         const now = this.s.nowIso();
-        return this.s.commitTx(eventKind, () => {
+        const nowMs = Date.parse(now);
+        return this.s.commitEvents(() => {
             const existing = this.s.requireSession(sessionId);
+            const events: DomainEventSpec[] = [];
+            if (opts.freezeThreads) {
+                for (const t of this.s.listThreads(sessionId)) {
+                    if (t.status === "frozen" || t.status === "terminated") continue;
+                    const frozen = this.s.patchThread(
+                        t.id,
+                        {
+                            status: "frozen",
+                            activeSince: null,
+                            activeTool: null,
+                            elapsedMs: settleElapsedMs(t.elapsedMs, t.activeSince, nowMs),
+                        },
+                        { now },
+                    );
+                    if (frozen) events.push(ev("thread.updated", { thread: frozen }));
+                }
+            }
             this.s.run(
                 "UPDATE sessions SET lifecycle = ?, revision = ?, updated_at = ? WHERE id = ?",
                 lifecycle,
@@ -1708,7 +1913,8 @@ export class SessionDomain {
                 sessionId,
             );
             const updated = this.s.getSession(sessionId)!;
-            return { result: updated, payload: { session: updated } };
+            events.push(ev(eventKind, { session: updated }));
+            return { result: updated, events };
         });
     }
 
@@ -1769,23 +1975,34 @@ export class SessionDomain {
     private resolveTargetThread(callerThreadId: string, targetRef: string): Thread {
         const caller = this.s.requireThread(callerThreadId);
         const session = this.s.requireSession(caller.sessionId);
+        const assertSameSession = (candidate: Thread): Thread => {
+            if (candidate.sessionId !== caller.sessionId) {
+                throw new Error(
+                    `Access denied: target thread "${targetRef}" belongs to another session`,
+                );
+            }
+            return candidate;
+        };
         const trimmed = targetRef.trim();
         if (!trimmed || trimmed === "." || trimmed === "self") return caller;
         if (trimmed === "parent" || trimmed === "..") {
             if (!caller.parentThreadId)
                 throw new Error(`Thread "${caller.id}" has no parent thread`);
             const parent = this.s.requireThread(caller.parentThreadId);
-            return parent.status === "frozen" && session.activeThreadId
-                ? (this.s.getThread(session.activeThreadId) ?? parent)
-                : parent;
+            return assertSameSession(
+                parent.status === "frozen" && session.activeThreadId
+                    ? (this.s.getThread(session.activeThreadId) ?? parent)
+                    : parent,
+            );
         }
         if (trimmed === "main") {
             if (!session.activeThreadId)
                 throw new Error(`Session "${session.id}" has no active main thread`);
-            return this.s.requireThread(session.activeThreadId);
+            return assertSameSession(this.s.requireThread(session.activeThreadId));
         }
         const byId = this.s.getThread(trimmed);
         if (byId) {
+            assertSameSession(byId);
             if (byId.status === "frozen" && byId.role === "main" && session.activeThreadId) {
                 const active = this.s.getThread(session.activeThreadId);
                 if (active?.sessionId === byId.sessionId) return active;
@@ -1801,8 +2018,43 @@ export class SessionDomain {
         const resolvedId = resolvedPath
             ? this.store.resolvePathToThreadId(resolvedPath)
             : undefined;
-        if (resolvedId) return this.s.requireThread(resolvedId);
+        if (resolvedId) return assertSameSession(this.s.requireThread(resolvedId));
         throw new Error(`Unable to resolve agent target "${targetRef}" from "${callerPath}"`);
+    }
+
+    private async hasActivePortsForLiveThread(live: LiveThread): Promise<boolean> {
+        if (!this.workspace) return false;
+        const pids = new Set<number>(this.workspace.tasks.getRunningPids(live.sessionId));
+        const h = live.handle as Record<string, unknown> | undefined;
+        if (h) {
+            const directPid = h.pid;
+            const proc =
+                (h.child as Record<string, unknown> | undefined) ??
+                ((h.rpc as Record<string, unknown> | undefined)?.child as
+                    Record<string, unknown> | undefined);
+            const pid =
+                typeof directPid === "number" && Number.isInteger(directPid) && directPid > 0
+                    ? directPid
+                    : typeof proc?.pid === "number" &&
+                        Number.isInteger(proc.pid) &&
+                        proc.pid > 0 &&
+                        proc.exitCode == null &&
+                        proc.signalCode == null
+                      ? proc.pid
+                      : undefined;
+            if (pid !== undefined) pids.add(pid);
+        }
+        if (pids.size === 0) return false;
+        const thread = this.s.getThread(live.threadId);
+        const project = this.s.getProject(live.projectId);
+        if (!project) return false;
+        const target = compactObject({
+            instance: project.instance,
+            path: thread?.workspaceOverride?.path ?? project.path,
+            attachedEnvironments: project.attachedEnvironments,
+        }) as { instance: string; path: string };
+        const ports = await this.workspace.listPorts(target, { pids: [...pids] }).catch(() => []);
+        return ports.length > 0;
     }
 
     private async maybeWakeLiveParent(childThreadId: string): Promise<void> {
@@ -1853,17 +2105,17 @@ export class SessionDomain {
                 now,
                 now,
             );
-            this.s.run(
-                "UPDATE threads SET status = 'waiting', updated_at = ? WHERE id = ?",
-                now,
+            const waitingThread = this.s.patchThread(
                 threadId,
-            );
+                { status: "waiting" },
+                { now, bumpRevision: false },
+            )!;
             const created = this.s.requireInteraction(interactionId);
             return {
                 result: created,
                 events: [
                     ev("interaction.created", { interaction: created }),
-                    ev("thread.updated", { thread: this.s.getThread(threadId)! }),
+                    ev("thread.updated", { thread: waitingThread }),
                 ],
             };
         });

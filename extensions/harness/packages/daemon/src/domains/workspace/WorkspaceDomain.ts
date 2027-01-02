@@ -18,7 +18,9 @@ import type {
 import type { ChangeBus, Store } from "../../base/index.js";
 import {
     createWorkspaceCheckpoint,
+    diffWorkspaceCheckpoints,
     listWorkspaceCheckpoints,
+    pruneWorkspaceCheckpoints,
     restoreWorkspaceCheckpoint,
 } from "./Checkpoint.js";
 import {
@@ -44,7 +46,12 @@ import {
     switchGitBranch,
     unstageGitFiles,
 } from "./Git.js";
-import { execWorkspaceScript, loadRepoHarnessConfig, runLifecycleHooks } from "./Hooks.js";
+import {
+    execWorkspaceScript,
+    listTrustedHooks,
+    revokeTrustedHook,
+    trustHookCommand,
+} from "./Hooks.js";
 import { PortDiscoveryCache, type ListPortsOptions } from "./Ports.js";
 import { WorkspaceTaskManager } from "./Tasks.js";
 import type {
@@ -164,9 +171,6 @@ export class WorkspaceDomain {
         this.worktrees.createWorktree(input);
     listWorktrees = (filter?: Parameters<WorktreeManager["listWorktrees"]>[0]): WorktreeInfo[] =>
         this.worktrees.listWorktrees(filter);
-    getWorktree = (idOrPath: string) => this.worktrees.getWorktree(idOrPath);
-    registerWorktree = (info: Parameters<WorktreeManager["registerWorktree"]>[0]) =>
-        this.worktrees.registerWorktree(info);
     removeWorktree = (idOrPath: string, opts?: RemoveWorktreeOptions) =>
         this.worktrees.removeWorktree(idOrPath, opts);
 
@@ -179,14 +183,22 @@ export class WorkspaceDomain {
         listWorkspaceCheckpoints(this.pool, t, opts);
     restoreCheckpoint = (t: WorkspaceTarget, ref: string, opts?: WorkspaceCallOptions) =>
         restoreWorkspaceCheckpoint(this.pool, t, ref, opts);
+    pruneCheckpoints = (
+        t: WorkspaceTarget,
+        opts?: Parameters<typeof pruneWorkspaceCheckpoints>[2],
+    ) => pruneWorkspaceCheckpoints(this.pool, t, opts);
+    diffCheckpoints = (
+        t: WorkspaceTarget,
+        fromRef: string,
+        toRef: string,
+        opts?: WorkspaceCallOptions,
+    ) => diffWorkspaceCheckpoints(this.pool, t, fromRef, toRef, opts);
 
-    // Lifecycle hooks, scripts & edge terminal
-    loadRepoConfig = (t: WorkspaceTarget, opts?: WorkspaceCallOptions) =>
-        loadRepoHarnessConfig(this.pool, t, opts);
-    runSetupHooks = (t: WorkspaceTarget, opts?: Parameters<typeof runLifecycleHooks>[3]) =>
-        runLifecycleHooks(this.pool, t, "setup", opts);
-    runTeardownHooks = (t: WorkspaceTarget, opts?: Parameters<typeof runLifecycleHooks>[3]) =>
-        runLifecycleHooks(this.pool, t, "teardown", opts);
+    // Hook trust, scripts & edge terminal
+    trustHook = (projectPath: string, hookName: string, command: string) =>
+        trustHookCommand(this.store, projectPath, hookName, command);
+    revokeTrustedHook = (digest: string) => revokeTrustedHook(this.store, digest);
+    listTrustedHooks = () => listTrustedHooks(this.store);
     execScript = (
         target: WorkspaceTarget,
         command: string,
@@ -341,6 +353,7 @@ export class WorkspaceDomain {
         for (const wt of this.listWorktrees({ sessionId })) {
             results.push(
                 await this.removeWorktree(wt.id, {
+                    deleteBranch: true,
                     ...options,
                     callerSessionId: sessionId,
                     skipIfProtected: true,
@@ -350,16 +363,17 @@ export class WorkspaceDomain {
         return results;
     }
 
-    async cleanupThreadWorktrees(
-        threadId: string,
+    async cleanupProjectWorktrees(
+        projectId: string,
         options: Pick<RemoveWorktreeOptions, "force" | "deleteBranch" | "signal" | "env"> = {},
     ): Promise<RemoveWorktreeResult[]> {
         const results: RemoveWorktreeResult[] = [];
-        for (const wt of this.listWorktrees({ threadId })) {
+        for (const wt of this.listWorktrees({ projectId })) {
             results.push(
                 await this.removeWorktree(wt.id, {
+                    force: true,
+                    deleteBranch: true,
                     ...options,
-                    callerThreadId: threadId,
                     skipIfProtected: true,
                 }),
             );

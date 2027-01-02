@@ -132,12 +132,7 @@ export function resolveApiKey(
     const protocol = resolveNativeProtocol(config);
     if (protocol === "anthropic") return get("ANTHROPIC_API_KEY");
     if (protocol === "google-gemini") return get("GEMINI_API_KEY") ?? get("GOOGLE_API_KEY");
-    const openAiKey = get("OPENAI_API_KEY");
-    if (openAiKey) return openAiKey;
-    const base = config.apiBaseUrl?.trim().replace(/\/+$/u, "");
-    const aromaticBase = env.AROMATIC_BASE_URL?.trim().replace(/\/+$/u, "");
-    if (base && aromaticBase && base === aromaticBase) return get("AROMATIC_API_KEY");
-    return undefined;
+    return get("OPENAI_API_KEY");
 }
 
 export function makeToolCallChunk(

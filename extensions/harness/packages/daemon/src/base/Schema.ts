@@ -2,8 +2,8 @@ export const SCHEMA_VERSION = 3;
 
 export const V2_SCHEMA_SQL = `
 PRAGMA foreign_keys = ON;
-PRAGMA journal_mode = WAL;
 PRAGMA busy_timeout = 5000;
+PRAGMA journal_mode = WAL;
 
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
@@ -39,6 +39,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     updated_at TEXT NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_sessions_project_updated
+    ON sessions (project_id, updated_at DESC);
+
 CREATE TABLE IF NOT EXISTS threads (
     id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -53,6 +56,7 @@ CREATE TABLE IF NOT EXISTS threads (
     backing_json TEXT NOT NULL,
     external_id TEXT,
     handoff_json TEXT,
+    handoff_pending INTEGER NOT NULL DEFAULT 0,
     driver_instance_id TEXT NOT NULL,
     driver_kind TEXT NOT NULL CHECK (driver_kind IN ('agy', 'opencode', 'pi', 'codex', 'claude', 'native')),
     model TEXT,
@@ -83,6 +87,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_threads_projected_ext
 CREATE INDEX IF NOT EXISTS idx_threads_session_created
     ON threads (session_id, created_at ASC);
 
+CREATE INDEX IF NOT EXISTS idx_threads_parent
+    ON threads (parent_thread_id);
+
 CREATE TABLE IF NOT EXISTS turns (
     id TEXT PRIMARY KEY,
     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
@@ -112,9 +119,6 @@ CREATE TABLE IF NOT EXISTS items (
     created_at TEXT NOT NULL,
     UNIQUE (thread_id, seq)
 );
-
-CREATE INDEX IF NOT EXISTS idx_items_thread_seq
-    ON items (thread_id, seq ASC);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
     text,
@@ -154,6 +158,9 @@ CREATE TABLE IF NOT EXISTS interactions (
 
 CREATE INDEX IF NOT EXISTS idx_interactions_status
     ON interactions (status, thread_id);
+
+CREATE INDEX IF NOT EXISTS idx_interactions_thread_status
+    ON interactions (thread_id, status);
 
 CREATE TABLE IF NOT EXISTS idempotency_keys (
     key TEXT PRIMARY KEY,
@@ -199,6 +206,20 @@ CREATE TABLE IF NOT EXISTS worktrees (
     created_at TEXT NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_worktrees_project
+    ON worktrees (project_id);
+
+CREATE INDEX IF NOT EXISTS idx_worktrees_session
+    ON worktrees (session_id);
+
+CREATE TABLE IF NOT EXISTS trusted_hooks (
+    digest TEXT PRIMARY KEY,
+    project_path TEXT NOT NULL,
+    hook_name TEXT NOT NULL,
+    command TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS memories (
     id TEXT PRIMARY KEY,
     scope TEXT NOT NULL CHECK (scope IN ('global', 'project', 'session', 'thread')),
@@ -213,6 +234,12 @@ CREATE TABLE IF NOT EXISTS memories (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_memories_project_scope
+    ON memories (project_id, scope);
+
+CREATE INDEX IF NOT EXISTS idx_memories_session_scope
+    ON memories (session_id, scope);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
     title,
@@ -325,6 +352,9 @@ CREATE TABLE IF NOT EXISTS triggers (
     updated_at TEXT NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_triggers_session
+    ON triggers (session_id);
+
 CREATE TABLE IF NOT EXISTS bots (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -358,4 +388,7 @@ CREATE TABLE IF NOT EXISTS channel_bindings (
     created_at TEXT NOT NULL,
     UNIQUE (bot_id, external_chat_id)
 );
+
+CREATE INDEX IF NOT EXISTS idx_channel_bindings_session
+    ON channel_bindings (session_id);
 `;

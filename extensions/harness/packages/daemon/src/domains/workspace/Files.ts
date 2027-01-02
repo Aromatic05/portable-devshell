@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+    chmod,
     mkdir,
     readdir,
     readFile as fsReadFile,
@@ -23,6 +24,8 @@ import type {
     WorkspaceFileEntry,
 } from "@portable-devshell/harness-contracts";
 
+import { truncateUtf8Bytes } from "../../base/index.js";
+
 import type {
     FileSearchHit,
     ListDirsInput,
@@ -33,6 +36,16 @@ import type {
 
 const DEFAULT_MAX_READ_BYTES = 1024 * 1024;
 const DEFAULT_MAX_SEARCH_RESULTS = 200;
+const REMOTE_WRITE_CHUNK_BYTES = 48 * 1024;
+
+function isEscapingRelativePath(rel: string, isLocal: boolean): boolean {
+    return (
+        rel === ".." ||
+        rel.startsWith("../") ||
+        rel.startsWith("..\\") ||
+        (isLocal ? isAbsolute(rel) : rel.startsWith("/"))
+    );
+}
 
 export function toExecTarget(target: WorkspaceTarget): ExecTarget {
     return { instance: target.instance, workspace: target.path };
@@ -61,7 +74,7 @@ export function resolveTargetPath(isLocal: boolean, root: string, targetPath?: s
           ? posix.normalize(targetPath)
           : posix.normalize(posix.join(absRoot, targetPath));
     const rel = isLocal ? relative(absRoot, candidate) : posix.relative(absRoot, candidate);
-    if (rel.startsWith("..") || (isLocal ? isAbsolute(rel) : rel.startsWith("/"))) {
+    if (isEscapingRelativePath(rel, isLocal)) {
         throw new Error(`Path "${targetPath}" escapes workspace root "${absRoot}".`);
     }
     return candidate;
@@ -73,13 +86,25 @@ async function assertRealPathInside(
     allowMissingLeaf = false,
 ): Promise<void> {
     const realRoot = await realpath(absRoot).catch(() => absRoot);
-    const realTarget = await realpath(absPath).catch(async () => {
-        if (!allowMissingLeaf) return undefined;
-        return realpath(dirname(absPath)).catch(() => undefined);
-    });
+    let realTarget = await realpath(absPath).catch(() => undefined);
+    if (!realTarget) {
+        if (!allowMissingLeaf) return;
+        // Walk up ancestors until we find an existing directory/symlink to verify containment
+        let cur = dirname(absPath);
+        while (true) {
+            const resolved = await realpath(cur).catch(() => undefined);
+            if (resolved) {
+                realTarget = resolved;
+                break;
+            }
+            const parent = dirname(cur);
+            if (parent === cur) break;
+            cur = parent;
+        }
+    }
     if (!realTarget) return;
     const rel = relative(realRoot, realTarget);
-    if (rel.startsWith("..") || isAbsolute(rel)) {
+    if (isEscapingRelativePath(rel, true)) {
         throw new Error(`Path "${absPath}" escapes workspace root "${absRoot}" via symlink.`);
     }
 }
@@ -346,12 +371,12 @@ export async function readWorkspaceFile(
         const absPath = resolveTargetPath(true, absRoot, filePath);
         await assertRealPathInside(absRoot, absPath);
         const raw = await fsReadFile(absPath);
-        const truncated = raw.byteLength > maxBytes;
+        const truncatedRes = truncateUtf8Bytes(raw.toString("utf8"), maxBytes);
         return {
             path: relative(absRoot, absPath).split("\\").join("/"),
-            content: (truncated ? raw.subarray(0, maxBytes) : raw).toString("utf8"),
+            content: truncatedRes.text,
             size: raw.byteLength,
-            ...(truncated ? { truncated: true } : {}),
+            ...(truncatedRes.truncated ? { truncated: true } : {}),
         };
     }
 
@@ -370,14 +395,13 @@ export async function readWorkspaceFile(
         options.signal,
     );
     const parsed = parseRemoteFileRead(res.structured, res.text, res.isError === true);
-    const buf = Buffer.from(parsed.content, "utf8");
-    const truncated = parsed.truncated || buf.byteLength > maxBytes;
+    const totalBytes = Buffer.byteLength(parsed.content, "utf8");
+    const truncatedRes = truncateUtf8Bytes(parsed.content, maxBytes);
     return {
         path: relPath,
-        content:
-            buf.byteLength > maxBytes ? buf.subarray(0, maxBytes).toString("utf8") : parsed.content,
-        size: buf.byteLength,
-        ...(truncated ? { truncated: true } : {}),
+        content: truncatedRes.text,
+        size: totalBytes,
+        ...(parsed.truncated || truncatedRes.truncated ? { truncated: true } : {}),
     };
 }
 
@@ -389,16 +413,28 @@ export async function writeWorkspaceFile(
     options: WorkspaceCallOptions & { createParents?: boolean } = {},
 ): Promise<{ readonly path: string; readonly bytes: number }> {
     const createParents = options.createParents ?? true;
-    const bytes = Buffer.byteLength(content, "utf8");
+    const rawBuf = Buffer.from(content, "utf8");
+    const bytes = rawBuf.byteLength;
 
     if (pool.isLocalInstance(target.instance)) {
         const absRoot = resolve(target.path);
         const absPath = resolveTargetPath(true, absRoot, filePath);
         await assertRealPathInside(absRoot, absPath, true);
+        const existingMode = await stat(absPath)
+            .then((s) => s.mode & 0o777)
+            .catch(() => undefined);
         const parent = dirname(absPath);
         if (createParents) await mkdir(parent, { recursive: true });
+        await assertRealPathInside(absRoot, parent);
         const tmpPath = join(parent, `.harness-tmp-${randomUUID()}`);
-        await fsWriteFile(tmpPath, content, "utf8");
+        await fsWriteFile(
+            tmpPath,
+            rawBuf,
+            existingMode !== undefined ? { mode: existingMode } : undefined,
+        );
+        if (existingMode !== undefined) {
+            await chmod(tmpPath, existingMode).catch(() => undefined);
+        }
         await rename(tmpPath, absPath);
         return { path: relative(absRoot, absPath).split("\\").join("/"), bytes };
     }
@@ -407,22 +443,53 @@ export async function writeWorkspaceFile(
     const relPath = posix.relative(posix.normalize(target.path), remoteAbs);
     const parent = posix.dirname(remoteAbs);
     const tmpPath = `${parent}/.harness-tmp-${randomUUID()}`;
-    const b64 = Buffer.from(content, "utf8").toString("base64");
-    const script = [
-        ...(createParents ? [`mkdir -p -- ${shellQuoteArg(parent)}`] : []),
-        `printf %s ${shellQuoteArg(b64)} | base64 -d > ${shellQuoteArg(tmpPath)}`,
-        `mv -f -- ${shellQuoteArg(tmpPath)} ${shellQuoteArg(remoteAbs)}`,
-    ].join(" && ");
-
-    const execRes = await pool.execCommand(toExecTarget(target), script, {
+    const execOpts = {
         cwd: target.path,
         env: mergeTargetEnv(target, options.env),
         signal: options.signal,
         timeoutMs: options.timeoutMs,
-    });
-    if (execRes.exitCode !== 0) {
+    };
+
+    const runStep = async (cmd: string) => {
+        const res = await pool.execCommand(toExecTarget(target), cmd, execOpts);
+        if (res.exitCode !== 0) {
+            throw new Error(res.stderr.trim() || res.stdout.trim() || `exit ${res.exitCode}`);
+        }
+    };
+
+    try {
+        await runStep(
+            [
+                ...(createParents ? [`mkdir -p -- ${shellQuoteArg(parent)}`] : []),
+                `: > ${shellQuoteArg(tmpPath)}`,
+            ].join(" && "),
+        );
+
+        // Write in bounded chunks to avoid Linux ARG_MAX (E2BIG) on large files
+        for (let offset = 0; offset < rawBuf.byteLength; offset += REMOTE_WRITE_CHUNK_BYTES) {
+            const b64 = rawBuf
+                .subarray(offset, Math.min(offset + REMOTE_WRITE_CHUNK_BYTES, rawBuf.byteLength))
+                .toString("base64");
+            await runStep(
+                `printf %s ${shellQuoteArg(b64)} | base64 -d >> ${shellQuoteArg(tmpPath)}`,
+            );
+        }
+
+        await runStep(
+            [
+                `if [ -e ${shellQuoteArg(remoteAbs)} ]; then chmod --reference=${shellQuoteArg(remoteAbs)} ${shellQuoteArg(tmpPath)} 2>/dev/null || true; fi`,
+                `mv -f -- ${shellQuoteArg(tmpPath)} ${shellQuoteArg(remoteAbs)}`,
+            ].join(" && "),
+        );
+    } catch (error) {
+        await pool
+            .execCommand(toExecTarget(target), ["rm", "-f", "--", tmpPath], {
+                cwd: target.path,
+                env: mergeTargetEnv(target, options.env),
+            })
+            .catch(() => undefined);
         throw new Error(
-            `Failed to write remote file "${relPath}": ${execRes.stderr.trim() || execRes.stdout.trim() || `exit ${execRes.exitCode}`}`,
+            `Failed to write remote file "${relPath}": ${error instanceof Error ? error.message : String(error)}`,
         );
     }
     return { path: relPath, bytes };

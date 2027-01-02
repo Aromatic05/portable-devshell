@@ -282,6 +282,16 @@ export class MemoryDomain {
     }
 
     search(query: string, opts: SearchDomainMemoriesOptions = {}): MemoryEntry[] {
+        if (!opts.visibleTo && !opts.scope && (opts.projectId || opts.sessionId || opts.threadId)) {
+            return this.store.searchMemories(query, {
+                ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
+                visibleTo: {
+                    ...(opts.projectId ? { projectId: opts.projectId } : {}),
+                    ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
+                    ...(opts.threadId ? { threadId: opts.threadId } : {}),
+                },
+            });
+        }
         return this.store.searchMemories(query, opts);
     }
 

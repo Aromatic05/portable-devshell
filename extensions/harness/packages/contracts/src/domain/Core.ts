@@ -150,6 +150,7 @@ export interface Thread {
     readonly status: ThreadStatus;
     readonly backing: ThreadBacking;
     readonly handoff?: ContextHandoff;
+    readonly handoffPending?: boolean;
 
     readonly driverInstanceId: string;
     readonly driverKind: DriverKind;

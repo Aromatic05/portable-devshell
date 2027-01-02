@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 
 import {
     compactObject,
@@ -26,6 +27,9 @@ import {
 
 const MCP_PROTOCOL_VERSION = "2025-03-26";
 const SERVER_INFO = { name: "devshell-harness", version: "2.0.0" } as const;
+const MAX_MCP_BODY_BYTES = 16 * 1024 * 1024;
+
+export type DynamicToolsRefresher = (scope: McpScope, signal?: AbortSignal) => Promise<void>;
 
 export type PermissionRuleResolver = (scope: McpScope) => readonly PermissionRule[];
 
@@ -39,6 +43,7 @@ export interface McpGatewayOptions {
     readonly registry: ToolRegistry;
     readonly resolvePermissionRules?: PermissionRuleResolver;
     readonly requestInteraction?: McpInteractionRequester;
+    readonly refreshDynamicTools?: DynamicToolsRefresher;
     readonly bridgeBaseUrl?: string;
     readonly maxOutputChars?: number;
     readonly artifactDir?: string;
@@ -94,6 +99,23 @@ function collectPathStrings(value: unknown, out: string[]): void {
     }
 }
 
+function resolveRealAncestor(targetPath: string): string {
+    const abs = resolve(targetPath);
+    let current = abs;
+    const tail: string[] = [];
+    while (true) {
+        try {
+            const real = realpathSync(current);
+            return tail.length > 0 ? join(real, ...tail.reverse()) : real;
+        } catch {
+            const parent = dirname(current);
+            if (parent === current) return abs;
+            tail.push(basename(current));
+            current = parent;
+        }
+    }
+}
+
 function isPathOutsideWorkspace(workspacePath: string | undefined, input: JsonValue): boolean {
     if (!workspacePath || !isObjectRecord(input)) return false;
     const candidates: string[] = [];
@@ -101,11 +123,21 @@ function isPathOutsideWorkspace(workspacePath: string | undefined, input: JsonVa
         collectPathStrings(input[key], candidates);
     }
     if (candidates.length === 0) return false;
-    const ws = resolve(workspacePath);
+    const ws = resolveRealAncestor(workspacePath);
     return candidates.some((raw) => {
-        const target = resolve(ws, raw);
+        const target = resolveRealAncestor(resolve(ws, raw));
         return target !== ws && !target.startsWith(`${ws}${sep}`);
     });
+}
+
+function isRemoteDevShellCall(toolName: string, scope: McpScope, input: JsonValue): boolean {
+    if (!toolName.toLowerCase().startsWith("ds_")) return false;
+    if (scope.isRemotePrimaryWorkspace) return true;
+    if (isObjectRecord(input) && typeof input.instance === "string") {
+        const inst = input.instance.trim().toLowerCase();
+        if (inst && inst !== "local") return true;
+    }
+    return false;
 }
 
 function signatureOfListing(listing: ScopeToolListing): string {
@@ -161,6 +193,7 @@ export class McpGateway {
     private resolvePermissionRules: PermissionRuleResolver;
     private hasCustomPermissionResolver: boolean;
     private requestInteraction?: McpInteractionRequester;
+    private refreshDynamicToolsFn?: DynamicToolsRefresher;
     private bridgeBaseUrl: string;
     private readonly maxOutputChars: number;
     private readonly artifactDir?: string;
@@ -175,6 +208,7 @@ export class McpGateway {
         this.hasCustomPermissionResolver = options.resolvePermissionRules !== undefined;
         this.resolvePermissionRules = options.resolvePermissionRules ?? (() => []);
         this.requestInteraction = options.requestInteraction;
+        this.refreshDynamicToolsFn = options.refreshDynamicTools;
         this.bridgeBaseUrl = options.bridgeBaseUrl ?? "http://127.0.0.1:0/mcp/bridge";
         this.maxOutputChars = options.maxOutputChars ?? 16_000;
         this.artifactDir = options.artifactDir;
@@ -195,6 +229,15 @@ export class McpGateway {
 
     getBridgeUrl(): string {
         return this.bridgeBaseUrl;
+    }
+
+    setRefreshToolsHandler(refresher: DynamicToolsRefresher | undefined): void {
+        this.refreshDynamicToolsFn = refresher;
+    }
+
+    async refreshDynamicTools(scope: McpScope, signal?: AbortSignal): Promise<void> {
+        if (!this.refreshDynamicToolsFn) return;
+        await this.refreshDynamicToolsFn(scope, signal).catch(() => {});
     }
 
     setInteractionHandlers(handlers: {
@@ -280,6 +323,7 @@ export class McpGateway {
         // `tool_search` is exempt from boundary.allowedTools / skillAllowedTools so agents can
         // discover allowed deferred tools; explicit boundary.deniedTools still applies.
         if (toolName === TOOL_SEARCH_NAME) {
+            await this.refreshDynamicTools(scope, signal);
             const discoveryBoundary = scope.boundary
                 ? (compactObject({
                       ...scope.boundary,
@@ -329,7 +373,11 @@ export class McpGateway {
             );
         }
 
-        const spec = this.registry.getTool(toolName);
+        let spec = this.registry.getTool(toolName);
+        if (!spec && toolName.startsWith("ds_")) {
+            await this.refreshDynamicTools(scope, signal);
+            spec = this.registry.getTool(toolName);
+        }
         if (!spec) return errorToolResult("mcp.tool_not_found", `Unknown tool "${toolName}".`);
         if (spec.name === "ds_code_eval" && !this.registry.isPtcActive(scope)) {
             return errorToolResult(
@@ -347,6 +395,7 @@ export class McpGateway {
             skillAllowedTools: scope.skillAllowedTools,
             ...(spec.readOnly !== undefined ? { isReadOnlyTool: spec.readOnly } : {}),
             outsideWorkspace: isPathOutsideWorkspace(scope.workspacePath, input),
+            remoteInstance: isRemoteDevShellCall(spec.name, scope, input),
         });
 
         if (policy.decision === "deny") {
@@ -463,11 +512,33 @@ export class McpGateway {
 
         let rawBody: Buffer | undefined;
         if (method !== "GET" && method !== "HEAD" && method !== "DELETE") {
-            const chunks: Buffer[] = [];
-            for await (const chunk of req) {
-                chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+            const rejectTooLarge = () => {
+                res.statusCode = 413;
+                res.setHeader("content-type", "application/json");
+                res.end(
+                    JSON.stringify(
+                        rpcError(null, -32600, `Request body exceeds ${MAX_MCP_BODY_BYTES} bytes`),
+                    ),
+                );
+            };
+            const declaredLength = Number(req.headers["content-length"]);
+            if (Number.isFinite(declaredLength) && declaredLength > MAX_MCP_BODY_BYTES) {
+                rejectTooLarge();
+                return;
             }
-            rawBody = Buffer.concat(chunks);
+            const chunks: Buffer[] = [];
+            let totalBytes = 0;
+            for await (const chunk of req) {
+                const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+                totalBytes += buf.byteLength;
+                if (totalBytes > MAX_MCP_BODY_BYTES) {
+                    rejectTooLarge();
+                    req.destroy();
+                    return;
+                }
+                chunks.push(buf);
+            }
+            rawBody = Buffer.concat(chunks, totalBytes);
         }
 
         const webRes = await this.handleRequest(
@@ -520,6 +591,7 @@ export class McpGateway {
 
         switch (msg.method) {
             case "initialize":
+                await this.refreshDynamicTools(liveScope, signal);
                 return rpcResult(msg.id, {
                     protocolVersion: MCP_PROTOCOL_VERSION,
                     capabilities: { tools: { listChanged: true } },
@@ -532,6 +604,7 @@ export class McpGateway {
             case "ping":
                 return isNotification ? undefined : rpcResult(msg.id, {});
             case "tools/list": {
+                await this.refreshDynamicTools(liveScope, signal);
                 const listing = this.registry.listToolsForScope(liveScope);
                 return rpcResult(msg.id, {
                     tools: listing.exposedTools.map((t) => ({

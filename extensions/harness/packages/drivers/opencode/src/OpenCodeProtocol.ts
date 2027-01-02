@@ -8,14 +8,14 @@ export interface OpenCodeAuthEntry {
     readonly source: string;
 }
 
-export function isOpenCodeIsolatedEnv(env?: Readonly<Record<string, string>>): boolean {
+export function isOpenCodeIsolatedEnv(env?: Readonly<Record<string, string | undefined>>): boolean {
     return Boolean(env?.XDG_CONFIG_HOME?.trim() || env?.XDG_DATA_HOME?.trim());
 }
 
 export function buildOpenCodeCliArgs(
     subcommandArgs: readonly string[],
     extraArgs: readonly string[] | undefined,
-    env?: Readonly<Record<string, string>>,
+    env?: Readonly<Record<string, string | undefined>>,
 ): string[] {
     const out: string[] = [];
     const raw = extraArgs ?? [];

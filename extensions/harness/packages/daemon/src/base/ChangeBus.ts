@@ -11,6 +11,7 @@ export type TransientListener = (frame: TransientFrame) => void;
 export interface ChangeBusOptions {
     readonly capacity?: number;
     readonly initialRevision?: number;
+    readonly eventLogId?: string;
 }
 
 export type ReadSinceResult =
@@ -18,17 +19,20 @@ export type ReadSinceResult =
           readonly gap: false;
           readonly events: readonly ChangeEventEnvelope[];
           readonly latestRevision: number;
+          readonly eventLogId?: string;
       }
     | {
           readonly gap: true;
           readonly code: typeof STREAM_GAP_CODE;
           readonly earliestRevision: number;
           readonly latestRevision: number;
+          readonly eventLogId?: string;
       };
 
 export class ChangeBus {
     private readonly capacity: number;
     private readonly buffer: ChangeEventEnvelope[] = [];
+    private readonly eventLogId?: string;
     private latestRevision: number;
     private readonly changeListeners = new Set<ChangeListener>();
     private readonly topicListeners = new Map<string, Set<ChangeListener>>();
@@ -37,10 +41,15 @@ export class ChangeBus {
     constructor(options: ChangeBusOptions = {}) {
         this.capacity = Math.max(16, options.capacity ?? 4096);
         this.latestRevision = options.initialRevision ?? 0;
+        this.eventLogId = options.eventLogId;
     }
 
     getRevision(): number {
         return this.latestRevision;
+    }
+
+    getEventLogId(): string | undefined {
+        return this.eventLogId;
     }
 
     publishCommitted(
@@ -111,29 +120,32 @@ export class ChangeBus {
         };
     }
 
-    readSince(lastRevision: number): ReadSinceResult {
-        if (lastRevision >= this.latestRevision) {
-            return { gap: false, events: [], latestRevision: this.latestRevision };
+    readSince(lastRevision: number, clientEventLogId?: string): ReadSinceResult {
+        const logId = this.eventLogId ? { eventLogId: this.eventLogId } : {};
+        const earliest = this.buffer[0]?.revision ?? this.latestRevision;
+        const gap = (): ReadSinceResult => ({
+            gap: true,
+            code: STREAM_GAP_CODE,
+            earliestRevision: earliest,
+            latestRevision: this.latestRevision,
+            ...logId,
+        });
+        if (
+            (clientEventLogId && this.eventLogId && clientEventLogId !== this.eventLogId) ||
+            lastRevision > this.latestRevision
+        ) {
+            return gap();
         }
-        if (this.buffer.length === 0) {
-            return {
-                gap: true,
-                code: STREAM_GAP_CODE,
-                earliestRevision: this.latestRevision,
-                latestRevision: this.latestRevision,
-            };
+        if (lastRevision === this.latestRevision) {
+            return { gap: false, events: [], latestRevision: this.latestRevision, ...logId };
         }
-        const earliest = this.buffer[0]!.revision;
-        if (lastRevision < earliest - 1) {
-            return {
-                gap: true,
-                code: STREAM_GAP_CODE,
-                earliestRevision: earliest,
-                latestRevision: this.latestRevision,
-            };
-        }
-        const events = this.buffer.filter((e) => e.revision > lastRevision);
-        return { gap: false, events, latestRevision: this.latestRevision };
+        if (this.buffer.length === 0 || lastRevision < earliest - 1) return gap();
+        return {
+            gap: false,
+            events: this.buffer.filter((e) => e.revision > lastRevision),
+            latestRevision: this.latestRevision,
+            ...logId,
+        };
     }
 
     private dispatchAsync(envelope: ChangeEventEnvelope): void {

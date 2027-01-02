@@ -340,6 +340,31 @@ function splitTelegramText(text: string): string[] {
     return chunks;
 }
 
+function resolveAllowPrivateHosts(bot: BotRecord, rawUrl: string): readonly string[] | undefined {
+    const out: string[] = [];
+    if (
+        bot.config.allowPrivateNetwork === true ||
+        process.env.HARNESS_ALLOW_PRIVATE_WEBHOOKS === "1"
+    ) {
+        try {
+            out.push(new URL(rawUrl).hostname);
+        } catch {
+            // Invalid URL will be rejected by assertSafeUrl
+        }
+    }
+    if (Array.isArray(bot.config.allowPrivateHosts)) {
+        for (const item of bot.config.allowPrivateHosts) {
+            if (typeof item === "string" && item.trim()) out.push(item.trim());
+        }
+    }
+    return out.length > 0 ? out : undefined;
+}
+
+async function validateBotUrl(bot: BotRecord, rawUrl: string): Promise<URL> {
+    const allowPrivateHosts = resolveAllowPrivateHosts(bot, rawUrl);
+    return (await assertSafeUrl(rawUrl, allowPrivateHosts ? { allowPrivateHosts } : undefined)).url;
+}
+
 function createDefaultTelegramAdapter(
     botRecord: BotRecord,
     token: string,
@@ -349,7 +374,6 @@ function createDefaultTelegramAdapter(
 ): TelegramBotAdapter {
     const rawBase =
         readConfigStr(botRecord.config, ["apiBaseUrl", "apiRoot"]) || "https://api.telegram.org";
-    const apiBase = `${rawBase.replace(/\/+$/u, "")}/bot${encodeURIComponent(token)}`;
     let stopped = false;
     let running = false;
     let pollAbort: AbortController | undefined;
@@ -360,6 +384,8 @@ function createDefaultTelegramAdapter(
         body?: Record<string, unknown>,
         signal?: AbortSignal,
     ): Promise<T> => {
+        const safeBase = (await validateBotUrl(botRecord, rawBase)).toString().replace(/\/+$/u, "");
+        const apiBase = `${safeBase}/bot${encodeURIComponent(token)}`;
         const timeoutSig = AbortSignal.timeout(TELEGRAM_HTTP_TIMEOUT_MS);
         const res = await fetchImpl(`${apiBase}/${method}`, {
             method: "POST",
@@ -368,6 +394,11 @@ function createDefaultTelegramAdapter(
             redirect: "manual",
             signal: signal ? AbortSignal.any([signal, timeoutSig]) : timeoutSig,
         });
+        if (res.status >= 300 && res.status < 400) {
+            throw new Error(
+                `Telegram ${method} returned redirect HTTP ${res.status} (redirects are blocked)`,
+            );
+        }
         const json = (await res.json().catch(() => undefined)) as
             | { readonly ok?: boolean; readonly result?: T; readonly description?: string }
             | undefined;
@@ -478,6 +509,7 @@ export class ChannelDomain {
     private readonly stoppingAdapters = new Map<string, Promise<void>>();
     private readonly botGen = new Map<string, number>();
     private readonly botStats = new Map<string, BotRuntimeStats>();
+    private readonly explicitSentBindings = new Map<string, Set<string>>();
     private readonly unsubscribeBus: () => void;
     private started = false;
     private closed = false;
@@ -646,7 +678,7 @@ export class ChannelDomain {
                 readConfigStr(bot.config, ["apiBaseUrl", "apiRoot"]) || "https://api.telegram.org";
             let parsedBase: URL;
             try {
-                parsedBase = (await assertSafeUrl(rawApiBase)).url;
+                parsedBase = await validateBotUrl(bot, rawApiBase);
             } catch (error) {
                 return {
                     botId: bot.id,
@@ -714,7 +746,7 @@ export class ChannelDomain {
         }
         let safeUrl: URL;
         try {
-            safeUrl = (await assertSafeUrl(url)).url;
+            safeUrl = await validateBotUrl(bot, url);
         } catch (error) {
             return {
                 botId: bot.id,
@@ -769,6 +801,11 @@ export class ChannelDomain {
             [sessionId],
             rowToPersona,
         );
+    }
+
+    getActivePersona(sessionId: string): SessionPersona | undefined {
+        const persona = this.getPersona(sessionId);
+        return persona && persona.enabled !== false ? persona : undefined;
     }
 
     upsertPersona(input: UpsertPersonaInput): SessionPersona {
@@ -854,6 +891,36 @@ export class ChannelDomain {
         });
     }
 
+    updateBinding(
+        bindingId: string,
+        patch: {
+            readonly label?: string | null;
+            readonly replyMode?: ChannelReplyMode;
+            readonly inboundEnabled?: boolean;
+            readonly outboundEnabled?: boolean;
+            readonly enabled?: boolean;
+        },
+    ): ChannelBinding {
+        return this.tx("channel_binding.updated", () => {
+            const cur = this.getBinding(bindingId);
+            if (!cur) throw new Error(`Channel binding "${bindingId}" not found`);
+            this.store
+                .stmt(
+                    "UPDATE channel_bindings SET label = ?, reply_mode = ?, inbound_enabled = ?, outbound_enabled = ?, enabled = ? WHERE id = ?",
+                )
+                .run(
+                    pickNullable(patch.label, cur.label),
+                    patch.replyMode ?? cur.replyMode ?? "fallback",
+                    (patch.inboundEnabled ?? cur.inboundEnabled ?? true) ? 1 : 0,
+                    (patch.outboundEnabled ?? cur.outboundEnabled ?? true) ? 1 : 0,
+                    (patch.enabled ?? cur.enabled) ? 1 : 0,
+                    bindingId,
+                );
+            const updated = this.getBinding(bindingId)!;
+            return { result: updated, payload: { binding: updated } };
+        });
+    }
+
     deleteBinding(id: string, expectedSessionId?: string): boolean {
         return this.tx("channel_binding.deleted", () => {
             const del = this.store
@@ -883,7 +950,25 @@ export class ChannelDomain {
         const expectedSecret = resolveSecretRef(
             readConfigStr(bot.config, ["secretRef", "secret", "webhookSecret", "secretToken"]),
         );
-        if (expectedSecret) {
+        const allowUnauthenticated =
+            bot.config.allowUnauthenticatedWebhook === true ||
+            process.env.HARNESS_ALLOW_UNAUTHENTICATED_WEBHOOKS === "1";
+        if (!expectedSecret) {
+            if (!allowUnauthenticated) {
+                this.recordDelivery(bot.id, {
+                    timestamp: this.nowIso(),
+                    direction: "in",
+                    ok: false,
+                    statusCode: 401,
+                    summary: "Webhook secret is not configured",
+                });
+                return failWebhook(
+                    401,
+                    "Webhook secret is required; configure a bot secret or opt in explicitly",
+                    { botId: bot.id },
+                );
+            }
+        } else {
             const provided = readHeaderSecret(headers);
             if (!provided || !safeTokenEquals(expectedSecret, provided)) {
                 this.recordDelivery(bot.id, {
@@ -931,8 +1016,20 @@ export class ChannelDomain {
               })()
             : this.listBindings({ sessionId: input.sessionId, enabled: true });
         if (!targets.length) return [];
-        const persona = this.getPersona(input.sessionId);
-        return Promise.all(targets.map((b) => this.deliverToBinding(b, text, persona)));
+        const persona = this.getActivePersona(input.sessionId);
+        const results = await Promise.all(
+            targets.map((b) => this.deliverToBinding(b, text, persona)),
+        );
+        let sentSet = this.explicitSentBindings.get(input.sessionId);
+        for (const r of results) {
+            if (!r.ok) continue;
+            if (!sentSet) {
+                sentSet = new Set();
+                this.explicitSentBindings.set(input.sessionId, sentSet);
+            }
+            sentSet.add(r.bindingId);
+        }
+        return results;
     }
 
     getToolRegistration(): ToolDomainRegistration {
@@ -1067,7 +1164,15 @@ export class ChannelDomain {
     }
 
     private onBusEvent(event: ChangeEventEnvelope): void {
-        if (this.closed || event.kind !== "item.created") return;
+        if (this.closed) return;
+        if (event.kind === "turn.started" || event.kind === "turn.completed") {
+            const payload = asObj(event.payload);
+            const thread = asObj(payload?.thread);
+            const sid = optStr(thread?.sessionId) ?? optStr(payload?.sessionId);
+            if (sid) this.explicitSentBindings.delete(sid);
+            return;
+        }
+        if (event.kind !== "item.created") return;
         try {
             const payload = asObj(event.payload);
             const item = asObj(payload?.item);
@@ -1086,11 +1191,16 @@ export class ChannelDomain {
             }
             if (!sessionId) return;
 
-            const bindings = this.listBindings({ sessionId, enabled: true }).filter(
-                (b) => b.outboundEnabled !== false && b.replyMode !== "explicit_only",
-            );
+            const alreadySent = this.explicitSentBindings.get(sessionId);
+            const bindings = this.listBindings({ sessionId, enabled: true }).filter((b) => {
+                if (b.outboundEnabled === false || b.replyMode === "explicit_only") return false;
+                if ((b.replyMode ?? "fallback") === "fallback" && alreadySent?.has(b.id)) {
+                    return false;
+                }
+                return true;
+            });
             if (!bindings.length) return;
-            const persona = this.getPersona(sessionId);
+            const persona = this.getActivePersona(sessionId);
             this.fireAsync(
                 () =>
                     Promise.allSettled(
@@ -1127,11 +1237,13 @@ export class ChannelDomain {
             } else {
                 const url = readConfigStr(bot.config, ["webhookUrl", "outboundUrl", "url"]);
                 if (!url) throw new Error(`Webhook bot "${bot.id}" is missing outbound webhookUrl`);
+                const safeUrl = await validateBotUrl(bot, url);
                 const secret = resolveSecretRef(
                     readConfigStr(bot.config, ["secretRef", "secret", "webhookSecret"]),
                 );
-                const res = await this.fetchImpl(url, {
+                const res = await this.fetchImpl(safeUrl.toString(), {
                     method: "POST",
+                    redirect: "manual",
                     headers: {
                         "content-type": "application/json",
                         ...(secret ? { "x-webhook-secret": secret } : {}),
@@ -1150,6 +1262,11 @@ export class ChannelDomain {
                     signal: AbortSignal.timeout(this.webhookTimeoutMs),
                 });
                 statusCode = res.status;
+                if (res.status >= 300 && res.status < 400) {
+                    throw new Error(
+                        `Webhook POST returned redirect HTTP ${res.status} (redirects are blocked)`,
+                    );
+                }
                 if (!res.ok) throw new Error(`Webhook POST failed with HTTP ${res.status}`);
             }
             this.recordDelivery(bot.id, {

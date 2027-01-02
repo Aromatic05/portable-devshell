@@ -2,10 +2,10 @@ import { existsSync, lstatSync, mkdirSync, rmSync, symlinkSync, writeFileSync } 
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-import type {
-    DriverInstanceConfig,
-    DriverKind,
-    ProfileIsolationMode,
+import {
+    type DriverInstanceConfig,
+    type DriverKind,
+    type ProfileIsolationMode,
 } from "@portable-devshell/harness-contracts";
 
 export interface ProfilePathOptions {
@@ -33,6 +33,11 @@ export function isSeededDriverId(id: string): boolean {
     return SEEDED_DRIVER_IDS.has(id);
 }
 
+const ISOLATED_HOST_SECRET_KEYS: Partial<Record<DriverKind, readonly string[]>> = {
+    claude: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"],
+    codex: ["OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_ORG_ID", "OPENAI_ORGANIZATION"],
+    agy: ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS"],
+};
 export function resolveProfileEnvKey(
     kind: DriverKind,
     _command?: string,
@@ -209,8 +214,8 @@ export function resolveDriverRuntimeEnv(
         "id" | "kind" | "command" | "profileMode" | "profilePath" | "env"
     >,
     opts: ProfilePathOptions = {},
-): Record<string, string> {
-    const out: Record<string, string> = {};
+): Record<string, string | undefined> {
+    const out: Record<string, string | undefined> = {};
     if (config.env) {
         for (const [k, v] of Object.entries(config.env)) {
             if (typeof v === "string") out[k] = v;
@@ -223,16 +228,28 @@ export function resolveDriverRuntimeEnv(
     const homeDir = opts.homeDir ?? homedir();
     const defDir = defaultProfileDir(config.kind, homeDir);
     const effective = resolveEffectiveProfilePath(config, opts);
-    if (!effective) return out;
+
+    if (config.profileMode && config.profileMode !== "default") {
+        for (const secretKey of ISOLATED_HOST_SECRET_KEYS[config.kind] ?? []) {
+            if (!Object.hasOwn(out, secretKey)) {
+                out[secretKey] = undefined;
+            }
+        }
+    }
+
+    if (!effective) {
+        out[envKey] = undefined;
+        return out;
+    }
 
     if (config.kind === "claude" && defDir && resolve(effective) === resolve(defDir)) {
-        delete out.CLAUDE_CONFIG_DIR;
+        out.CLAUDE_CONFIG_DIR = undefined;
         return out;
     }
 
     if (config.profileMode === "default") {
-        delete out[envKey];
-        if (config.kind === "opencode") delete out.XDG_DATA_HOME;
+        out[envKey] = undefined;
+        if (config.kind === "opencode") out.XDG_DATA_HOME = undefined;
         return out;
     }
 

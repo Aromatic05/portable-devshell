@@ -1,6 +1,13 @@
 export { WorkspaceDomain, type WorkspaceDomainOptions } from "./WorkspaceDomain.js";
 export { WorktreeManager } from "./Worktree.js";
 export {
+    computeHookDigest,
+    isHookTrusted,
+    listTrustedHooks,
+    revokeTrustedHook,
+    trustHookCommand,
+} from "./Hooks.js";
+export {
     WorktreeOwnershipError,
     type CreateWorktreeInput,
     type CreateWorktreeResult,
@@ -27,6 +34,7 @@ export {
     type RepoHarnessConfig,
     type ResolvedAttachedEnvironment,
     type ScratchProjectWorkspace,
+    type TrustedHookRecord,
     type WorkspaceCallOptions,
     type WorkspaceTarget,
     type WorktreeSkipReason,

@@ -30,7 +30,7 @@ export const PI_UPSTREAM_PROVIDERS: readonly ProviderUpstreamCatalogEntry[] = [
 const PROVIDER_NAME_BY_ID = new Map(PI_UPSTREAM_PROVIDERS.map((p) => [p.id, p.name]));
 
 export function resolvePiAuthFilePath(
-    runtimeEnv?: Readonly<Record<string, string>>,
+    runtimeEnv?: Readonly<Record<string, string | undefined>>,
     homeDir = homedir(),
 ): string {
     const agentDir = runtimeEnv?.PI_CODING_AGENT_DIR?.trim() || join(homeDir, ".pi", "agent");
@@ -62,7 +62,7 @@ function writePiAuthRecordAtomic(authPath: string, record: Record<string, unknow
 }
 
 export function listPiConnections(
-    runtimeEnv?: Readonly<Record<string, string>>,
+    runtimeEnv?: Readonly<Record<string, string | undefined>>,
     homeDir = homedir(),
 ): ProviderUpstreamConnection[] {
     const out: ProviderUpstreamConnection[] = [];
@@ -95,7 +95,13 @@ export function listPiConnections(
         });
     }
 
-    const mergedEnv: Record<string, string | undefined> = { ...process.env, ...runtimeEnv };
+    const mergedEnv: Record<string, string | undefined> = { ...process.env };
+    if (runtimeEnv) {
+        for (const [k, v] of Object.entries(runtimeEnv)) {
+            if (v === undefined) delete mergedEnv[k];
+            else mergedEnv[k] = v;
+        }
+    }
     for (const catalog of PI_UPSTREAM_PROVIDERS) {
         if (!catalog.envVar) continue;
         if (!mergedEnv[catalog.envVar]?.trim()) continue;
@@ -115,7 +121,7 @@ export function listPiConnections(
 export function savePiApiKey(
     targetProvider: string,
     apiKey: string,
-    runtimeEnv?: Readonly<Record<string, string>>,
+    runtimeEnv?: Readonly<Record<string, string | undefined>>,
     homeDir = homedir(),
 ): { readonly authPath: string; readonly providerId: string } {
     const providerId = targetProvider.trim();
@@ -135,7 +141,7 @@ export function savePiApiKey(
 
 export function removePiCredential(
     targetProvider: string,
-    runtimeEnv?: Readonly<Record<string, string>>,
+    runtimeEnv?: Readonly<Record<string, string | undefined>>,
     homeDir = homedir(),
 ): { readonly ok: boolean; readonly detail: string } {
     const providerId = targetProvider.trim();

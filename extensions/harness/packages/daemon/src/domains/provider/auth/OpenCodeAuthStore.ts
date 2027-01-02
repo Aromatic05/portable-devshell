@@ -49,7 +49,7 @@ function cleanCliDetail(text: string): string {
 
 async function readOpenCodeActiveMap(
     command: string,
-    runtimeEnv?: Readonly<Record<string, string>>,
+    runtimeEnv?: Readonly<Record<string, string | undefined>>,
 ): Promise<ReadonlyMap<string, boolean>> {
     const args = buildOpenCodeCliArgs(["auth", "export"], undefined, runtimeEnv);
     const cap = await runCliCapture(command, args, {
@@ -76,7 +76,7 @@ async function readOpenCodeActiveMap(
 
 export async function listOpenCodeConnections(
     command: string,
-    runtimeEnv?: Readonly<Record<string, string>>,
+    runtimeEnv?: Readonly<Record<string, string | undefined>>,
 ): Promise<ProviderUpstreamConnection[]> {
     const args = buildOpenCodeCliArgs(["auth", "list", "--format", "json"], undefined, runtimeEnv);
     const cap = await runCliCapture(command, args, {
@@ -169,7 +169,7 @@ export async function importOpenCodeApiKey(
     targetProvider: string,
     apiKey: string,
     label: string | undefined,
-    runtimeEnv?: Readonly<Record<string, string>>,
+    runtimeEnv?: Readonly<Record<string, string | undefined>>,
 ): Promise<{ readonly ok: boolean; readonly detail: string }> {
     const providerId = targetProvider.trim();
     if (!providerId) {
@@ -208,7 +208,7 @@ export async function logoutOpenCodeConnection(
     command: string,
     targetProvider: string | undefined,
     credentialId: string | undefined,
-    runtimeEnv?: Readonly<Record<string, string>>,
+    runtimeEnv?: Readonly<Record<string, string | undefined>>,
 ): Promise<{ readonly ok: boolean; readonly detail: string }> {
     const sub: string[] = ["auth", "logout"];
     if (targetProvider?.trim()) sub.push(targetProvider.trim());
@@ -228,7 +228,7 @@ export async function switchOpenCodeConnection(
     command: string,
     targetProvider: string,
     credentialId: string | undefined,
-    runtimeEnv?: Readonly<Record<string, string>>,
+    runtimeEnv?: Readonly<Record<string, string | undefined>>,
 ): Promise<{ readonly ok: boolean; readonly detail: string }> {
     const sub: string[] = ["auth", "switch", targetProvider.trim()];
     if (credentialId?.trim()) sub.push(credentialId.trim());

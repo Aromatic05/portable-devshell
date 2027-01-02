@@ -43,6 +43,16 @@ export interface PolicyEvaluationInput {
     readonly skillAllowedTools?: readonly string[];
     readonly isReadOnlyTool?: boolean;
     readonly outsideWorkspace?: boolean;
+    readonly remoteInstance?: boolean;
+}
+
+const WORKSPACE_AUTO_ASK_TOOLS = new Set(["ds_bash_run", "ds_code_eval"]);
+
+function hasRemoteInstanceArg(toolName: string, input?: JsonValue): boolean {
+    if (!toolName.trim().toLowerCase().startsWith("ds_")) return false;
+    if (!input || typeof input !== "object" || Array.isArray(input)) return false;
+    const raw = (input as Record<string, unknown>).instance;
+    return typeof raw === "string" && raw.trim().length > 0 && raw.trim().toLowerCase() !== "local";
 }
 
 export interface PolicyEvaluationResult {
@@ -224,9 +234,27 @@ export function evaluatePolicy(snapshot: PolicyEvaluationInput): PolicyEvaluatio
             };
             break;
         case "workspace-auto":
-            profileResult = snapshot.outsideWorkspace
-                ? { decision: "ask", reason: "Path is outside workspace under workspace-auto." }
-                : { decision: "allow", reason: "Workspace action allowed under workspace-auto." };
+            if (WORKSPACE_AUTO_ASK_TOOLS.has(tool.toLowerCase())) {
+                profileResult = {
+                    decision: "ask",
+                    reason: `Tool "${tool}" executes arbitrary commands/code and requires approval under workspace-auto.`,
+                };
+            } else if (snapshot.remoteInstance || hasRemoteInstanceArg(tool, snapshot.input)) {
+                profileResult = {
+                    decision: "ask",
+                    reason: `Tool "${tool}" targets a remote DevShell instance and requires approval under workspace-auto.`,
+                };
+            } else if (snapshot.outsideWorkspace) {
+                profileResult = {
+                    decision: "ask",
+                    reason: "Path is outside workspace under workspace-auto.",
+                };
+            } else {
+                profileResult = {
+                    decision: "allow",
+                    reason: "Workspace action allowed under workspace-auto.",
+                };
+            }
             break;
         case "ask":
         default:

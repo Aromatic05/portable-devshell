@@ -92,6 +92,7 @@ export interface AutomationDispatchInput {
     readonly threadId?: string;
     readonly prompt: string;
     readonly isolated: boolean;
+    readonly deliveryMode?: InteractMode;
     /** R13 invariant: isolated automation runs NEVER wake/poke the parent thread. */
     readonly wakeParent: false;
     readonly event?: ChangeEventEnvelope;
@@ -279,6 +280,7 @@ export class AutomationDomain {
         string,
         { readonly sessionId: string; readonly timer: ReturnType<typeof setTimeout> }
     >();
+    private readonly inFlightTriggers = new Set<string>();
     private readonly activeWaits = new Set<{
         readonly sessionId?: string;
         readonly threadId?: string;
@@ -447,6 +449,7 @@ export class AutomationDomain {
 
     deleteTrigger(id: string, expectedSessionId?: string): boolean {
         this.stopSchedules({ id });
+        this.inFlightTriggers.delete(id);
         return this.tx("trigger.deleted", () => {
             const del = this.store
                 .stmt(
@@ -486,7 +489,15 @@ export class AutomationDomain {
         const firedAt = this.fireTrigger(trg.id, { source: "callback", callbackPayload: payload });
         return firedAt
             ? { ok: true, status: 202, triggerId: trg.id, sessionId: trg.sessionId, firedAt }
-            : { ok: false, status: 404, error: "Callback trigger is no longer active" };
+            : { ok: false, status: 409, error: "Callback trigger is already running or inactive" };
+    }
+
+    fireTriggerNow(triggerId: string): { readonly fired: boolean } {
+        if (this.closed) return { fired: false };
+        const trg = this.getTrigger(triggerId);
+        if (!trg) throw new Error(`Trigger "${triggerId}" not found`);
+        const firedAt = this.fireTrigger(trg.id, { source: trg.kind, allowDisabled: true });
+        return { fired: Boolean(firedAt) };
     }
 
     waitForEvent(options: EventWaitOptions): Promise<EventWaitResult> {
@@ -603,39 +614,45 @@ export class AutomationDomain {
                             kind: optStr(args.kind) as TriggerKind | undefined,
                             enabled: optBool(args.enabled),
                         }),
-                    }),
+                    }).map(sanitizeTrigger),
                 });
             }
             if (action === "create") {
                 return toolJson({
-                    trigger: this.createTrigger({
-                        sessionId,
-                        name: rawStr(args.name) ?? "",
-                        kind: args.kind as TriggerKind,
-                        prompt: rawStr(args.prompt) ?? "",
-                        ...shared,
-                        ...compactObject({ threadId: optStr(args.threadId) }),
-                    }),
+                    trigger: sanitizeTrigger(
+                        this.createTrigger({
+                            sessionId,
+                            name: rawStr(args.name) ?? "",
+                            kind: args.kind as TriggerKind,
+                            prompt: rawStr(args.prompt) ?? "",
+                            ...shared,
+                            ...compactObject({ threadId: optStr(args.threadId) }),
+                        }),
+                    ),
                 });
             }
             if (!id) throw new Error(`id is required for trigger_manage ${action}`);
             if (action === "get") {
                 const found = this.getTrigger(id);
-                return toolJson({ trigger: found?.sessionId === sessionId ? found : null });
+                return toolJson({
+                    trigger: found?.sessionId === sessionId ? sanitizeTrigger(found) : null,
+                });
             }
             if (action === "update") {
                 if (this.getTrigger(id)?.sessionId !== sessionId) {
                     throw new Error(`Trigger "${id}" not found in current session`);
                 }
                 return toolJson({
-                    trigger: this.updateTrigger(id, {
-                        ...shared,
-                        ...compactObject({
-                            name: rawStr(args.name),
-                            prompt: rawStr(args.prompt),
-                            threadId: rawStr(args.threadId),
+                    trigger: sanitizeTrigger(
+                        this.updateTrigger(id, {
+                            ...shared,
+                            ...compactObject({
+                                name: rawStr(args.name),
+                                prompt: rawStr(args.prompt),
+                                threadId: rawStr(args.threadId),
+                            }),
                         }),
-                    }),
+                    ),
                 });
             }
             if (action === "delete") {
@@ -739,24 +756,28 @@ export class AutomationDomain {
             readonly source: TriggerKind;
             readonly event?: ChangeEventEnvelope;
             readonly callbackPayload?: JsonValue;
+            readonly allowDisabled?: boolean;
         },
     ): string | undefined {
-        if (this.closed) return undefined;
+        if (this.closed || this.inFlightTriggers.has(triggerId)) return undefined;
         const nowMs = this.nowFn();
         const firedAt = new Date(nowMs).toISOString();
         const fired = this.tx(
             "trigger.fired",
             () => {
                 const trg = this.getTrigger(triggerId);
-                if (!trg?.enabled) return { result: undefined, payload: null, skipPublish: true };
-                const next = trg.once
-                    ? null
-                    : this.nextFireAt(trg.kind, trg, nowMs, this.cronJobs.get(trg.id)?.job);
+                if (!trg || (!trg.enabled && !ctx.allowDisabled)) {
+                    return { result: undefined, payload: null, skipPublish: true };
+                }
+                const nextEnabled = trg.once ? false : trg.enabled;
+                const next = nextEnabled
+                    ? this.nextFireAt(trg.kind, trg, nowMs, this.cronJobs.get(trg.id)?.job)
+                    : null;
                 this.store
                     .stmt(
                         "UPDATE triggers SET enabled = ?, last_fired_at = ?, next_fire_at = ?, updated_at = ? WHERE id = ?",
                     )
-                    .run(trg.once ? 0 : 1, firedAt, next, firedAt, trg.id);
+                    .run(nextEnabled ? 1 : 0, firedAt, next, firedAt, trg.id);
                 const updated = this.getTrigger(trg.id)!;
                 return {
                     result: updated,
@@ -779,11 +800,21 @@ export class AutomationDomain {
                 threadId: fired.threadId,
                 prompt: fired.prompt,
                 isolated: fired.isolated,
+                deliveryMode: fired.deliveryMode ?? "followUp",
                 wakeParent: false as const,
                 event: ctx.event,
                 callbackPayload: ctx.callbackPayload,
             }) as AutomationDispatchInput;
-            this.fireAsync(() => this.dispatchPrompt!(input), `dispatch:${fired.id}`);
+            this.inFlightTriggers.add(fired.id);
+            this.fireAsync(
+                () =>
+                    Promise.resolve()
+                        .then(() => this.dispatchPrompt!(input))
+                        .finally(() => {
+                            this.inFlightTriggers.delete(fired.id);
+                        }),
+                `dispatch:${fired.id}`,
+            );
         }
         return firedAt;
     }

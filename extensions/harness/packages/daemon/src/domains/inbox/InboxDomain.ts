@@ -1,6 +1,13 @@
-import type { SessionInboxState } from "@portable-devshell/harness-contracts";
+import type { ChangeEventEnvelope, SessionInboxState } from "@portable-devshell/harness-contracts";
 
-import { commitDomainTx, pickNullable, type ChangeBus, type Store } from "../../base/index.js";
+import {
+    asObj,
+    commitDomainTx,
+    optStr,
+    pickNullable,
+    type ChangeBus,
+    type Store,
+} from "../../base/index.js";
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
@@ -8,6 +15,7 @@ export interface InboxDomainOptions {
     readonly store: Store;
     readonly bus: ChangeBus;
     readonly now?: () => number;
+    readonly isSessionActive?: (sessionId: string) => boolean;
 }
 
 export interface PatchInboxInput {
@@ -34,14 +42,34 @@ export class InboxDomain {
     private readonly store: Store;
     private readonly bus: ChangeBus;
     private readonly nowFn: () => number;
+    private readonly isSessionActive?: (sessionId: string) => boolean;
     private readonly snoozeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    private unsubscribeBus?: () => void;
     private closed = false;
 
     constructor(options: InboxDomainOptions) {
         this.store = options.store;
         this.bus = options.bus;
         this.nowFn = options.now ?? (() => Date.now());
+        this.isSessionActive = options.isSessionActive;
         this.rebuildSnoozeTimers();
+    }
+
+    start(): void {
+        if (this.closed) return;
+        this.rebuildSnoozeTimers();
+        if (!this.unsubscribeBus) {
+            this.unsubscribeBus = this.bus.subscribeTopic("session", (event) =>
+                this.onSessionEvent(event),
+            );
+        }
+    }
+
+    stop(): void {
+        this.closed = true;
+        this.unsubscribeBus?.();
+        this.unsubscribeBus = undefined;
+        this.clearAllTimers();
     }
 
     list(): SessionInboxState[] {
@@ -143,8 +171,48 @@ export class InboxDomain {
     }
 
     close(): void {
-        this.closed = true;
-        this.clearAllTimers();
+        this.stop();
+    }
+
+    private onSessionEvent(event: ChangeEventEnvelope): void {
+        if (this.closed) return;
+        if (event.kind !== "turn.completed" && event.kind !== "interaction.created") return;
+        const payload = asObj(event.payload);
+        if (!payload) return;
+
+        let sessionId: string | undefined;
+        if (event.kind === "turn.completed") {
+            const turn = asObj(payload.turn);
+            if (!turn || turn.state !== "completed") return;
+            const thread = asObj(payload.thread);
+            sessionId = optStr(thread?.sessionId) ?? optStr(payload.sessionId);
+            if (!sessionId && typeof turn.threadId === "string") {
+                const row = this.store
+                    .stmt("SELECT session_id FROM threads WHERE id = ?")
+                    .get(turn.threadId) as { session_id: string } | undefined;
+                sessionId = row?.session_id;
+            }
+        } else {
+            const interaction = asObj(payload.interaction);
+            const threadId = optStr(interaction?.threadId) ?? optStr(payload.threadId);
+            if (threadId) {
+                const row = this.store
+                    .stmt("SELECT session_id FROM threads WHERE id = ?")
+                    .get(threadId) as { session_id: string } | undefined;
+                sessionId = row?.session_id;
+            }
+        }
+        if (!sessionId || this.isSessionActive?.(sessionId)) return;
+        const sess = this.store
+            .stmt("SELECT lifecycle FROM sessions WHERE id = ?")
+            .get(sessionId) as { lifecycle: string } | undefined;
+        if (!sess || sess.lifecycle === "archived") return;
+        if (this.get(sessionId)?.unread) return;
+        try {
+            this.patch(sessionId, { unread: true });
+        } catch {
+            // ignore races with session deletion
+        }
     }
 
     private scheduleSnoozeTimer(sessionId: string, snoozedUntil: string): void {

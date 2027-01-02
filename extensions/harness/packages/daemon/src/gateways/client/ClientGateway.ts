@@ -80,9 +80,22 @@ const ACTIVE_ATTACHMENT_MIMES = new Set([
     "application/xhtml+xml",
     "text/javascript",
     "application/javascript",
+    "text/xml",
+    "application/xml",
+    "text/ecmascript",
+    "application/ecmascript",
 ]);
 
 const DEFAULT_ATTACHMENT_MAX_BYTES = 50 * 1024 * 1024;
+const MAX_WS_PAYLOAD_BYTES = 16 * 1024 * 1024;
+const WS_HEARTBEAT_INTERVAL_MS = 30_000;
+const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const SIGNAL_TO_PTY_BYTE: Readonly<Record<string, string>> = {
+    SIGINT: "\x03",
+    SIGQUIT: "\x1c",
+    SIGTSTP: "\x1a",
+    EOF: "\x04",
+};
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
 function isAllowedLocalOrigin(origin: string | undefined, hostHeader: string | undefined): boolean {
@@ -206,8 +219,12 @@ const injectBaseHref = (html: string, prefix: string): string =>
               `<head$1><base href="${prefix.replace(/"/gu, "&quot;")}/" />`,
           );
 
-const errJson = (c: Context, code: string, message: string, status: 400 | 401 | 404 | 413 | 503) =>
-    c.json({ error: { code, message } }, status);
+const errJson = (
+    c: Context,
+    code: string,
+    message: string,
+    status: 400 | 401 | 403 | 404 | 413 | 415 | 503,
+) => c.json({ error: { code, message } }, status);
 
 async function readJsonBody<T>(c: Context, fallback: T): Promise<T> {
     return c.req.json<T>().catch(() => fallback);
@@ -265,9 +282,11 @@ export class ClientGateway {
     private readonly terminalWss: WebSocketServer;
     private readonly rpcClients = new Set<WebSocket>();
     private readonly terminalClients = new Set<WebSocket>();
+    private readonly wsAlive = new WeakMap<WebSocket, boolean>();
     private readonly inflightRpc = new Set<AbortController>();
     private readonly rpcAbortBySocket = new WeakMap<WebSocket, Set<AbortController>>();
     private readonly attachmentMaxBytes: number;
+    private heartbeatTimer?: NodeJS.Timeout;
     private unsubChanges?: () => void;
     private unsubTransient?: () => void;
 
@@ -294,10 +313,14 @@ export class ClientGateway {
 
         this.rpcWss = new WebSocketServer({
             noServer: true,
+            maxPayload: MAX_WS_PAYLOAD_BYTES,
             handleProtocols: (protocols: Set<string>) =>
                 protocols.has(HARNESS_WS_SUBPROTOCOL) ? HARNESS_WS_SUBPROTOCOL : false,
         });
-        this.terminalWss = new WebSocketServer({ noServer: true });
+        this.terminalWss = new WebSocketServer({
+            noServer: true,
+            maxPayload: MAX_WS_PAYLOAD_BYTES,
+        });
     }
 
     isDraining = (): boolean => this.draining;
@@ -310,8 +333,7 @@ export class ClientGateway {
         this.routes.setDraining(draining);
     }
 
-    reloadWebDist(nextDir?: string): { readonly webDistDir?: string; readonly exists: boolean } {
-        if (nextDir?.trim()) this.webDistDir = resolve(nextDir.trim());
+    reloadWebDist(): { readonly webDistDir?: string; readonly exists: boolean } {
         this.cachedIndexHtml = undefined;
         return {
             ...(this.webDistDir ? { webDistDir: this.webDistDir } : {}),
@@ -335,12 +357,17 @@ export class ClientGateway {
         const app = this.buildHonoApp();
         const server = createAdaptorServer({ fetch: app.fetch }) as HttpServer;
 
-        // Route `/mcp/bridge` directly to `McpGateway.handleNodeRequest` for zero-buffer SSE.
+        // Route `/mcp/bridge` directly to `McpGateway.handleNodeRequest` for zero-buffer SSE,
+        // and strip `x-forwarded-prefix` from `req.url` before Hono routing so reverse-proxied
+        // requests (e.g. `/web/extensions/harness/api/health`) match Hono routes cleanly.
         const honoListeners = server.listeners("request").slice();
         server.removeAllListeners("request");
         server.on("request", (req: IncomingMessage, res: ServerResponse) => {
             const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
             const path = resolvedPath(url.pathname, req.headers["x-forwarded-prefix"]);
+            if (path !== url.pathname) {
+                req.url = `${path}${url.search}`;
+            }
             if (path === "/mcp/bridge" || path.startsWith("/mcp/bridge/")) {
                 void this.mcpGateway.handleNodeRequest(req, res).catch(() => {
                     if (!res.headersSent) res.statusCode = 500;
@@ -356,6 +383,11 @@ export class ClientGateway {
 
         this.unsubChanges = this.bus.subscribeChanges((ev) => this.broadcastRpc(ev));
         this.unsubTransient = this.bus.subscribeTransient((fr) => this.broadcastRpc(fr));
+        this.heartbeatTimer = setInterval(
+            () => this.sweepDeadWebSockets(),
+            WS_HEARTBEAT_INTERVAL_MS,
+        );
+        this.heartbeatTimer.unref();
 
         await new Promise<void>((res, rej) => {
             const onErr = (err: Error) => {
@@ -380,6 +412,10 @@ export class ClientGateway {
         if (this.closed) return;
         this.closed = true;
         this.setDraining(true);
+        if (this.heartbeatTimer) {
+            clearInterval(this.heartbeatTimer);
+            this.heartbeatTimer = undefined;
+        }
         this.unsubChanges?.();
         this.unsubChanges = undefined;
         this.unsubTransient?.();
@@ -410,15 +446,37 @@ export class ClientGateway {
         const app = new Hono();
 
         app.use("*", async (c, next) => {
-            if (!this.token) return next();
             const url = new URL(c.req.url);
             const path = resolvedPath(url.pathname, c.req.header("x-forwarded-prefix"));
-            if (path.startsWith("/api/webhooks/") || path.startsWith("/api/callbacks/")) {
+            const isPublicHook =
+                path.startsWith("/api/webhooks/") || path.startsWith("/api/callbacks/");
+            if (this.token) {
+                if (isPublicHook) return next();
+                const provided = extractGatewayToken(c.req.raw.headers, url);
+                if (!provided || !safeTokenEquals(this.token, provided)) {
+                    return errJson(c, "auth.unauthorized", "Unauthorized", 401);
+                }
                 return next();
             }
-            const provided = extractGatewayToken(c.req.raw.headers, url);
-            if (!provided || !safeTokenEquals(this.token, provided)) {
-                return errJson(c, "auth.unauthorized", "Unauthorized", 401);
+            // Tokenless local mode: harden all mutating endpoints against cross-origin CSRF
+            if (!isPublicHook && MUTATING_METHODS.has(c.req.method.toUpperCase())) {
+                if (!isAllowedLocalOrigin(c.req.header("origin"), c.req.header("host"))) {
+                    return errJson(c, "auth.forbidden_origin", "Forbidden origin", 403);
+                }
+                if (path !== "/api/attachments") {
+                    const ct = (c.req.header("content-type") ?? "")
+                        .split(";")[0]!
+                        .trim()
+                        .toLowerCase();
+                    if (ct !== "application/json") {
+                        return errJson(
+                            c,
+                            "http.unsupported_media_type",
+                            "Content-Type must be application/json",
+                            415,
+                        );
+                    }
+                }
             }
             return next();
         });
@@ -434,10 +492,9 @@ export class ClientGateway {
             return c.json(await this.onDrain(timeoutMs), 200);
         });
 
-        app.post("/api/admin/reload-web-dist", async (c) => {
-            const body = await readJsonBody<{ webDistDir?: unknown }>(c, {});
-            const nextDir = typeof body.webDistDir === "string" ? body.webDistDir : undefined;
-            return c.json({ ok: true, ...this.reloadWebDist(nextDir) }, 200);
+        app.post("/api/admin/reload-web-dist", (c) => {
+            // Never allow request body to override configured webDistDir
+            return c.json({ ok: true, ...this.reloadWebDist() }, 200);
         });
 
         app.post("/api/attachments", async (c) => {
@@ -495,7 +552,7 @@ export class ClientGateway {
             const found = await this.attachments.get(c.req.param("id"));
             if (!found) return errJson(c, "attachments.not_found", "Not found", 404);
             const baseMime = found.meta.mimeType.split(";")[0]!.trim().toLowerCase();
-            const isActive = ACTIVE_ATTACHMENT_MIMES.has(baseMime);
+            const isActive = ACTIVE_ATTACHMENT_MIMES.has(baseMime) || baseMime.endsWith("+xml");
             const body = Readable.toWeb(createReadStream(found.filePath)) as ReadableStream;
             return new Response(body, {
                 status: 200,
@@ -505,7 +562,7 @@ export class ClientGateway {
                     "content-disposition": `${isActive ? "attachment" : "inline"}; filename="${found.meta.name}"`,
                     "cache-control": "private, max-age=86400",
                     "x-content-type-options": "nosniff",
-                    ...(isActive ? { "content-security-policy": "sandbox" } : {}),
+                    "content-security-policy": "sandbox",
                 },
             });
         });
@@ -657,6 +714,7 @@ export class ClientGateway {
             return;
         }
         this.terminalClients.add(ws);
+        this.trackHeartbeat(ws);
         const decoder = new StringDecoder("utf8");
         const detach = session.attach({
             onData: (chunk) => {
@@ -695,8 +753,35 @@ export class ClientGateway {
         });
     }
 
+    private trackHeartbeat(ws: WebSocket): void {
+        this.wsAlive.set(ws, true);
+        ws.on("pong", () => {
+            this.wsAlive.set(ws, true);
+        });
+    }
+
+    private sweepDeadWebSockets(): void {
+        for (const ws of [...this.rpcClients, ...this.terminalClients]) {
+            if (ws.readyState !== WebSocket.OPEN) continue;
+            if (this.wsAlive.get(ws) === false) {
+                try {
+                    ws.terminate();
+                } catch {
+                    // ignore
+                }
+                continue;
+            }
+            this.wsAlive.set(ws, false);
+            try {
+                ws.ping();
+            } catch {
+                // ignore
+            }
+        }
+    }
     private attachRpcSocket(ws: WebSocket): void {
         this.rpcClients.add(ws);
+        this.trackHeartbeat(ws);
         const inflight = new Set<AbortController>();
         this.rpcAbortBySocket.set(ws, inflight);
         ws.on("close", () => {
@@ -760,6 +845,7 @@ export class ClientGateway {
 
     private async attachTerminalSocket(ws: WebSocket, url: URL): Promise<void> {
         this.terminalClients.add(ws);
+        this.trackHeartbeat(ws);
         const abort = new AbortController();
         let attachment: TerminalAttachment | undefined;
         let closed = false;
@@ -777,10 +863,22 @@ export class ClientGateway {
         ws.on("error", cleanup);
 
         try {
+            const tid = url.searchParams.get("threadId")?.trim() || undefined;
             const sid = url.searchParams.get("sessionId")?.trim() || undefined;
             let instance = url.searchParams.get("instance")?.trim() || undefined;
-            let workspacePath = url.searchParams.get("workspace")?.trim() || undefined;
-            if (sid) {
+            let workspacePath =
+                url.searchParams.get("workspace")?.trim() ||
+                url.searchParams.get("cwd")?.trim() ||
+                undefined;
+            if (tid) {
+                const thread = this.domains.sessions.getThread(tid);
+                const session = thread
+                    ? this.domains.sessions.getSession(thread.sessionId)
+                    : undefined;
+                const project = session ? this.domains.projects.get(session.projectId) : undefined;
+                instance ??= project?.instance;
+                workspacePath ??= thread?.workspaceOverride?.path ?? project?.path;
+            } else if (sid) {
                 const session = this.domains.sessions.getSession(sid);
                 const project = session ? this.domains.projects.get(session.projectId) : undefined;
                 const active = session?.activeThreadId
@@ -848,6 +946,13 @@ export class ClientGateway {
                     void attachment
                         .sendInput(msg.data, { ...id, clientSeq: seq }, sendOpts)
                         .catch(() => {});
+                } else if (kind === "signal" && typeof msg.signal === "string") {
+                    const byte = SIGNAL_TO_PTY_BYTE[msg.signal.trim().toUpperCase()];
+                    if (byte) {
+                        void attachment
+                            .sendInput(byte, { ...id, clientSeq: seq }, sendOpts)
+                            .catch(() => {});
+                    }
                 } else if (
                     kind === "resize" &&
                     typeof msg.cols === "number" &&

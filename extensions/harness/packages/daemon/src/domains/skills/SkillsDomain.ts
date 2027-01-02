@@ -1,8 +1,8 @@
-import { readdir, readFile, stat } from "node:fs/promises";
+import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 
-import type { SkillInfo } from "@portable-devshell/harness-contracts";
+import type { CapabilityBoundary, SkillInfo } from "@portable-devshell/harness-contracts";
 import {
     listSkillRelativeFiles,
     managedSkillsRoot,
@@ -35,6 +35,8 @@ export interface ExtendedSkillFrontmatter {
 
 export interface ResolveTurnSkillsOptions {
     readonly modelTriggered?: boolean;
+    readonly workspaceOverridePath?: string;
+    readonly existingBoundary?: CapabilityBoundary;
 }
 
 export interface ResolvedTurnSkills {
@@ -52,6 +54,45 @@ interface ScannedSkillEntry {
 interface CacheBucket {
     readonly scannedAt: number;
     readonly entries: Map<string, ScannedSkillEntry>;
+}
+
+function isPathWithin(realRoot: string, realTarget: string): boolean {
+    const rel = relative(realRoot, realTarget);
+    return !(rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel));
+}
+
+function normalizeToolPattern(pattern: string): string {
+    return pattern.trim().toLowerCase();
+}
+
+function toolBaseName(pattern: string): string {
+    const idx = pattern.indexOf("(");
+    return (idx >= 0 ? pattern.slice(0, idx) : pattern).trim().toLowerCase();
+}
+
+const isUnscopedPattern = (pattern: string): boolean => !pattern.includes("(");
+
+function intersectToolLists(a: readonly string[], b: readonly string[]): string[] {
+    const normA = new Set(a.map(normalizeToolPattern));
+    const normB = new Set(b.map(normalizeToolPattern));
+    const unscopedA = new Set(a.filter(isUnscopedPattern).map(normalizeToolPattern));
+    const unscopedB = new Set(b.filter(isUnscopedPattern).map(normalizeToolPattern));
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const push = (item: string) => {
+        const key = normalizeToolPattern(item);
+        if (!seen.has(key)) {
+            seen.add(key);
+            out.push(item);
+        }
+    };
+    for (const item of b) {
+        if (normA.has(normalizeToolPattern(item)) || unscopedA.has(toolBaseName(item))) push(item);
+    }
+    for (const item of a) {
+        if (normB.has(normalizeToolPattern(item)) || unscopedB.has(toolBaseName(item))) push(item);
+    }
+    return out;
 }
 
 function stripQuotes(value: string): string {
@@ -251,7 +292,8 @@ export class SkillsDomain {
         projectPath?: string,
         opts: ResolveTurnSkillsOptions = {},
     ): Promise<ResolvedTurnSkills> {
-        const catalog = await this.getCachedOrScan(projectPath);
+        const effectiveProjectPath = opts.workspaceOverridePath?.trim() || projectPath;
+        const catalog = await this.getCachedOrScan(effectiveProjectPath);
         if (catalog.size === 0 || !prompt.trim()) {
             return { instructions: "", matchedSkills: [], truncated: false };
         }
@@ -321,12 +363,30 @@ export class SkillsDomain {
         const skillsWithAllowedTools = includedSkills.filter(
             (skill) => skill.allowedTools !== undefined,
         );
-        const allowedTools =
-            skillsWithAllowedTools.length > 0
-                ? Array.from(
-                      new Set(skillsWithAllowedTools.flatMap((skill) => skill.allowedTools ?? [])),
-                  )
-                : undefined;
+        let allowedTools: string[] | undefined;
+        if (skillsWithAllowedTools.length > 0) {
+            let narrowed = [...(skillsWithAllowedTools[0]!.allowedTools ?? [])];
+            for (const skill of skillsWithAllowedTools.slice(1)) {
+                narrowed = intersectToolLists(narrowed, skill.allowedTools ?? []);
+            }
+            if (opts.existingBoundary?.allowedTools !== undefined) {
+                narrowed = intersectToolLists(opts.existingBoundary.allowedTools, narrowed);
+            }
+            if (opts.existingBoundary?.deniedTools?.length) {
+                const denied = new Set(opts.existingBoundary.deniedTools.map(normalizeToolPattern));
+                const unscopedDenied = new Set(
+                    opts.existingBoundary.deniedTools
+                        .filter(isUnscopedPattern)
+                        .map(normalizeToolPattern),
+                );
+                narrowed = narrowed.filter(
+                    (t) =>
+                        !denied.has(normalizeToolPattern(t)) &&
+                        !unscopedDenied.has(toolBaseName(t)),
+                );
+            }
+            allowedTools = narrowed;
+        }
 
         return {
             instructions: blocks.join("\n\n"),
@@ -367,8 +427,15 @@ export class SkillsDomain {
         }
 
         const byName = new Map<string, ScannedSkillEntry>();
+        const realProjectRoot = projectPath
+            ? await realpath(resolve(projectPath)).catch(() => resolve(projectPath))
+            : undefined;
         for (const root of roots) {
-            for (const entry of await this.scanDirectory(root.dir, root.source)) {
+            for (const entry of await this.scanDirectory(
+                root.dir,
+                root.source,
+                root.source === "project" ? realProjectRoot : undefined,
+            )) {
                 const key = entry.info.name.toLowerCase();
                 if (!byName.has(key)) byName.set(key, entry);
             }
@@ -379,11 +446,17 @@ export class SkillsDomain {
     private async scanDirectory(
         rootDir: string,
         source: SkillInfo["source"],
+        realWorkspaceRoot?: string,
     ): Promise<ScannedSkillEntry[]> {
         let dirEntries;
         try {
             dirEntries = await readdir(rootDir, { withFileTypes: true });
         } catch {
+            return [];
+        }
+        const realRoot = await realpath(rootDir).catch(() => undefined);
+        if (!realRoot) return [];
+        if (realWorkspaceRoot && !isPathWithin(realWorkspaceRoot, realRoot)) {
             return [];
         }
 
@@ -399,9 +472,24 @@ export class SkillsDomain {
             const skillDir = join(rootDir, dirent.name);
             const skillMdPath = join(skillDir, "SKILL.md");
             try {
-                const fileStat = await stat(skillMdPath);
+                const realSkillDir = await realpath(skillDir);
+                const realSkillMd = await realpath(skillMdPath);
+                if (
+                    !isPathWithin(realRoot, realSkillDir) ||
+                    !isPathWithin(realSkillDir, realSkillMd)
+                ) {
+                    continue;
+                }
+                if (
+                    realWorkspaceRoot &&
+                    (!isPathWithin(realWorkspaceRoot, realSkillDir) ||
+                        !isPathWithin(realWorkspaceRoot, realSkillMd))
+                ) {
+                    continue;
+                }
+                const fileStat = await stat(realSkillMd);
                 if (!fileStat.isFile() || fileStat.size > MAX_SKILL_READ_BYTES) continue;
-                const markdown = await readFile(skillMdPath, "utf8");
+                const markdown = await readFile(realSkillMd, "utf8");
                 const base = parseSkillFrontmatter(markdown);
                 const { ext, body } = parseFrontmatterAndBody(markdown);
                 const candidateName = base.name?.trim() || dirent.name;

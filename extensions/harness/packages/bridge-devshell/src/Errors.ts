@@ -37,7 +37,6 @@ export class InstanceAccessDeniedError extends Error {
 const OFFLINE_ERROR_CODES = new Set([
     "control.notRunning",
     "control.offline",
-    "ENOENT",
     "ECONNREFUSED",
     "ECONNRESET",
     "EPIPE",
@@ -46,23 +45,31 @@ const OFFLINE_ERROR_CODES = new Set([
     "EHOSTUNREACH",
 ]);
 
-export function isControlOfflineError(error: unknown): boolean {
+export function isControlOfflineError(
+    error: unknown,
+    options: { readonly allowEnoent?: boolean } = {},
+): boolean {
     if (error instanceof ControlOfflineError) return true;
     if (typeof error !== "object" || error === null) return false;
     const candidate = error as { code?: unknown; message?: unknown; cause?: unknown };
-    if (typeof candidate.code === "string" && OFFLINE_ERROR_CODES.has(candidate.code)) {
-        return true;
+    if (typeof candidate.code === "string") {
+        if (OFFLINE_ERROR_CODES.has(candidate.code)) return true;
+        if (options.allowEnoent && candidate.code === "ENOENT") return true;
     }
-    if (
-        typeof candidate.message === "string" &&
-        /(Control server is not running|Endpoint closed|transport closed|WebSocket connection failed|ECONNREFUSED|ENOENT)/iu.test(
-            candidate.message,
-        )
-    ) {
-        return true;
+    if (typeof candidate.message === "string") {
+        if (
+            /(Control server is not running|Endpoint closed|transport closed|WebSocket connection failed|ECONNREFUSED)/iu.test(
+                candidate.message,
+            )
+        ) {
+            return true;
+        }
+        if (options.allowEnoent && /\bENOENT\b/u.test(candidate.message)) {
+            return true;
+        }
     }
     if (candidate.cause !== undefined && candidate.cause !== error) {
-        return isControlOfflineError(candidate.cause);
+        return isControlOfflineError(candidate.cause, options);
     }
     return false;
 }

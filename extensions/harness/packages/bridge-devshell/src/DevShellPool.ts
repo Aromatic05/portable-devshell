@@ -36,6 +36,7 @@ import {
 } from "./WorkerProcess.js";
 
 const DEFAULT_SESSION_CLOSE_TIMEOUT_MS = 3_000;
+const MAX_POOLED_SESSIONS = 16;
 
 export interface DevShellPoolOptions {
     readonly controlUrl?: string;
@@ -62,11 +63,14 @@ export interface CallProjectedToolOptions {
 }
 
 interface ActiveToolSession {
+    readonly key: string;
     readonly instance: string;
     readonly requestedWorkspace: string;
     readonly workspace: string;
     readonly remoteAllowed: boolean;
     readonly tools: readonly DS.AgentToolDefinitionLike[];
+    readonly endpoint: DS.Endpoint;
+    readonly ownsEndpoint: boolean;
     readonly transport: DS.ToolTransport;
     readonly autoContext: DS.AutoContextSession;
     readonly taskHandles: DS.AgentTaskHandleRegistry;
@@ -77,8 +81,9 @@ export class DevShellPool {
     readonly #sessionCloseTimeoutMs: number;
     readonly #localInstances: ReadonlySet<string>;
     readonly #sessionMutex = new DS.KeyedMutex();
-    /** Control binds one active prepared workspace per `(connectionId, instance)`. */
-    readonly #activeSessionByInstance = new Map<string, ActiveToolSession>();
+    /** Isolated Control sessions keyed by `(instance, workspace)` so workspaces never bleed across sessions. */
+    readonly #sessionsByKey = new Map<string, ActiveToolSession>();
+    readonly #primaryEndpointInstances = new Set<string>();
     readonly #readyInstances = new Set<string>();
     readonly #closeController = new AbortController();
 
@@ -210,9 +215,8 @@ export class DevShellPool {
                 matched.supportsRemote,
             );
 
-            const endpoint = await this.#ensureEndpoint(signal);
             if (extracted.isRemote) {
-                await this.#ensureInstanceReady(endpoint, extracted.targetInstance, signal);
+                await this.#ensureInstanceReady(session.endpoint, extracted.targetInstance, signal);
             }
 
             const rawResult = await session.autoContext.execute(
@@ -226,7 +230,7 @@ export class DevShellPool {
                     const transport =
                         invocation.instance === session.instance
                             ? session.transport
-                            : DS.createToolTransport(endpoint, invocation.instance);
+                            : DS.createToolTransport(session.endpoint, invocation.instance);
                     return await transport.callStreaming(
                         matched.devshellName,
                         invocation.payload,
@@ -296,7 +300,12 @@ export class DevShellPool {
             },
             options.signal,
         );
-        return parseStructuredBashResult(result.structured, result.text, Date.now() - startedAt);
+        return parseStructuredBashResult(
+            result.structured,
+            result.text,
+            Date.now() - startedAt,
+            result.isError === true,
+        );
     }
 
     async openTerminalTransport(
@@ -308,7 +317,13 @@ export class DevShellPool {
         if (!trimmed) throw new Error("Terminal instance name must not be empty.");
         return await this.#wrapControlCall(`opening terminal on "${trimmed}"`, async () => {
             const endpoint = await this.#ensureEndpoint(signal);
-            return DS.createTerminalTransport(endpoint, trimmed);
+            const resolved = this.isLocalInstance(trimmed)
+                ? this.#resolveInstanceName(
+                      trimmed,
+                      await this.#fetchControlCatalog(endpoint, signal),
+                  )
+                : trimmed;
+            return DS.createTerminalTransport(endpoint, resolved);
         });
     }
 
@@ -322,10 +337,16 @@ export class DevShellPool {
         if (!trimmed) throw new Error("Process instance name must not be empty.");
         return await this.#wrapControlCall(`starting process on "${trimmed}"`, async () => {
             const endpoint = await this.#ensureEndpoint(signal);
-            await this.#ensureInstanceReady(endpoint, trimmed, signal);
-            const transport = DS.createProcessTransport(endpoint, trimmed);
+            const resolved = this.isLocalInstance(trimmed)
+                ? this.#resolveInstanceName(
+                      trimmed,
+                      await this.#fetchControlCatalog(endpoint, signal),
+                  )
+                : trimmed;
+            await this.#ensureInstanceReady(endpoint, resolved, signal);
+            const transport = DS.createProcessTransport(endpoint, resolved);
             if (transport.exec === undefined) {
-                throw new Error(`Process exec transport is unavailable on "${trimmed}".`);
+                throw new Error(`Process exec transport is unavailable on "${resolved}".`);
             }
             return await transport.exec(input, signal);
         });
@@ -354,28 +375,24 @@ export class DevShellPool {
     }
 
     /**
-     * Releases the active Control tool session for `instance`. When `workspace` is specified,
-     * only closes if `workspace` is still the currently active workspace for that instance.
+     * Releases pooled Control tool session(s) for `instance` (and optionally a specific `workspace`).
      */
     async invalidateSession(instance: string, workspace?: string): Promise<void> {
         const trimmed = instance.trim();
         if (!trimmed) return;
-        await this.#sessionMutex.run(trimmed, async () => {
-            const active = this.#activeSessionByInstance.get(trimmed);
-            if (!active) return;
-            if (
-                workspace !== undefined &&
-                active.requestedWorkspace !== workspace &&
-                active.workspace !== workspace
-            ) {
-                return;
-            }
-            this.#activeSessionByInstance.delete(trimmed);
-            await waitWithTimeout(
-                active.transport.closeSession().catch(() => undefined),
-                this.#sessionCloseTimeoutMs,
-            );
-        });
+        const targets = [...this.#sessionsByKey.values()].filter(
+            (s) =>
+                s.instance === trimmed &&
+                (workspace === undefined ||
+                    s.requestedWorkspace === workspace ||
+                    s.workspace === workspace),
+        );
+        for (const session of targets) {
+            await this.#sessionMutex.run(session.key, async () => {
+                if (this.#sessionsByKey.get(session.key) !== session) return;
+                await this.#closeToolSession(session);
+            });
+        }
     }
 
     async close(): Promise<void> {
@@ -384,16 +401,18 @@ export class DevShellPool {
         if (!this.#closeController.signal.aborted) {
             this.#closeController.abort(new Error("DevShellPool closed."));
         }
-        const active = [...this.#activeSessionByInstance.values()];
-        this.#activeSessionByInstance.clear();
+        const active = [...this.#sessionsByKey.values()];
+        this.#sessionsByKey.clear();
+        this.#primaryEndpointInstances.clear();
         this.#readyInstances.clear();
         await Promise.allSettled(
-            active.map((session) =>
-                waitWithTimeout(
+            active.map(async (session) => {
+                await waitWithTimeout(
                     session.transport.closeSession().catch(() => undefined),
                     this.#sessionCloseTimeoutMs,
-                ),
-            ),
+                );
+                if (session.ownsEndpoint) session.endpoint.close();
+            }),
         );
         this.#endpoint?.close();
         this.#endpoint = undefined;
@@ -503,7 +522,7 @@ export class DevShellPool {
         } catch (error) {
             endpoint.close();
             if (isAbortError(error, signal)) throw error;
-            if (isControlOfflineError(error)) {
+            if (isControlOfflineError(error, { allowEnoent: true })) {
                 throw new ControlOfflineError(
                     "DevShell Control is offline or unreachable; local mode remains available.",
                     { cause: error },
@@ -516,9 +535,60 @@ export class DevShellPool {
     #handleDisconnect(): void {
         const endpoint = this.#endpoint;
         this.#endpoint = undefined;
-        this.#activeSessionByInstance.clear();
+        this.#primaryEndpointInstances.clear();
+        for (const [key, session] of this.#sessionsByKey.entries()) {
+            if (!session.ownsEndpoint || session.endpoint === endpoint) {
+                this.#sessionsByKey.delete(key);
+            }
+        }
         this.#readyInstances.clear();
         endpoint?.close();
+    }
+
+    #evictEndpointSessions(endpoint: DS.Endpoint): void {
+        for (const [key, session] of this.#sessionsByKey.entries()) {
+            if (session.endpoint === endpoint) {
+                this.#sessionsByKey.delete(key);
+            }
+        }
+    }
+
+    async #closeToolSession(session: ActiveToolSession): Promise<void> {
+        this.#sessionsByKey.delete(session.key);
+        if (!session.ownsEndpoint && session.endpoint === this.#endpoint) {
+            this.#primaryEndpointInstances.delete(session.instance);
+        }
+        await waitWithTimeout(
+            session.transport.closeSession().catch(() => undefined),
+            this.#sessionCloseTimeoutMs,
+        );
+        if (session.ownsEndpoint) session.endpoint.close();
+    }
+
+    #resolveInstanceName(
+        requested: string | undefined,
+        catalog: { instances: readonly DS.InstanceListEntry[]; configView?: DS.ConfigView },
+    ): string {
+        const trimmed = requested?.trim();
+        if (trimmed && catalog.instances.some((item) => item.name === trimmed)) {
+            return trimmed;
+        }
+        if (!trimmed || this.isLocalInstance(trimmed)) {
+            const localReady = catalog.instances.find(
+                (item) => item.provider === "local" && item.snapshot.ready,
+            );
+            if (localReady) return localReady.name;
+            const localEnabled = catalog.instances.find(
+                (item) => item.provider === "local" && item.enabled,
+            );
+            if (localEnabled) return localEnabled.name;
+            const fallback = DS.selectDefaultInstanceName(
+                catalog.instances,
+                catalog.configView?.instances,
+            );
+            if (fallback) return fallback;
+        }
+        return trimmed ?? "";
     }
 
     async #fetchControlCatalog(
@@ -543,39 +613,43 @@ export class DevShellPool {
         signal?: AbortSignal,
     ): Promise<ActiveToolSession> {
         signal?.throwIfAborted();
-        const endpoint = await this.#ensureEndpoint(signal);
-        let instanceName = target.instance?.trim() || undefined;
+        const primaryEndpoint = await this.#ensureEndpoint(signal);
+        const requestedInstance = target.instance?.trim() || undefined;
+        let instanceName = requestedInstance;
         let prefetched:
             { instances: readonly DS.InstanceListEntry[]; configView?: DS.ConfigView } | undefined;
 
-        if (!instanceName) {
-            prefetched = await this.#fetchControlCatalog(endpoint, signal);
-            instanceName = DS.selectDefaultInstanceName(
-                prefetched.instances,
-                prefetched.configView?.instances,
-            );
+        if (!instanceName || this.isLocalInstance(instanceName)) {
+            const directHit = instanceName
+                ? this.#sessionsByKey.get(`${instanceName}\0${target.workspace}`)
+                : undefined;
+            if (directHit && directHit.endpoint.connected) {
+                return directHit;
+            }
+            prefetched = await this.#fetchControlCatalog(primaryEndpoint, signal);
+            instanceName = this.#resolveInstanceName(instanceName, prefetched);
         }
 
-        // Lock per instance so concurrent workspace switches on the same connectionId never race.
-        return await this.#sessionMutex.run(instanceName, async () => {
+        const sessionKey = `${instanceName}\0${target.workspace}`;
+        // Lock per (instance, workspace) so concurrent calls for the same workspace reuse cleanly
+        // while distinct workspaces get isolated Control connections.
+        return await this.#sessionMutex.run(sessionKey, async () => {
             signal?.throwIfAborted();
-            const active = this.#activeSessionByInstance.get(instanceName);
-            if (
-                active &&
-                this.isConnected() &&
-                (active.requestedWorkspace === target.workspace ||
-                    active.workspace === target.workspace)
-            ) {
-                return active;
+            const existing = this.#sessionsByKey.get(sessionKey);
+            if (existing && existing.endpoint.connected) {
+                // Refresh LRU order
+                this.#sessionsByKey.delete(sessionKey);
+                this.#sessionsByKey.set(sessionKey, existing);
+                return existing;
             }
 
             const { instances, configView } =
-                prefetched ?? (await this.#fetchControlCatalog(endpoint, signal));
+                prefetched ?? (await this.#fetchControlCatalog(primaryEndpoint, signal));
 
             const selectedEntry = instances.find((item) => item.name === instanceName);
             if (!selectedEntry) throw new Error(`Unknown DevShell instance: ${instanceName}`);
             if (!selectedEntry.snapshot.ready) {
-                await this.#ensureInstanceReady(endpoint, instanceName, signal);
+                await this.#ensureInstanceReady(primaryEndpoint, instanceName, signal);
             } else {
                 this.#readyInstances.add(instanceName);
             }
@@ -586,10 +660,40 @@ export class DevShellPool {
                     ? true
                     : DS.hasRemoteInstanceAccess(entryCfg.security.remote);
 
-            // Control's openSession atomically releases any prior workspace bound to this connectionId.
-            const transport = active?.transport ?? DS.createToolTransport(endpoint, instanceName);
-            const opened = await waitWithAbort(transport.openSession(target.workspace), signal);
-            const contextTransport = DS.createContextTransport(endpoint);
+            // Claim primaryEndpoint synchronously per instance before awaiting so concurrent
+            // workspaces on the same instance never race onto the same Control connection.
+            const ownsEndpoint = this.#primaryEndpointInstances.has(instanceName);
+            if (!ownsEndpoint) this.#primaryEndpointInstances.add(instanceName);
+            let sessionEndpoint: DS.Endpoint;
+            try {
+                sessionEndpoint = ownsEndpoint
+                    ? await this.#connectEndpoint(signal)
+                    : primaryEndpoint;
+            } catch (error) {
+                if (!ownsEndpoint && primaryEndpoint === this.#endpoint) {
+                    this.#primaryEndpointInstances.delete(instanceName);
+                }
+                throw error;
+            }
+            if (ownsEndpoint) {
+                sessionEndpoint.onTransportClose(() => {
+                    this.#evictEndpointSessions(sessionEndpoint);
+                });
+            }
+
+            let opened: Awaited<ReturnType<DS.ToolTransport["openSession"]>>;
+            const transport = DS.createToolTransport(sessionEndpoint, instanceName);
+            try {
+                opened = await waitWithAbort(transport.openSession(target.workspace), signal);
+            } catch (error) {
+                if (ownsEndpoint) sessionEndpoint.close();
+                else if (sessionEndpoint === this.#endpoint) {
+                    this.#primaryEndpointInstances.delete(instanceName);
+                }
+                throw error;
+            }
+
+            const contextTransport = DS.createContextTransport(sessionEndpoint);
             const autoContext = new DS.AutoContextSession({
                 primaryInstance: instanceName,
                 primaryWorkspace: opened.workspace,
@@ -619,17 +723,26 @@ export class DevShellPool {
             });
 
             const nextSession: ActiveToolSession = {
+                key: sessionKey,
                 instance: instanceName,
                 requestedWorkspace: target.workspace,
                 workspace: opened.workspace,
                 remoteAllowed,
                 tools: opened.tools,
+                endpoint: sessionEndpoint,
+                ownsEndpoint,
                 transport,
                 autoContext,
                 taskHandles: new DS.AgentTaskHandleRegistry(),
             };
-            this.#activeSessionByInstance.set(instanceName, nextSession);
+            this.#sessionsByKey.set(sessionKey, nextSession);
             this.#sessionOpenCount += 1;
+            if (this.#sessionsByKey.size > MAX_POOLED_SESSIONS) {
+                const oldest = this.#sessionsByKey.values().next().value;
+                if (oldest && oldest !== nextSession) {
+                    void this.#closeToolSession(oldest).catch(() => undefined);
+                }
+            }
             return nextSession;
         });
     }
@@ -705,6 +818,7 @@ function parseStructuredBashResult(
     structured: JsonValue,
     fallbackText: string,
     fallbackDurationMs: number,
+    isError = false,
 ): ExecCommandResult {
     if (typeof structured === "object" && structured !== null && !Array.isArray(structured)) {
         const record = structured as Record<string, JsonValue>;
@@ -720,13 +834,18 @@ function parseStructuredBashResult(
                 ? record.stderr
                 : typeof errObj?.message === "string"
                   ? errObj.message
-                  : "";
-        const exitCode =
+                  : isError
+                    ? fallbackText
+                    : "";
+        let exitCode: number | null =
             typeof record.exitCode === "number"
                 ? record.exitCode
-                : record.error !== undefined
+                : record.error !== undefined || isError
                   ? 1
                   : null;
+        if (isError && (exitCode === 0 || exitCode === null)) {
+            exitCode = 1;
+        }
         const termSignal =
             typeof record.termSignal === "string" || typeof record.termSignal === "number"
                 ? String(record.termSignal)
@@ -746,6 +865,14 @@ function parseStructuredBashResult(
             ...(timedOut ? { timedOut: true } : {}),
             durationMs,
             ...(truncated ? { truncated: true } : {}),
+        };
+    }
+    if (isError) {
+        return {
+            stdout: "",
+            stderr: fallbackText,
+            exitCode: 1,
+            durationMs: fallbackDurationMs,
         };
     }
     return { stdout: fallbackText, stderr: "", exitCode: 0, durationMs: fallbackDurationMs };

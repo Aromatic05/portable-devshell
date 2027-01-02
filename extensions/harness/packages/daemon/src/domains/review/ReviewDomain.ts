@@ -272,10 +272,29 @@ export class ReviewDomain {
         if (!sessionId) throw new Error("Linked PR sessionId must not be empty");
         if (!url) throw new Error("Linked PR url must not be empty");
 
+        const existingRow = this.store
+            .stmt("SELECT * FROM linked_prs WHERE session_id = ? AND url = ? LIMIT 1")
+            .get(sessionId, url) as Record<string, unknown> | undefined;
+        if (existingRow) {
+            const existing = rowToLinkedPr(existingRow);
+            return this.updatePrState(existing.id, input.state ?? existing.state, {
+                ...(input.number !== undefined ? { number: input.number } : {}),
+                ...(input.title !== undefined ? { title: input.title } : {}),
+                ...(input.headBranch !== undefined ? { headBranch: input.headBranch } : {}),
+                ...(input.baseBranch !== undefined ? { baseBranch: input.baseBranch } : {}),
+            });
+        }
+
         const id = input.id?.trim() || `pr_${randomUUID().slice(0, 12)}`;
         const state = input.state ?? "open";
         return commitDomainTx(this.store, this.bus, "review", "linked_pr.created", () => {
             const now = new Date().toISOString();
+            const raced = this.store
+                .stmt("SELECT * FROM linked_prs WHERE session_id = ? AND url = ? LIMIT 1")
+                .get(sessionId, url) as Record<string, unknown> | undefined;
+            if (raced) {
+                return { result: rowToLinkedPr(raced), payload: null, skipPublish: true };
+            }
             this.store
                 .stmt(
                     `INSERT INTO linked_prs (

@@ -93,7 +93,7 @@ export interface StdioSessionSpawnOptions {
     readonly driverKind: DriverKind;
     readonly command: string;
     readonly args: readonly string[];
-    readonly env: Record<string, string>;
+    readonly env: Record<string, string | undefined>;
     readonly openOptions: DriverOpenOptions;
     readonly hooks?: StdioSessionHooks;
 }
@@ -233,18 +233,7 @@ export class StdioSessionHandle implements HarnessHandle {
         };
         if (this.hooks.eagerAuthenticate && auths.length > 0) await tryAuth(true);
 
-        const mcpServers = this.options.mcpBridgeUrl
-            ? [
-                  {
-                      type: "http" as const,
-                      name: MCP_SERVER_NAME,
-                      url: this.options.mcpBridgeUrl,
-                      headers: this.options.mcpToken
-                          ? [{ name: "Authorization", value: `Bearer ${this.options.mcpToken}` }]
-                          : [],
-                  },
-              ]
-            : [];
+        const mcpServers = this.buildMcpServers();
 
         const metaRes = this.hooks.buildSessionMeta?.({
             agentInfo: info,
@@ -683,6 +672,21 @@ export class StdioSessionHandle implements HarnessHandle {
         }
     }
 
+    private buildMcpServers() {
+        return this.options.mcpBridgeUrl
+            ? [
+                  {
+                      type: "http" as const,
+                      name: MCP_SERVER_NAME,
+                      url: this.options.mcpBridgeUrl,
+                      headers: this.options.mcpToken
+                          ? [{ name: "Authorization", value: `Bearer ${this.options.mcpToken}` }]
+                          : [],
+                  },
+              ]
+            : [];
+    }
+
     async fork(): Promise<{ externalSessionId: string } | undefined> {
         if (!this.supportsFork || !this.externalSessionId || this.closed || this.rpc.isClosed()) {
             return undefined;
@@ -691,7 +695,7 @@ export class StdioSessionHandle implements HarnessHandle {
             const res = await this.rpc.request("session/fork", {
                 sessionId: this.externalSessionId,
                 cwd: this.options.cwd || process.cwd(),
-                mcpServers: [],
+                mcpServers: this.buildMcpServers(),
             });
             const nextId = isRecord(res) ? pickString(res, "sessionId", "session_id") : undefined;
             return nextId && nextId !== this.externalSessionId
@@ -847,7 +851,7 @@ export class StdioSessionHandle implements HarnessHandle {
             { kind: "question", title: parsed.title, questions: parsed.questions },
             turn.abortCtrl.signal,
         );
-        if (!res) return { action: "cancel" };
+        if (!res || res.decision === "deny") return { action: "cancel" };
         const answer =
             res.text ??
             (res.answers
@@ -897,7 +901,7 @@ export class StdioSessionHandle implements HarnessHandle {
                 },
                 turn.abortCtrl.signal,
             );
-            if (!res) return CANCEL_PERM_OUTCOME;
+            if (!res || res.decision === "deny") return CANCEL_PERM_OUTCOME;
             const choice = res.answers?.choice;
             const rawAnswer =
                 res.text ??
@@ -912,7 +916,7 @@ export class StdioSessionHandle implements HarnessHandle {
                           o.optionId === rawAnswer ||
                           o.name?.toLowerCase() === rawAnswer.toLowerCase(),
                   )?.optionId
-                : opts[0]?.optionId;
+                : undefined;
             return matched
                 ? { outcome: { outcome: "selected", optionId: matched } }
                 : CANCEL_PERM_OUTCOME;

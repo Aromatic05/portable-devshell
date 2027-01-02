@@ -31,7 +31,7 @@ const RESERVED_SECRET_KEYS = new Set([
     GATEWAY_TOKEN_ENV,
 ]);
 const INHERITED_ENV_KEYS = [
-    ..."PORTABLE_DEVSHELL_HOME PORTABLE_DEVSHELL_CONTROL_URL PORTABLE_DEVSHELL_CONTROL_TOKEN DEVSHELL_CONTROL_URL DEVSHELL_CONTROL_TOKEN XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME TMPDIR HTTP_PROXY HTTPS_PROXY NO_PROXY SSH_AUTH_SOCK CLAUDE_CONFIG_DIR CODEX_HOME GH_TOKEN GITHUB_TOKEN GIT_SSH_COMMAND SHELL USER LOGNAME TERM LANG LC_ALL LC_CTYPE PATH HOME".split(
+    ..."PORTABLE_DEVSHELL_HOME PORTABLE_DEVSHELL_CONTROL_URL PORTABLE_DEVSHELL_CONTROL_TOKEN DEVSHELL_CONTROL_URL DEVSHELL_CONTROL_TOKEN XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME TMPDIR HTTP_PROXY HTTPS_PROXY NO_PROXY SSH_AUTH_SOCK CLAUDE_CONFIG_DIR CODEX_HOME GEMINI_HOME GH_TOKEN GITHUB_TOKEN GIT_SSH_COMMAND SHELL USER LOGNAME TERM LANG LC_ALL LC_CTYPE PATH HOME".split(
         " ",
     ),
     ...VAULT_SECRET_KEYS,
@@ -150,7 +150,7 @@ export class HarnessDaemonSupervisor {
                 "content-type": "application/json",
                 "x-devshell-gateway-token": active.gatewayToken,
             },
-            body: JSON.stringify({ webDistDir: this.#resolveWebDistDir() }),
+            body: "{}",
             signal: AbortSignal.timeout(5_000),
         });
         return res.ok;
@@ -379,6 +379,7 @@ export class HarnessDaemonSupervisor {
                 new URL(`http://127.0.0.1:${port}/api/health`),
                 gatewayToken,
             );
+            this.#assertStartupRunning(probe);
         } catch (error) {
             await terminateProcess(proc, closed, this.#stopGraceMs).catch(() => undefined);
             unsubErr();
@@ -565,9 +566,9 @@ async function terminateProcess(
 }
 
 const formatExit = (e: HarnessProcessExit): string =>
-    e.code !== undefined
+    e.code !== undefined && e.code !== null
         ? `code ${e.code}`
-        : e.signal !== undefined
+        : e.signal !== undefined && e.signal !== null
           ? `signal ${e.signal}`
           : "unknown";
 const formatEarlyExit = (e: HarnessProcessExit, stderr: string): string =>

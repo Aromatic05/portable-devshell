@@ -204,9 +204,11 @@ export function mapPermissionMode(
     return profile === "auto" ? "bypassPermissions" : undefined;
 }
 
-export function buildProbeEnv(base: Record<string, string>): Record<string, string> {
-    const env: Record<string, string> = { ...base };
-    delete env.FORCE_CODE_TERMINAL;
+export function buildProbeEnv(
+    base: Record<string, string | undefined>,
+): Record<string, string | undefined> {
+    const env: Record<string, string | undefined> = { ...base };
+    env.FORCE_CODE_TERMINAL = undefined;
     return Object.assign(env, {
         ENABLE_CLAUDEAI_MCP_SERVERS: "false",
         CLAUDE_CODE_AUTO_CONNECT_IDE: "0",

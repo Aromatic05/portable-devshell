@@ -35,6 +35,7 @@ import {
     extractItemOutput,
     extractNestedId,
     extractToolInfoFromItem,
+    formatCommandDisplay,
     isBridgeMcpPayload,
     mapApprovalProfile,
     mapDecisionToCodex,
@@ -64,6 +65,8 @@ interface ActiveTurn {
     pendingSteerBoundary: boolean;
     readonly streamedItems: Set<string>;
     readonly startedTools: Map<string, string>;
+    readonly turnStartBaselineUsage?: TokenUsage;
+    accumulatedOutputTokens: number;
     usage?: TokenUsage;
     settled: boolean;
 }
@@ -90,6 +93,7 @@ export class CodexHandle implements HarnessHandle {
     private reasoningEffort?: ReasoningEffort;
     private approvalProfile: ApprovalProfile;
     private baselineTotalUsage?: TokenUsage;
+    private latestTotalUsage?: TokenUsage;
     private readonly getStderrTail: () => string;
     private activeTurn?: ActiveTurn;
     private closed = false;
@@ -136,7 +140,10 @@ export class CodexHandle implements HarnessHandle {
 
     static async open(options: DriverOpenOptions): Promise<CodexHandle> {
         const command = options.instanceConfig.command?.trim() || "codex";
-        const env: Record<string, string> = { ...options.instanceConfig.env, ...options.env };
+        const env: Record<string, string | undefined> = {
+            ...options.instanceConfig.env,
+            ...options.env,
+        };
         if (options.mcpToken) env[CODEX_MCP_TOKEN_ENV_VAR] = options.mcpToken;
         const args = buildCodexConfigArgs({
             executionMode: options.executionMode,
@@ -244,6 +251,8 @@ export class CodexHandle implements HarnessHandle {
                 pendingSteerBoundary: false,
                 streamedItems: new Set(),
                 startedTools: new Map(),
+                turnStartBaselineUsage: this.baselineTotalUsage,
+                accumulatedOutputTokens: 0,
                 settled: false,
             };
             this.activeTurn = turn;
@@ -371,16 +380,31 @@ export class CodexHandle implements HarnessHandle {
         return {};
     }
 
-    async fork(): Promise<{ externalSessionId: string } | undefined> {
-        if (!this.externalSessionId || this.closed || this.rpc.isClosed()) return undefined;
+    // Intentionally omit `fork()`: Codex app-server holds an exclusive per-process
+    // writer lock on threads created by `thread/fork`, so a second CodexHandle
+    // process cannot `thread/resume` the forked id while the parent handle is open.
+    // SessionDomain falls back to a fresh Codex thread with ContextHandoff.
+
+    async rollback(numTurns: number): Promise<boolean> {
+        if (
+            !this.externalSessionId ||
+            this.closed ||
+            this.rpc.isClosed() ||
+            this.activeTurn ||
+            !Number.isInteger(numTurns) ||
+            numTurns <= 0
+        ) {
+            return false;
+        }
         try {
-            const res = await this.rpc.request("thread/fork", { threadId: this.externalSessionId });
-            const nextId = extractNestedId(res, "thread", "threadId");
-            return nextId && nextId !== this.externalSessionId
-                ? { externalSessionId: nextId }
-                : undefined;
+            await this.rpc.request(
+                "thread/rollback",
+                { threadId: this.externalSessionId, numTurns },
+                { timeoutMs: 15_000 },
+            );
+            return true;
         } catch {
-            return undefined;
+            return false;
         }
     }
 
@@ -505,6 +529,7 @@ export class CodexHandle implements HarnessHandle {
         turn.settled = true;
         turn.cleanupAbort();
         if (!turn.abortCtrl.signal.aborted) turn.abortCtrl.abort();
+        if (this.latestTotalUsage) this.baselineTotalUsage = this.latestTotalUsage;
         if (this.activeTurn === turn) this.activeTurn = undefined;
         turn.resolve({
             status,
@@ -612,8 +637,16 @@ export class CodexHandle implements HarnessHandle {
         const turn = this.activeTurn;
         if (!turn || turn.settled) return;
 
+        const notifTurnId =
+            asString(p.turnId) ??
+            asString(p.turn_id) ??
+            (isRecord(p.turn) ? asString(p.turn.id) : undefined);
+
         if (method === "turn/started") {
             turn.activeCodexTurnId ??= extractNestedId(p, "turn", "turnId");
+            return;
+        }
+        if (turn.activeCodexTurnId && notifTurnId && notifTurnId !== turn.activeCodexTurnId) {
             return;
         }
 
@@ -732,28 +765,45 @@ export class CodexHandle implements HarnessHandle {
     private recordUsage(turn: ActiveTurn, payload: unknown): void {
         const parsed = parseCodexTokenUsage(payload);
         if (!parsed) return;
-        const prev = this.baselineTotalUsage;
-        if (parsed.total) this.baselineTotalUsage = parsed.total;
-        const latest: TokenUsage | undefined =
-            parsed.last ??
-            (parsed.total &&
-            prev &&
-            parsed.total.inputTokens >= prev.inputTokens &&
-            parsed.total.outputTokens >= prev.outputTokens
-                ? {
-                      inputTokens: parsed.total.inputTokens - prev.inputTokens,
-                      outputTokens: parsed.total.outputTokens - prev.outputTokens,
-                      ...(parsed.total.cachedTokens !== undefined
-                          ? {
-                                cachedTokens: Math.max(
-                                    0,
-                                    parsed.total.cachedTokens - (prev.cachedTokens ?? 0),
-                                ),
-                            }
-                          : {}),
-                  }
-                : parsed.total);
-        if (!latest) return;
+        const turnBaseline = turn.turnStartBaselineUsage;
+        if (parsed.total) this.latestTotalUsage = parsed.total;
+
+        let inputTokens: number | undefined;
+        let outputTokens: number | undefined;
+        let cachedTokens: number | undefined;
+
+        if (parsed.last) {
+            inputTokens = parsed.last.inputTokens;
+            cachedTokens = parsed.last.cachedTokens;
+            if (!parsed.total) {
+                turn.accumulatedOutputTokens += parsed.last.outputTokens;
+                outputTokens = turn.accumulatedOutputTokens;
+            }
+        }
+        if (parsed.total) {
+            const baseOut = turnBaseline?.outputTokens ?? 0;
+            outputTokens =
+                parsed.total.outputTokens >= baseOut
+                    ? parsed.total.outputTokens - baseOut
+                    : parsed.total.outputTokens;
+            if (inputTokens === undefined) {
+                const baseIn = turnBaseline?.inputTokens ?? 0;
+                inputTokens =
+                    parsed.total.inputTokens >= baseIn
+                        ? parsed.total.inputTokens - baseIn
+                        : parsed.total.inputTokens;
+            }
+            if (cachedTokens === undefined && parsed.total.cachedTokens !== undefined) {
+                const baseCached = turnBaseline?.cachedTokens ?? 0;
+                cachedTokens = Math.max(0, parsed.total.cachedTokens - baseCached);
+            }
+        }
+        if (inputTokens === undefined && outputTokens === undefined) return;
+        const latest: TokenUsage = {
+            inputTokens: inputTokens ?? 0,
+            outputTokens: outputTokens ?? 0,
+            ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+        };
         turn.usage = parsed.contextWindow
             ? { ...latest, contextWindow: parsed.contextWindow }
             : latest;
@@ -924,7 +974,7 @@ export class CodexHandle implements HarnessHandle {
             : method === "applyPatchApproval" || method.includes("fileChange")
               ? "fileChange"
               : method;
-        const cmd = isCmd ? asString(payload.command) : undefined;
+        const cmd = isCmd ? formatCommandDisplay(payload.command) : undefined;
         const res = await raceInteraction(
             turn.sink.requestInteraction,
             {

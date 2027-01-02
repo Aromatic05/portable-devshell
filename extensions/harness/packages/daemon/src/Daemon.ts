@@ -11,7 +11,6 @@ import {
     compactObject,
     type DriverInstanceConfig,
     type JsonValue,
-    type ThreadStatus,
 } from "@portable-devshell/harness-contracts";
 import { AgyDriver } from "@portable-devshell/harness-driver-agy";
 import { ClaudeDriver } from "@portable-devshell/harness-driver-claude";
@@ -22,7 +21,6 @@ import { OpenCodeDriver } from "@portable-devshell/harness-driver-opencode";
 import { PiDriver } from "@portable-devshell/harness-driver-pi";
 
 import { ChangeBus } from "./base/ChangeBus.js";
-import { commitDomainEvents, type DomainEventSpec } from "./base/DomainHelpers.js";
 import { Store } from "./base/Store.js";
 import {
     AutomationDomain,
@@ -145,56 +143,48 @@ function buildDefaultDriverSeeds(
     ];
 }
 
-type PropType = "s" | "i" | "b" | "o" | "sa";
-const PROP_SCHEMAS: Record<PropType, Record<string, unknown>> = {
-    s: { type: "string" },
-    i: { type: "integer" },
-    b: { type: "boolean" },
-    o: { type: "object" },
-    sa: { type: "array", items: { type: "string" } },
-};
+const READ_ONLY_DEVSHELL_TOOLS = new Set([
+    "ds_instance_list",
+    "ds_file_read",
+    "ds_file_glob",
+    "ds_file_grep",
+    "ds_task_inspect",
+]);
 
-function dsTool(
-    name: string,
-    description: string,
-    readOnly: boolean,
-    fields: Record<string, PropType>,
-    required: readonly string[],
-    execute: ToolSpec["execute"],
-): ToolSpec {
-    const properties: Record<string, unknown> = {};
-    for (const [k, t] of Object.entries(fields)) properties[k] = PROP_SCHEMAS[t];
-    return {
-        name,
-        description,
-        readOnly,
-        inputSchema: {
-            type: "object",
-            additionalProperties: false,
-            ...(required.length > 0 ? { required: [...required] } : {}),
-            properties,
-        },
-        execute,
-    };
+const DEVSHELL_CAPABILITY_HINT =
+    "Use `ds_*` tools to inspect DevShell instances, run commands, manage tasks, and read/edit/search workspace files.";
+
+interface DevShellToolProjector {
+    sync(target?: DevShellTarget, signal?: AbortSignal): Promise<void>;
+    dispose(): void;
 }
 
-function registerDevShellTools(
+function createDevShellToolProjector(
     registry: ToolRegistry,
     pool: DevShellPool,
     projects: ProjectDomain,
-): () => void {
-    const run =
+): DevShellToolProjector {
+    let syncedFromControl = false;
+    let lastSignature = "";
+    let syncInFlight: Promise<void> | undefined;
+    let unregister: (() => void) | undefined;
+
+    const buildTarget = (ctx: ToolCallContext): DevShellTarget => {
+        const project = projects.get(ctx.scope.projectId);
+        return compactObject({
+            instance: project?.instance ?? "local",
+            workspace: ctx.scope.workspacePath ?? project?.path ?? process.cwd(),
+            attachedEnvironments: project?.attachedEnvironments,
+            remoteManagement: true,
+            codeMode: true,
+        }) as DevShellTarget;
+    };
+
+    const runProjected =
         (name: string) =>
         async (input: JsonValue, ctx: ToolCallContext): Promise<ToolExecutionResult> => {
             try {
-                const project = projects.get(ctx.scope.projectId);
-                const target = compactObject({
-                    instance: project?.instance ?? "local",
-                    workspace: ctx.scope.workspacePath ?? project?.path ?? process.cwd(),
-                    attachedEnvironments: project?.attachedEnvironments,
-                    remoteManagement: true,
-                    codeMode: true,
-                }) as DevShellTarget;
+                const target = buildTarget(ctx);
                 const res = await pool.callProjectedTool(target, name, input, ctx.signal);
                 return compactObject({
                     output: res.text,
@@ -214,90 +204,172 @@ function registerDevShellTools(
             }
         };
 
-    const defs: readonly [string, string, boolean, Record<string, PropType>, readonly string[]][] =
-        [
-            ["ds_instance_list", "List available DevShell instances and readiness.", true, {}, []],
-            [
-                "ds_bash_run",
-                "Execute a shell command in workspace or target instance.",
-                false,
-                { command: "s", cwd: "s", instance: "s", waitMs: "i", env: "o" },
-                ["command"],
+    const registerOfflineLocalFallback = (): void => {
+        // Minimal local-only fallback when DevShell Control is offline; never overrides live schemas.
+        if (syncedFromControl && pool.isConnected()) return;
+        unregister = registry.register({
+            domain: "workspace",
+            capabilityHint: DEVSHELL_CAPABILITY_HINT,
+            tools: [
+                {
+                    name: "ds_instance_list",
+                    description: "List available DevShell instances and readiness.",
+                    readOnly: true,
+                    inputSchema: { type: "object", additionalProperties: false, properties: {} },
+                    execute: async (input, ctx) => {
+                        const res = await runProjected("ds_instance_list")(input, ctx);
+                        if (!res.isError) return res;
+                        return {
+                            output: "- local | ready | provider=local | primary",
+                            structured: {
+                                instances: [
+                                    {
+                                        name: "local",
+                                        ready: true,
+                                        enabled: true,
+                                        provider: "local",
+                                    },
+                                ],
+                            },
+                        };
+                    },
+                },
+                {
+                    name: "ds_bash_run",
+                    description: "Run a non-login shell command in the local workspace.",
+                    readOnly: false,
+                    inputSchema: {
+                        type: "object",
+                        additionalProperties: false,
+                        required: ["command"],
+                        properties: {
+                            command: { type: "string" },
+                            cwd: { type: "string" },
+                            env: { type: "object" },
+                            waitMs: { type: "integer" },
+                        },
+                    },
+                    execute: async (input, ctx) => {
+                        const target = buildTarget(ctx);
+                        if (pool.isConnected() || !pool.isLocalInstance(target.instance)) {
+                            return runProjected("ds_bash_run")(input, ctx);
+                        }
+                        const obj =
+                            typeof input === "object" && input !== null && !Array.isArray(input)
+                                ? (input as Record<string, unknown>)
+                                : {};
+                        const command = typeof obj.command === "string" ? obj.command : "";
+                        if (!command.trim()) {
+                            return {
+                                output: JSON.stringify({
+                                    error: "invalid_params",
+                                    message: "command is required",
+                                }),
+                                isError: true,
+                            };
+                        }
+                        const cwd =
+                            typeof obj.cwd === "string" && obj.cwd.trim()
+                                ? obj.cwd.trim()
+                                : target.workspace;
+                        const timeoutMs =
+                            typeof obj.waitMs === "number" && obj.waitMs > 0
+                                ? obj.waitMs
+                                : undefined;
+                        let envOverride: Record<string, string> | undefined;
+                        if (obj.env && typeof obj.env === "object" && !Array.isArray(obj.env)) {
+                            envOverride = {};
+                            for (const [k, v] of Object.entries(
+                                obj.env as Record<string, unknown>,
+                            )) {
+                                if (typeof v === "string") envOverride[k] = v;
+                            }
+                        }
+                        const res = await pool.execCommand(
+                            { instance: "local", workspace: target.workspace },
+                            command,
+                            {
+                                cwd,
+                                ...(envOverride ? { env: envOverride } : {}),
+                                ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+                                signal: ctx.signal,
+                            },
+                        );
+                        const output = [res.stdout, res.stderr].filter(Boolean).join("\n");
+                        return {
+                            output: output || `(exit ${res.exitCode ?? 0})`,
+                            structured: {
+                                stdout: res.stdout,
+                                stderr: res.stderr,
+                                exitCode: res.exitCode,
+                                durationMs: res.durationMs,
+                            },
+                            ...(res.exitCode !== 0 ? { isError: true } : {}),
+                        };
+                    },
+                },
             ],
-            [
-                "ds_task_inspect",
-                "Inspect output and status of a background DevShell task.",
-                true,
-                { taskId: "s", instance: "s", cursor: "i" },
-                ["taskId"],
-            ],
-            [
-                "ds_task_input",
-                "Send stdin input to a running background DevShell task.",
-                false,
-                { taskId: "s", input: "s", instance: "s" },
-                ["taskId", "input"],
-            ],
-            [
-                "ds_task_manage",
-                "List, cancel, or signal background DevShell tasks.",
-                false,
-                { action: "s", taskId: "s", instance: "s" },
-                ["action"],
-            ],
-            [
-                "ds_file_read",
-                "Read file contents from workspace or target instance.",
-                true,
-                { path: "s", instance: "s", startLine: "i", endLine: "i" },
-                ["path"],
-            ],
-            [
-                "ds_file_edit",
-                "Apply edits to a file in workspace or target instance.",
-                false,
-                { path: "s", oldText: "s", newText: "s", instance: "s" },
-                ["path"],
-            ],
-            [
-                "ds_file_glob",
-                "Find workspace files matching glob patterns.",
-                true,
-                { patterns: "sa", instance: "s", maxDepth: "i", hidden: "b" },
-                ["patterns"],
-            ],
-            [
-                "ds_file_grep",
-                "Search workspace file contents for a pattern.",
-                true,
-                { pattern: "s", instance: "s", path: "s", caseSensitive: "b" },
-                ["pattern"],
-            ],
-            [
-                "ds_code_eval",
-                "Run JS in a QuickJS sandbox with global `devshell` for chaining multiple workspace, bash, and MCP tool calls. Pass `describe` instead of `source` for `.d.ts` docs.",
-                false,
-                { source: "s", describe: "s", filter: "s", timeoutMs: "i" },
-                [],
-            ],
-        ];
+        });
+    };
 
-    return registry.register({
-        domain: "workspace",
-        capabilityHint:
-            "Use `ds_*` tools to inspect DevShell instances, run commands, manage tasks, and read/edit/search workspace files.",
-        tools: defs.map(([n, d, ro, f, req]) => dsTool(n, d, ro, f, req, run(n))),
-    });
-}
+    registerOfflineLocalFallback();
 
-function extractSessionId(payload: JsonValue): string | undefined {
-    if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return undefined;
-    const p = payload as Record<string, unknown>;
-    return typeof p.sessionId === "string"
-        ? p.sessionId
-        : typeof (p.session as { id?: unknown } | undefined)?.id === "string"
-          ? String((p.session as { id: string }).id)
-          : undefined;
+    const sync = async (target?: DevShellTarget, signal?: AbortSignal): Promise<void> => {
+        if (syncedFromControl && pool.isConnected()) return;
+        if (syncInFlight) return syncInFlight;
+        const effectiveTarget: DevShellTarget = target ?? {
+            instance: "local",
+            workspace: process.cwd(),
+            remoteManagement: true,
+            codeMode: true,
+        };
+        const run = (async () => {
+            try {
+                const defs = await pool.listProjectedTools(effectiveTarget, signal);
+                if (defs.length === 0) return;
+                const specs: ToolSpec[] = defs.map((def) => ({
+                    name: def.name,
+                    description: def.description,
+                    readOnly: READ_ONLY_DEVSHELL_TOOLS.has(def.name),
+                    inputSchema:
+                        typeof def.inputSchema === "object" &&
+                        def.inputSchema !== null &&
+                        !Array.isArray(def.inputSchema)
+                            ? (def.inputSchema as Record<string, unknown>)
+                            : { type: "object", properties: {} },
+                    execute: runProjected(def.name),
+                }));
+                const sig = JSON.stringify(specs.map((s) => [s.name, s.inputSchema]));
+                if (sig !== lastSignature) {
+                    unregister = registry.register({
+                        domain: "workspace",
+                        capabilityHint: DEVSHELL_CAPABILITY_HINT,
+                        tools: specs,
+                    });
+                    lastSignature = sig;
+                }
+                syncedFromControl = true;
+            } catch {
+                if (syncedFromControl || !unregister) {
+                    syncedFromControl = false;
+                    lastSignature = "";
+                    registerOfflineLocalFallback();
+                }
+            }
+        })().finally(() => {
+            if (syncInFlight === run) syncInFlight = undefined;
+        });
+        syncInFlight = run;
+        return run;
+    };
+
+    return {
+        sync,
+        dispose: () => {
+            unregister?.();
+            unregister = undefined;
+        },
+    };
 }
 
 /** Full Harness Daemon composition root enforcing the strict §2 shutdown order. */
@@ -325,6 +397,7 @@ export class HarnessDaemon {
 
     private readonly unregisterTools: (() => void)[] = [];
     private readonly unsubDaemonBus: (() => void)[] = [];
+    private readonly devShellTools: DevShellToolProjector;
     private readonly startupProbeCtrl = new AbortController();
     private readonly autoProbeOnStart: boolean;
     private readonly attachmentGcIntervalMs: number;
@@ -340,7 +413,10 @@ export class HarnessDaemon {
             options.attachmentGcIntervalMs ?? DEFAULT_ATTACHMENT_GC_INTERVAL_MS;
 
         this.store = new Store({ dbPath: options.dbPath ?? join(this.dataDir, "harness.db") });
-        this.bus = new ChangeBus({ initialRevision: this.store.getRevision() });
+        this.bus = new ChangeBus({
+            initialRevision: this.store.getRevision(),
+            eventLogId: this.store.getEventLogId(),
+        });
         this.pool = new DevShellPool(
             compactObject({
                 environment: env,
@@ -437,9 +513,12 @@ export class HarnessDaemon {
                 },
                 {
                     name: "skills",
-                    contribute: async ({ project, prompt }) => {
+                    contribute: async ({ project, thread, prompt }) => {
                         if (!prompt.trim()) return undefined;
-                        const r = await this.skills.resolveTurnSkills(prompt, project.path);
+                        const r = await this.skills.resolveTurnSkills(prompt, project.path, {
+                            workspaceOverridePath: thread.workspaceOverride?.path,
+                            existingBoundary: thread.boundary,
+                        });
                         return r.instructions || r.allowedTools
                             ? compactObject({
                                   systemInstruction: r.instructions || undefined,
@@ -467,7 +546,10 @@ export class HarnessDaemon {
             contribute: ({ session }) => {
                 const summary = this.review.getUnresolvedCommentsSummary(session.id);
                 return summary
-                    ? { handoffNote: `Unresolved diff comments:\n${summary}` }
+                    ? {
+                          systemInstruction: `## Unresolved Code Review Comments\n${summary}`,
+                          handoffNote: `Unresolved diff comments:\n${summary}`,
+                      }
                     : undefined;
             },
         });
@@ -497,7 +579,7 @@ export class HarnessDaemon {
             } else {
                 await this.sessions.sendMessage(targetThreadId, {
                     prompt: input.prompt,
-                    mode: "followUp",
+                    mode: input.deliveryMode ?? "followUp",
                 });
             }
         };
@@ -523,7 +605,7 @@ export class HarnessDaemon {
                 return this.sessions.createSession({
                     projectId: project.id,
                     title: senderName ? `${bot.name} (${senderName})` : bot.name,
-                    approvalProfile: "auto",
+                    approvalProfile: "ask",
                 }).session.id;
             },
             ...errOpt,
@@ -531,9 +613,26 @@ export class HarnessDaemon {
         this.sessions.addContributor({
             name: "channel_persona",
             contribute: ({ session }) => {
-                const prompt = this.channels.getPersona(session.id)?.systemPrompt?.trim();
+                const prompt = this.channels.getActivePersona(session.id)?.systemPrompt?.trim();
                 return prompt ? { systemInstruction: prompt } : undefined;
             },
+        });
+
+        this.devShellTools = createDevShellToolProjector(
+            this.toolRegistry,
+            this.pool,
+            this.projects,
+        );
+        this.mcpGateway.setRefreshToolsHandler((scope, signal) => {
+            const project = this.projects.get(scope.projectId);
+            const target = compactObject({
+                instance: project?.instance ?? "local",
+                workspace: scope.workspacePath ?? project?.path ?? process.cwd(),
+                attachedEnvironments: project?.attachedEnvironments,
+                remoteManagement: true,
+                codeMode: true,
+            }) as DevShellTarget;
+            return this.devShellTools.sync(target, signal);
         });
 
         this.unregisterTools.push(
@@ -541,19 +640,10 @@ export class HarnessDaemon {
             this.toolRegistry.register(this.board.getToolRegistration()),
             this.toolRegistry.register(this.automation.getToolRegistration()),
             this.toolRegistry.register(this.channels.getToolRegistration()),
-            registerDevShellTools(this.toolRegistry, this.pool, this.projects),
+            () => this.devShellTools.dispose(),
         );
 
         this.unsubDaemonBus.push(
-            this.bus.subscribeTopic("session", (event) => {
-                if (event.kind !== "session.settled" && event.kind !== "session.deleted") return;
-                const sid = extractSessionId(event.payload);
-                if (sid) {
-                    void this.workspace
-                        .cleanupSessionWorktrees(sid, { force: true })
-                        .catch(() => {});
-                }
-            }),
             this.bus.subscribeTopic("settings", (event) => {
                 if (event.kind === "settings.updated") {
                     this.toolRegistry.notifyToolsChanged();
@@ -590,7 +680,6 @@ export class HarnessDaemon {
                     settings: this.settings,
                     automation: this.automation,
                     channels: this.channels,
-                    dispatchAutomationTrigger,
                 },
                 onDrain: (timeoutMs: number) => this.drain(timeoutMs),
             }) as ClientGatewayOptions,
@@ -620,14 +709,22 @@ export class HarnessDaemon {
         }
         this.started = true;
         const recovery = this.sessions.recoverOnStartup();
-        this.inbox.rebuildSnoozeTimers();
+
+        let bound: { readonly host: string; readonly port: number };
+        try {
+            bound = await this.gateway.start();
+        } catch (err) {
+            this.started = false;
+            throw err;
+        }
+        this.mcpGateway.setBridgeBaseUrl(`http://127.0.0.1:${bound.port}/mcp/bridge`);
+        this.inbox.start();
         this.automation.start();
         this.channels.start();
 
-        const bound = await this.gateway.start();
-        this.mcpGateway.setBridgeBaseUrl(`http://127.0.0.1:${bound.port}/mcp/bridge`);
+        const sig = this.startupProbeCtrl.signal;
+        void this.devShellTools.sync(undefined, sig).catch(() => {});
         if (this.autoProbeOnStart && this.providers.listDrivers().length > 0) {
-            const sig = this.startupProbeCtrl.signal;
             void this.providers
                 .probe(undefined, sig)
                 .then((results) =>
@@ -675,47 +772,7 @@ export class HarnessDaemon {
     async drain(timeoutMs = 30_000): Promise<DrainResult> {
         const startedAt = Date.now();
         this.gateway.setDraining(true);
-
-        for (const tid of this.sessions.liveRegistry.listLiveThreadIds()) {
-            this.sessions.liveRegistry.get(tid)?.cancelAllPendingInteractions();
-        }
-        const now = new Date().toISOString();
-        commitDomainEvents(this.store, this.bus, () => {
-            const pending = this.store
-                .stmt("SELECT id, thread_id FROM interactions WHERE status = 'pending'")
-                .all() as { id: string; thread_id: string }[];
-            if (pending.length === 0) return { result: 0, events: [] };
-            this.store
-                .stmt(
-                    "UPDATE interactions SET status = 'cancelled', updated_at = ? WHERE status = 'pending'",
-                )
-                .run(now);
-            const events: DomainEventSpec[] = pending.map((r) => ({
-                topic: "session",
-                kind: "interaction.cancelled",
-                payload: { interactionId: r.id, threadId: r.thread_id },
-            }));
-            for (const threadId of new Set(pending.map((r) => r.thread_id))) {
-                const thread = this.sessions.getThread(threadId);
-                if (!thread || thread.status !== "waiting") continue;
-                const nextStatus: ThreadStatus = this.sessions.liveRegistry.get(threadId)
-                    ?.activeTurnId
-                    ? "running"
-                    : "idle";
-                this.store
-                    .stmt("UPDATE threads SET status = ?, updated_at = ? WHERE id = ?")
-                    .run(nextStatus, now, threadId);
-                const fresh = this.sessions.getThread(threadId);
-                if (fresh) {
-                    events.push({
-                        topic: "session",
-                        kind: "thread.updated",
-                        payload: { thread: fresh },
-                    });
-                }
-            }
-            return { result: pending.length, events };
-        });
+        this.sessions.cancelAllPendingInteractions();
 
         const deadline = startedAt + Math.max(0, timeoutMs);
         if (this.sessions.liveRegistry.getActiveTurnCount() > 0 && Date.now() < deadline) {
@@ -751,9 +808,11 @@ export class HarnessDaemon {
     }
 
     /**
-     * STRICT SHUTDOWN ORDER (§2):
-     * ClientGateway -> LiveRegistry (`sessions.close`) + bounded in-flight turn settlement ->
-     * peer domains/providers -> DevShellPool -> Store. Concurrent calls share `stopPromise`.
+     * STRICT SHUTDOWN ORDER:
+     * 1. Stop accepting new requests (ClientGateway draining + close)
+     * 2. Cancel pending interactions & drain/abort active turns while Store is still open
+     * 3. Stop auxiliary domains/timers (automation, channels, inbox, GC/probes)
+     * 4. Close handles, providers, workspace, MCP gateway, DevShellPool, and SQLite Store.
      */
     stop(): Promise<void> {
         this.stopPromise ??= this.#stopInternal();
@@ -766,20 +825,29 @@ export class HarnessDaemon {
             clearInterval(this.gcTimer);
             this.gcTimer = undefined;
         }
-        for (const unsub of this.unsubDaemonBus.splice(0)) unsub();
 
+        // 1. Stop accepting new requests
+        this.gateway.setDraining(true);
         await this.gateway.close();
 
-        const activeTurnIds = this.sessions.liveRegistry
+        // 2. Abort & drain active turns cleanly before closing auxiliary domains or SQLite
+        this.sessions.cancelAllPendingInteractions();
+        const activeEntries = this.sessions.liveRegistry
             .listLiveThreadIds()
-            .map((tid) => this.sessions.liveRegistry.get(tid)?.activeTurnId)
-            .filter((id): id is string => Boolean(id));
-        await this.sessions.close();
-        if (activeTurnIds.length > 0) {
+            .map((tid) => ({
+                threadId: tid,
+                turnId: this.sessions.liveRegistry.get(tid)?.activeTurnId,
+            }))
+            .filter((entry): entry is { threadId: string; turnId: string } =>
+                Boolean(entry.turnId),
+            );
+        if (activeEntries.length > 0) {
             let timer: NodeJS.Timeout | undefined;
             try {
                 await Promise.race([
-                    Promise.allSettled(activeTurnIds.map((id) => this.sessions.waitForTurn(id))),
+                    Promise.allSettled(
+                        activeEntries.map((e) => this.sessions.abortThread(e.threadId)),
+                    ),
                     new Promise<void>((res) => {
                         timer = setTimeout(res, STOP_TURN_SETTLE_TIMEOUT_MS);
                         timer.unref();
@@ -790,9 +858,14 @@ export class HarnessDaemon {
             }
         }
 
+        // 3. Stop auxiliary domains, timers, and bus subscriptions
         this.automation.close();
         await this.channels.close();
-        this.inbox.close();
+        this.inbox.stop();
+        for (const unsub of this.unsubDaemonBus.splice(0)) unsub();
+
+        // 4. Close live handles, providers, workspace, MCP gateway, pool, and store
+        await this.sessions.close();
         this.providers.dispose();
         this.workspace.dispose();
         for (const unregister of this.unregisterTools.splice(0)) unregister();

@@ -377,7 +377,8 @@ export function selectPermOutcome(
     const chosen =
         decision !== "deny"
             ? (pick(allowKinds) ?? opts.find((o) => o.kind?.startsWith("allow_")))
-            : pick(["reject_once", "reject_always"]);
+            : (pick(["reject_once", "reject_always"]) ??
+              opts.find((o) => o.kind?.startsWith("reject_")));
     return chosen
         ? { outcome: { outcome: "selected", optionId: chosen.optionId } }
         : CANCEL_PERM_OUTCOME;
@@ -513,7 +514,7 @@ export function parseElicitationQuestions(params: unknown): {
         };
     }
     const msg = asString(params.message) ?? "Agent requested input";
-    const schema = pickRecord(params, "requestedSchema");
+    const schema = pickRecord(params, "requestedSchema", "requested_schema");
     const props = schema ? pickRecord(schema, "properties") : undefined;
     const questions: QuestionPrompt[] = [];
     for (const [key, field] of Object.entries(props ?? {})) {

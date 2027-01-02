@@ -17,16 +17,22 @@ function shellQuote(arg: string): string {
 
 export function buildWorkerAuthCommand(
     argv: readonly string[],
-    env: Readonly<Record<string, string>>,
+    env: Readonly<Record<string, string | undefined>>,
 ): string {
-    const merged: Record<string, string> = {
+    const merged: Record<string, string | undefined> = {
         TERM: "xterm-256color",
         COLORTERM: "truecolor",
         ...env,
     };
-    const envArgs = Object.entries(merged)
-        .filter(([key]) => ENV_KEY_RE.test(key))
-        .map(([key, value]) => shellQuote(`${key}=${value}`));
+    const envArgs: string[] = [];
+    for (const [key, value] of Object.entries(merged)) {
+        if (!ENV_KEY_RE.test(key)) continue;
+        if (value === undefined) {
+            envArgs.push("-u", key);
+        } else {
+            envArgs.push(shellQuote(`${key}=${value}`));
+        }
+    }
     const cmdArgs = argv.map(shellQuote);
     return `exec env ${[...envArgs, ...cmdArgs].join(" ")}`;
 }
@@ -169,7 +175,7 @@ export class AuthTerminalSession {
     static async openWithWorker(
         transport: TerminalTransport,
         argv: readonly string[],
-        env: Readonly<Record<string, string>>,
+        env: Readonly<Record<string, string | undefined>>,
         workspace: string,
         onProcessExit: (code: number | null, error?: string) => void,
     ): Promise<AuthTerminalSession> {
@@ -203,7 +209,7 @@ export class AuthTerminalSession {
 
     constructor(
         argv: readonly string[],
-        env: Readonly<Record<string, string>>,
+        env: Readonly<Record<string, string | undefined>>,
         onProcessExit: (code: number | null, error?: string) => void,
         workerBackend?: WorkerTerminalBackend,
     ) {
@@ -216,8 +222,11 @@ export class AuthTerminalSession {
             ...process.env,
             TERM: "xterm-256color",
             COLORTERM: "truecolor",
-            ...env,
         };
+        for (const [k, v] of Object.entries(env)) {
+            if (v === undefined) delete mergedEnv[k];
+            else mergedEnv[k] = v;
+        }
         this.child = spawn("python3", ["-u", "-c", PYTHON_PTY_BRIDGE, JSON.stringify(argv)], {
             stdio: ["pipe", "pipe", "pipe"],
             env: mergedEnv,

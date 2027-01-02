@@ -27,8 +27,14 @@ const MCP_SERVER_NAME = "devshell-harness";
 export async function openAgyHandle(options: DriverOpenOptions): Promise<HarnessHandle> {
     const command = options.instanceConfig.command?.trim() || "agy";
     const isStrict = options.executionMode === "devshell-strict";
-    const env: Record<string, string> = { ...options.instanceConfig.env, ...options.env };
-    const homeDir = env.HOME || process.env.HOME;
+    const env: Record<string, string | undefined> = {
+        ...options.instanceConfig.env,
+        ...options.env,
+    };
+    const homeDir = env.HOME || (Object.hasOwn(env, "HOME") ? undefined : process.env.HOME);
+    const geminiHome =
+        env.GEMINI_HOME ||
+        (Object.hasOwn(env, "GEMINI_HOME") ? undefined : process.env.GEMINI_HOME);
     const rawArgs = [...(options.instanceConfig.args ?? [])];
     const args = rawArgs.includes("acp") ? [...rawArgs] : ["acp", ...rawArgs];
 
@@ -40,7 +46,7 @@ export async function openAgyHandle(options: DriverOpenOptions): Promise<Harness
         args.push("--dangerously-skip-permissions");
     }
     if (isStrict) {
-        const agentName = await ensureManagedAgyStrictAgent(true, homeDir);
+        const agentName = await ensureManagedAgyStrictAgent(true, homeDir, geminiHome);
         if (!rawArgs.some((a) => a === "--agent" || a.startsWith("--agent="))) {
             args.push("--agent", agentName);
         }
@@ -59,6 +65,7 @@ export async function openAgyHandle(options: DriverOpenOptions): Promise<Harness
             parentSessionId: sessionId,
             args: options.instanceConfig.args,
             homeDir,
+            geminiHome,
             callIdByExternalId,
             displayNameByExternalId,
         });
@@ -118,7 +125,12 @@ export async function openAgyHandle(options: DriverOpenOptions): Promise<Harness
             resolveMode: resolveAgyMode,
             readContextWindow(sessionId) {
                 currentSessionId = sessionId;
-                return readAgySessionContextWindow(sessionId, options.instanceConfig.args, homeDir);
+                return readAgySessionContextWindow(
+                    sessionId,
+                    options.instanceConfig.args,
+                    homeDir,
+                    geminiHome,
+                );
             },
             collectToolOutputIds(rawOutput, meta) {
                 return collectAgyConvIds(meta, 0, collectAgyConvIds(rawOutput));
@@ -175,6 +187,7 @@ export async function openAgyHandle(options: DriverOpenOptions): Promise<Harness
                     conversationId: externalId,
                     args: options.instanceConfig.args,
                     homeDir,
+                    geminiHome,
                     limit: opts.limit,
                     signal: opts.signal,
                 });

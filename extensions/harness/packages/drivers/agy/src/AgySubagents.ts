@@ -19,9 +19,13 @@ const ACTIVE_STEP_STATUS = new Set(["RUNNING", "PENDING", "IN_PROGRESS", "EXECUT
 const FAILED_STEP_STATUS = new Set(["ERROR", "FAILED", "CANCELLED", "CANCELED"]);
 const TZ_SUFFIX_RE = /(?:Z|[+-]\d{2}:?\d{2})$/iu;
 
-export function resolveAgyGeminiDir(args?: readonly string[], homeDir?: string): string {
+export function resolveAgyGeminiDir(
+    args?: readonly string[],
+    homeDir?: string,
+    geminiHome?: string,
+): string {
     const home = homeDir?.trim() || homedir();
-    const raw = collectCliFlagValues(args, "--gemini-dir")[0];
+    const raw = collectCliFlagValues(args, "--gemini-dir")[0]?.trim() || geminiHome?.trim();
     return raw ? (raw.startsWith("~/") ? join(home, raw.slice(2)) : raw) : join(home, ".gemini");
 }
 
@@ -37,10 +41,11 @@ function resolveBrainTranscriptPath(
     conversationId: string,
     args?: readonly string[],
     homeDir?: string,
+    geminiHome?: string,
 ): string | undefined {
     const clean = conversationId.trim();
     if (!SAFE_ID_RE.test(clean) || clean.includes("..")) return undefined;
-    const gem = resolveAgyGeminiDir(args, homeDir);
+    const gem = resolveAgyGeminiDir(args, homeDir, geminiHome);
     for (const app of candidateAppDirs(args)) {
         const candidate = join(
             gem,
@@ -108,10 +113,11 @@ export function readAgySessionContextWindow(
     sessionId: string | undefined,
     args?: readonly string[],
     homeDir?: string,
+    geminiHome?: string,
 ): number | undefined {
     const sid = sessionId?.trim();
     if (!sid || !SAFE_ID_RE.test(sid) || sid.includes("..")) return undefined;
-    const gem = resolveAgyGeminiDir(args, homeDir);
+    const gem = resolveAgyGeminiDir(args, homeDir, geminiHome);
     for (const app of candidateAppDirs(args)) {
         const dbPath = join(gem, app, "conversations", `${sid}.db`);
         if (!existsSync(dbPath)) continue;
@@ -213,12 +219,13 @@ export function queryAgySubagentsFromDb(opts: {
     readonly parentSessionId: string;
     readonly args?: readonly string[];
     readonly homeDir?: string;
+    readonly geminiHome?: string;
     readonly callIdByExternalId?: ReadonlyMap<string, string>;
     readonly displayNameByExternalId?: ReadonlyMap<string, string>;
 }): NativeSubagentSnapshot[] {
     const parentId = opts.parentSessionId.trim();
     if (!parentId || !SAFE_ID_RE.test(parentId)) return [];
-    const gem = resolveAgyGeminiDir(opts.args, opts.homeDir);
+    const gem = resolveAgyGeminiDir(opts.args, opts.homeDir, opts.geminiHome);
     const byId = new Map<string, NativeSubagentSnapshot>();
 
     for (const app of candidateAppDirs(opts.args)) {
@@ -270,7 +277,7 @@ export function queryAgySubagentsFromDb(opts: {
                 }
                 const transcriptPath =
                     status === "running"
-                        ? resolveBrainTranscriptPath(cid, opts.args, opts.homeDir)
+                        ? resolveBrainTranscriptPath(cid, opts.args, opts.homeDir, opts.geminiHome)
                         : undefined;
                 const activeTool = transcriptPath
                     ? readActiveToolFromTranscriptTail(transcriptPath)
@@ -328,11 +335,17 @@ export async function readAgySubagentTranscript(opts: {
     readonly conversationId: string;
     readonly args?: readonly string[];
     readonly homeDir?: string;
+    readonly geminiHome?: string;
     readonly limit?: number;
     readonly signal?: AbortSignal;
 }): Promise<StepItem[]> {
     if (opts.signal?.aborted) return [];
-    const file = resolveBrainTranscriptPath(opts.conversationId, opts.args, opts.homeDir);
+    const file = resolveBrainTranscriptPath(
+        opts.conversationId,
+        opts.args,
+        opts.homeDir,
+        opts.geminiHome,
+    );
     if (!file) return [];
 
     const limit = Math.min(Math.max(1, Math.floor(opts.limit ?? 80)), 400);

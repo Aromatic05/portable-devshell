@@ -105,7 +105,7 @@ export class CodexDriver implements HarnessDriver {
             windows: [],
             updatedAt,
         });
-        if (signal?.aborted) return unauth();
+        if (signal?.aborted) return undefined;
 
         const snapshot = await withAppServer(config, 12_000, signal, async (rpc) => {
             const [{ account, requiresOpenaiAuth }, cfgRaw] = await Promise.all([
@@ -153,6 +153,6 @@ export class CodexDriver implements HarnessDriver {
                   };
         });
 
-        return snapshot ?? unauth();
+        return snapshot;
     }
 }

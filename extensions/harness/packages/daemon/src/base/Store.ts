@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
@@ -34,6 +35,7 @@ export interface StoreOptions {
 }
 
 export interface SearchItemsOptions {
+    readonly projectId?: string;
     readonly sessionId?: string;
     readonly threadId?: string;
     readonly limit?: number;
@@ -84,13 +86,17 @@ function extractItemSearchText(item: StepItem): string {
     }
 }
 
-function escapeFtsPhrase(query: string): string {
-    const tokens = query
+function sanitizeQueryTokens(query: string): string[] {
+    // Strip NUL and ASCII control chars so FTS5 never throws `unterminated string`
+    return query
+        .replace(/\p{Cc}+/gu, " ")
         .trim()
         .split(/\s+/u)
-        .filter((t) => t.length > 0)
-        .map((t) => `"${t.replace(/"/gu, '""')}"`);
-    return tokens.join(" AND ");
+        .filter((t) => t.length > 0);
+}
+
+function toFtsQuery(tokens: readonly string[]): string {
+    return tokens.map((t) => `"${t.replace(/"/gu, '""')}"`).join(" AND ");
 }
 
 function escapeLike(value: string): string {
@@ -101,8 +107,10 @@ export class Store {
     readonly db: DatabaseSync;
     readonly dbPath: string;
     private readonly statements = new Map<string, StatementSync>();
+    private readonly txAfterCommit: (() => void)[][] = [];
     private txDepth = 0;
     private writeCount = 0;
+    private eventLogIdCache?: string;
 
     constructor(options: StoreOptions) {
         this.dbPath = options.dbPath;
@@ -111,6 +119,7 @@ export class Store {
         }
         this.db = new DatabaseSync(options.dbPath);
         this.db.exec(V2_SCHEMA_SQL);
+        this.db.exec("DROP INDEX IF EXISTS idx_items_thread_seq");
         this.ensureColumns();
         this.migrateLegacyAcpDriverKinds();
         this.initMeta();
@@ -187,6 +196,7 @@ CREATE TABLE threads_v3 (
     backing_json TEXT NOT NULL,
     external_id TEXT,
     handoff_json TEXT,
+    handoff_pending INTEGER NOT NULL DEFAULT 0,
     driver_instance_id TEXT NOT NULL,
     driver_kind TEXT NOT NULL CHECK (driver_kind IN ('agy', 'opencode', 'pi', 'codex', 'claude', 'native')),
     model TEXT,
@@ -208,7 +218,7 @@ CREATE TABLE threads_v3 (
 );
 INSERT INTO threads_v3 (
     id, session_id, parent_thread_id, segment, display_name, agent_type, spawned_by_json,
-    role, status, backing_kind, backing_json, external_id, handoff_json,
+    role, status, backing_kind, backing_json, external_id, handoff_json, handoff_pending,
     driver_instance_id, driver_kind, model, reasoning_effort, workspace_override_json,
     boundary_json, context_json, plan_steps_json, suggested_prompt, active_tool,
     usage_limit_auto_resume, usage_limit_reset_at, restart_note, active_since,
@@ -216,7 +226,7 @@ INSERT INTO threads_v3 (
 )
 SELECT
     id, session_id, parent_thread_id, segment, display_name, agent_type, spawned_by_json,
-    role, status, backing_kind, backing_json, external_id, handoff_json,
+    role, status, backing_kind, backing_json, external_id, handoff_json, handoff_pending,
     driver_instance_id,
     CASE
         WHEN driver_kind = 'acp' THEN COALESCE(
@@ -239,6 +249,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_threads_projected_ext
     WHERE backing_kind = 'projected' AND external_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_threads_session_created
     ON threads (session_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_threads_parent
+    ON threads (parent_thread_id);
 `);
             }
             this.db
@@ -290,6 +302,11 @@ CREATE INDEX IF NOT EXISTS idx_threads_session_created
             ],
             ["triggers", "callback_secret", "ALTER TABLE triggers ADD COLUMN callback_secret TEXT"],
             ["triggers", "task_id", "ALTER TABLE triggers ADD COLUMN task_id TEXT"],
+            [
+                "threads",
+                "handoff_pending",
+                "ALTER TABLE threads ADD COLUMN handoff_pending INTEGER NOT NULL DEFAULT 0",
+            ],
         ];
         for (const [table, column, ddl] of required) {
             const cols = this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
@@ -304,6 +321,31 @@ CREATE INDEX IF NOT EXISTS idx_threads_session_created
             String(SCHEMA_VERSION),
         );
         this.stmt("INSERT OR IGNORE INTO meta (key, value) VALUES ('revision', '0')").run();
+        this.stmt("INSERT OR IGNORE INTO meta (key, value) VALUES ('event_log_id', ?)").run(
+            randomUUID(),
+        );
+    }
+
+    getEventLogId(): string {
+        if (!this.eventLogIdCache) {
+            const row = this.stmt("SELECT value FROM meta WHERE key = 'event_log_id'").get() as
+                { value: string } | undefined;
+            this.eventLogIdCache = row?.value || randomUUID();
+            if (!row?.value) {
+                this.stmt(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES ('event_log_id', ?)",
+                ).run(this.eventLogIdCache);
+            }
+        }
+        return this.eventLogIdCache;
+    }
+
+    onAfterCommit(fn: () => void): void {
+        if (this.txDepth === 0) {
+            fn();
+            return;
+        }
+        this.txAfterCommit[this.txAfterCommit.length - 1]!.push(fn);
     }
 
     stmt(sql: string): StatementSync {
@@ -345,15 +387,21 @@ CREATE INDEX IF NOT EXISTS idx_threads_session_created
             this.db.exec(`SAVEPOINT ${sp}`);
         }
         this.txDepth = depth + 1;
+        this.txAfterCommit.push([]);
+        let result!: T;
+        let committedCallbacks: (() => void)[] | undefined;
         try {
-            const result = fn();
+            result = fn();
             if (depth === 0) {
                 this.db.exec("COMMIT");
+                committedCallbacks = this.txAfterCommit.pop();
             } else {
                 this.db.exec(`RELEASE SAVEPOINT ${sp}`);
+                const merged = this.txAfterCommit.pop() ?? [];
+                this.txAfterCommit[this.txAfterCommit.length - 1]!.push(...merged);
             }
-            return result;
         } catch (error) {
+            this.txAfterCommit.pop();
             try {
                 if (depth === 0) {
                     this.db.exec("ROLLBACK");
@@ -364,10 +412,14 @@ CREATE INDEX IF NOT EXISTS idx_threads_session_created
             } catch {
                 // SQLite may have auto-rolled-back on constraint/commit failure
             }
-            throw error;
-        } finally {
             this.txDepth = depth;
+            throw error;
         }
+        this.txDepth = depth;
+        if (committedCallbacks) {
+            for (const cb of committedCallbacks) cb();
+        }
+        return result;
     }
 
     resolvePathToThreadId(path: string): string | undefined {
@@ -442,15 +494,22 @@ CREATE INDEX IF NOT EXISTS idx_threads_session_created
     }
 
     searchItems(query: string, opts: SearchItemsOptions = {}): SearchItemHit[] {
-        const trimmed = query.trim();
-        if (!trimmed) return [];
+        const tokens = sanitizeQueryTokens(query);
+        if (tokens.length === 0) return [];
         const limit = clampLimit(opts.limit, 50, 200);
-        const useLike = CJK_RE.test(trimmed);
-        const matchParam = useLike ? `%${escapeLike(trimmed)}%` : escapeFtsPhrase(trimmed);
-        if (!matchParam) return [];
+        const useLike = tokens.some((tok) => CJK_RE.test(tok));
 
-        const conditions = [useLike ? "i.text LIKE ? ESCAPE '\\'" : "items_fts MATCH ?"];
-        const params: (string | number)[] = [matchParam];
+        const conditions: string[] = [];
+        const params: (string | number)[] = [];
+        if (useLike) {
+            for (const tok of tokens) {
+                conditions.push("i.text LIKE ? ESCAPE '\\'");
+                params.push(`%${escapeLike(tok)}%`);
+            }
+        } else {
+            conditions.push("items_fts MATCH ?");
+            params.push(toFtsQuery(tokens));
+        }
         if (opts.threadId) {
             conditions.push("i.thread_id = ?");
             params.push(opts.threadId);
@@ -459,14 +518,20 @@ CREATE INDEX IF NOT EXISTS idx_threads_session_created
             conditions.push("t.session_id = ?");
             params.push(opts.sessionId);
         }
+        if (opts.projectId) {
+            conditions.push("s.project_id = ?");
+            params.push(opts.projectId);
+        }
         params.push(limit);
 
         const fromClause = useLike
             ? "FROM items i"
             : "FROM items_fts JOIN items i ON i.rowid = items_fts.rowid";
+        const projectJoin = opts.projectId ? "JOIN sessions s ON s.id = t.session_id" : "";
         const sql = `SELECT i.id, i.thread_id, t.session_id, i.seq, i.kind, i.text, i.created_at
             ${fromClause}
             JOIN threads t ON t.id = i.thread_id
+            ${projectJoin}
             WHERE ${conditions.join(" AND ")}
             ORDER BY i.created_at DESC
             LIMIT ?`;
@@ -491,10 +556,10 @@ CREATE INDEX IF NOT EXISTS idx_threads_session_created
     }
 
     searchMemories(query: string, opts: SearchMemoriesOptions = {}): MemoryEntry[] {
-        const trimmed = query.trim();
-        if (!trimmed) return [];
+        const tokens = sanitizeQueryTokens(query);
+        if (tokens.length === 0) return [];
         const limit = clampLimit(opts.limit, 50, 200);
-        const useLike = CJK_RE.test(trimmed);
+        const useLike = tokens.some((tok) => CJK_RE.test(tok));
         const scopeFilters: string[] = [];
         const scopeParams: (string | number)[] = [];
         if (opts.scope) {
@@ -522,21 +587,45 @@ CREATE INDEX IF NOT EXISTS idx_threads_session_created
         const extraWhere = scopeFilters.length > 0 ? ` AND ${scopeFilters.join(" AND ")}` : "";
         let rows: Record<string, unknown>[];
         if (useLike) {
-            const pat = `%${escapeLike(trimmed)}%`;
+            const tokenClauses: string[] = [];
+            const likeParams: string[] = [];
+            for (const tok of tokens) {
+                const pat = `%${escapeLike(tok)}%`;
+                tokenClauses.push(
+                    "(m.key LIKE ? ESCAPE '\\' OR m.title LIKE ? ESCAPE '\\' OR m.content LIKE ? ESCAPE '\\' OR COALESCE(m.tags_json, '') LIKE ? ESCAPE '\\')",
+                );
+                likeParams.push(pat, pat, pat, pat);
+            }
             const sql = `SELECT m.* FROM memories m
-                WHERE (m.title LIKE ? ESCAPE '\\' OR m.content LIKE ? ESCAPE '\\')${extraWhere}
+                WHERE (${tokenClauses.join(" AND ")})${extraWhere}
                 ORDER BY m.pinned DESC, m.updated_at DESC
                 LIMIT ?`;
-            rows = this.stmt(sql).all(pat, pat, ...scopeParams, limit) as Record<string, unknown>[];
+            rows = this.stmt(sql).all(...likeParams, ...scopeParams, limit) as Record<
+                string,
+                unknown
+            >[];
         } else {
-            const ftsExpr = escapeFtsPhrase(trimmed);
-            if (!ftsExpr) return [];
-            const sql = `SELECT m.* FROM memories_fts
-                JOIN memories m ON m.rowid = memories_fts.rowid
-                WHERE memories_fts MATCH ?${extraWhere}
+            const ftsExpr = toFtsQuery(tokens);
+            const metaClauses: string[] = [];
+            const metaParams: string[] = [];
+            for (const tok of tokens) {
+                const pat = `%${escapeLike(tok)}%`;
+                metaClauses.push(
+                    "(m.key LIKE ? ESCAPE '\\' OR COALESCE(m.tags_json, '') LIKE ? ESCAPE '\\')",
+                );
+                metaParams.push(pat, pat);
+            }
+            const sql = `SELECT m.* FROM memories m
+                WHERE (
+                    m.rowid IN (SELECT rowid FROM memories_fts WHERE memories_fts MATCH ?)
+                    OR (${metaClauses.join(" AND ")})
+                )${extraWhere}
                 ORDER BY m.pinned DESC, m.updated_at DESC
                 LIMIT ?`;
-            rows = this.stmt(sql).all(ftsExpr, ...scopeParams, limit) as Record<string, unknown>[];
+            rows = this.stmt(sql).all(ftsExpr, ...metaParams, ...scopeParams, limit) as Record<
+                string,
+                unknown
+            >[];
         }
         return rows.map(rowToMemoryEntry);
     }
@@ -612,6 +701,7 @@ export function rowToThread(row: Record<string, unknown>): Thread {
         status: row.status as Thread["status"],
         backing: JSON.parse(String(row.backing_json)) as Thread["backing"],
         handoff: parseJsonCol<Thread["handoff"]>(row.handoff_json),
+        handoffPending: row.handoff_pending ? true : undefined,
         driverInstanceId: String(row.driver_instance_id),
         driverKind: row.driver_kind as Thread["driverKind"],
         model: colStr(row.model),

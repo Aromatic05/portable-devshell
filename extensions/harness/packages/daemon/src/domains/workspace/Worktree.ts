@@ -7,7 +7,7 @@ import type { WorktreeInfo } from "@portable-devshell/harness-contracts";
 
 import type { ChangeBus, Store } from "../../base/index.js";
 import { ensureDir, mergeTargetEnv, normalizeTargetPath, readWorkspaceFile } from "./Files.js";
-import { runGit } from "./Git.js";
+import { runGit, validateGitRef } from "./Git.js";
 import { loadRepoHarnessConfig, runLifecycleHooks } from "./Hooks.js";
 import {
     WorktreeOwnershipError,
@@ -99,7 +99,7 @@ export class WorktreeManager {
             ownedByHarness: info.ownedByHarness === true,
             createdAt: info.createdAt ?? new Date().toISOString(),
         };
-        const rev = this.store.transaction(() => {
+        this.store.transaction(() => {
             this.store
                 .stmt(
                     `INSERT INTO worktrees (id, project_id, session_id, thread_id, path, branch, base_ref, owned_by_harness, created_at)
@@ -116,10 +116,12 @@ export class WorktreeManager {
                     record.ownedByHarness ? 1 : 0,
                     record.createdAt,
                 );
-            return this.store.bumpRevision();
-        });
-        this.bus?.publishCommitted(rev, "workspace", "worktree.created", {
-            worktree: record,
+            const rev = this.store.bumpRevision();
+            this.store.onAfterCommit(() => {
+                this.bus?.publishCommitted(rev, "workspace", "worktree.created", {
+                    worktree: record,
+                });
+            });
         });
         return record;
     }
@@ -128,7 +130,10 @@ export class WorktreeManager {
         const { repoTarget } = input;
         const isLocal = this.pool.isLocalInstance(repoTarget.instance);
         const id = `wt_${randomUUID().slice(0, 8)}`;
-        const branch = input.branch?.trim() || `harness/${id}`;
+        const branch = validateGitRef("branch", input.branch?.trim() || `harness/${id}`);
+        const safeBaseRef = input.baseRef?.trim()
+            ? validateGitRef("baseRef", input.baseRef, { allowRevOperators: true })
+            : undefined;
         const repoPath = normalizeTargetPath(isLocal, repoTarget.path);
         const repoName = isLocal ? basename(repoPath) : posix.basename(repoPath);
         const defaultRoot = isLocal
@@ -167,14 +172,15 @@ export class WorktreeManager {
                 )
             ).exitCode === 0;
         const addArgs = branchExists
-            ? ["worktree", "add", worktreePath, branch]
+            ? ["worktree", "add", "--", worktreePath, branch]
             : [
                   "worktree",
                   "add",
                   "-b",
                   branch,
+                  "--",
                   worktreePath,
-                  ...(input.baseRef ? [input.baseRef] : []),
+                  ...(safeBaseRef ? [safeBaseRef] : []),
               ];
         await runGit(this.pool, repoTarget, addArgs, { env: input.env, signal: input.signal });
 
@@ -249,6 +255,8 @@ export class WorktreeManager {
                 : await runLifecycleHooks(this.pool, wtTarget, "setup", {
                       env: input.env,
                       signal: input.signal,
+                      store: this.store,
+                      trustProjectPath: repoPath,
                   });
         return { worktree, setupHooks };
     }
@@ -292,6 +300,8 @@ export class WorktreeManager {
                 : await runLifecycleHooks(this.pool, wtTarget, "teardown", {
                       env: options.env,
                       signal: options.signal,
+                      store: this.store,
+                      trustProjectPath: repoTarget.path,
                   }).catch(() => []);
 
         if (missingOnDisk) {
@@ -337,13 +347,15 @@ export class WorktreeManager {
             );
         }
 
-        const rev = this.store.transaction(() => {
+        this.store.transaction(() => {
             this.store.stmt("DELETE FROM worktrees WHERE id = ?").run(record.id);
-            return this.store.bumpRevision();
-        });
-        this.bus?.publishCommitted(rev, "workspace", "worktree.removed", {
-            worktreeId: record.id,
-            path: record.path,
+            const rev = this.store.bumpRevision();
+            this.store.onAfterCommit(() => {
+                this.bus?.publishCommitted(rev, "workspace", "worktree.removed", {
+                    worktreeId: record.id,
+                    path: record.path,
+                });
+            });
         });
         return { removed: true, worktreeId: record.id, path: record.path, teardownHooks };
     }
@@ -364,13 +376,14 @@ export class WorktreeManager {
         const normalizedRecordPath = normalizeTargetPath(isLocal, record.path);
         const activeRows = this.store
             .stmt(
-                `SELECT id, workspace_override_json FROM threads
+                `SELECT id, session_id, workspace_override_json FROM threads
                  WHERE workspace_override_json IS NOT NULL
                    AND status NOT IN ('terminated', 'frozen')`,
             )
-            .all() as { id: string; workspace_override_json: string }[];
+            .all() as { id: string; session_id: string; workspace_override_json: string }[];
         for (const row of activeRows) {
             if (options.callerThreadId && row.id === options.callerThreadId) continue;
+            if (options.callerSessionId && row.session_id === options.callerSessionId) continue;
             try {
                 const override = JSON.parse(row.workspace_override_json) as {
                     path?: string;
