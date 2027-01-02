@@ -131,6 +131,10 @@ export function registerSessionTools(registry: ToolRegistry, session: SessionDom
                         driverInstanceId: { type: "string" },
                         model: { type: "string" },
                         wakeParent: { type: "boolean" },
+                        isolateWorktree: {
+                            type: "boolean",
+                            description: "Create an isolated Git worktree for this subagent",
+                        },
                         boundary: {
                             type: "object",
                             additionalProperties: false,
@@ -168,6 +172,7 @@ export function registerSessionTools(registry: ToolRegistry, session: SessionDom
                             driverInstanceId: str(obj.driverInstanceId),
                             model: str(obj.model),
                             wakeParent: bool(obj.wakeParent),
+                            isolateWorktree: bool(obj.isolateWorktree),
                             boundary,
                         }) as SpawnSubagentInput,
                     );
@@ -177,6 +182,8 @@ export function registerSessionTools(registry: ToolRegistry, session: SessionDom
                             path: spawned.path,
                             status: spawned.thread.status,
                             turnId: spawned.turn?.id,
+                            workspacePath: spawned.thread.workspaceOverride?.path,
+                            branch: spawned.thread.workspaceOverride?.branch,
                         }) as JsonValue,
                     };
                 },

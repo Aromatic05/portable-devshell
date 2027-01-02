@@ -196,6 +196,16 @@ export class WorkspaceDomain {
         this.worktrees.listWorktrees(filter);
     removeWorktree = (idOrPath: string, opts?: RemoveWorktreeOptions) =>
         this.worktrees.removeWorktree(idOrPath, opts);
+    renameWorktreeBranch = (idOrPath: string, label: string, opts?: WorkspaceCallOptions) =>
+        this.worktrees.renameWorktreeBranch(idOrPath, label, opts);
+    scanCleanableWorktrees = (
+        filter?: { readonly projectId?: string },
+        opts?: WorkspaceCallOptions,
+    ) => this.worktrees.scanCleanableWorktrees(filter, opts);
+    pruneCleanableWorktrees = (
+        input?: { readonly worktreeIds?: readonly string[]; readonly projectId?: string },
+        opts?: WorkspaceCallOptions,
+    ) => this.worktrees.pruneCleanableWorktrees(input, opts);
 
     // Checkpoints
     createCheckpoint = (

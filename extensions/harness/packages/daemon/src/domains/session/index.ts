@@ -32,6 +32,15 @@ export {
 } from "./SessionStore.js";
 export { ProjectedSync } from "./ProjectedSync.js";
 export { EraHandoffController, type EraHandoffResult } from "./EraHandoff.js";
+export {
+    attemptUsageLimitFailover,
+    formatAccountLabel,
+    isUsageLimitFailure,
+    resolveFailoverModel,
+    selectFailoverAccount,
+    type UsageLimitFailoverDeps,
+    type UsageLimitFailoverInput,
+} from "./AccountFailover.js";
 export { TurnRunner, type SendMessageResult } from "./TurnRunner.js";
 export { registerSessionTools } from "./SessionTools.js";
 export {

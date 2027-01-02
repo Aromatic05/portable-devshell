@@ -4,6 +4,7 @@ import type {
     BotTestResult,
     ChannelBinding,
     CheckpointInfo,
+    CleanableWorktreeReport,
     DiffComment,
     DirectoryBrowseResponse,
     DriverInstanceConfig,
@@ -25,6 +26,7 @@ import type {
     ProviderAuthConnectionsResult,
     ProviderAuthMethod,
     ProviderProbeResult,
+    PruneWorktreesResult,
     SessionInboxState,
     SessionPersona,
     SkillInfo,
@@ -517,6 +519,11 @@ export interface RpcMethods {
     "workspace.removeWorktree": RpcReq<
         { readonly worktreeId: string; readonly force?: boolean },
         { readonly removed: boolean }
+    >;
+    "workspace.scanCleanableWorktrees": RpcOpt<Partial<Pid>, readonly CleanableWorktreeReport[]>;
+    "workspace.pruneCleanableWorktrees": RpcOpt<
+        { readonly worktreeIds?: readonly string[]; readonly projectId?: string },
+        PruneWorktreesResult
     >;
     "workspace.listCheckpoints": RpcReq<Sid, readonly CheckpointInfo[]>;
     "workspace.createCheckpoint": RpcReq<Sid & { readonly message?: string }, CheckpointInfo>;

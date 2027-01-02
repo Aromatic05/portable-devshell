@@ -25,7 +25,7 @@ import {
     type TurnOutcome,
 } from "@portable-devshell/harness-driver-core";
 
-import type { ChangeBus, DomainEventSpec } from "../../base/index.js";
+import type { ChangeBus, DomainEventSpec, PendingEffects } from "../../base/index.js";
 import type { AllocateMcpScopeInput, McpGateway } from "../../gateways/mcp/McpGateway.js";
 import type { WorkspaceDomain } from "../workspace/WorkspaceDomain.js";
 import type { BackgroundPrewarm } from "./BackgroundPrewarm.js";
@@ -55,6 +55,7 @@ export interface TurnRunnerDeps {
     readonly projectedSync: ProjectedSync;
     readonly workspace?: WorkspaceDomain;
     readonly prewarm?: BackgroundPrewarm;
+    readonly pendingEffects?: PendingEffects;
     readonly getContextPolicy: () => ContextPolicyConfig;
     readonly resolveModelContextWindow: (
         driverInstanceId: string,
@@ -88,6 +89,14 @@ export interface TurnRunnerDeps {
     ) => Promise<DriverInteractionResolution>;
     readonly materializePendingSwitch: (sessionId: string) => Promise<EraHandoffResult | undefined>;
     readonly maybeWakeLiveParent: (childThreadId: string) => Promise<void>;
+    readonly attemptUsageLimitFailover?: (input: {
+        readonly sessionId: string;
+        readonly threadId: string;
+        readonly turn: Turn;
+        readonly outcome: TurnOutcome;
+        readonly failoverHops: number;
+        readonly triedDriverInstanceIds: readonly string[];
+    }) => Promise<boolean>;
     readonly onMainTurnCompleted?: (
         sessionId: string,
         threadId: string,
@@ -244,6 +253,8 @@ export class TurnRunner {
             readonly idempotencyKey?: string;
             readonly eraHandoff?: EraHandoffResult;
             readonly existingQueuedTurnId?: string;
+            readonly failoverHops?: number;
+            readonly triedDriverInstanceIds?: readonly string[];
         },
     ): Promise<SendMessageResult> {
         const { s, liveRegistry } = this.deps;
@@ -419,6 +430,8 @@ export class TurnRunner {
             live,
             transition.turn,
             transition.abortController,
+            input.failoverHops ?? 0,
+            input.triedDriverInstanceIds ?? [],
         );
         this.turnWaiters.set(transition.turn.id, runPromise);
         void runPromise.finally(() => {
@@ -463,6 +476,8 @@ export class TurnRunner {
         live: LiveThread,
         turn: Turn,
         abortController: AbortController,
+        failoverHops = 0,
+        triedDriverInstanceIds: readonly string[] = [],
     ): Promise<Turn | undefined> {
         const { s, bus, mcpGateway, liveRegistry, projectedSync, workspace } = this.deps;
         const threadId = live.threadId;
@@ -622,12 +637,21 @@ export class TurnRunner {
                                     : [],
                             };
                         });
-                        void workspace
-                            .pruneCheckpoints(
-                                { instance: project.instance, path: wsPath },
-                                { scope: session.id, keepLast: 30 },
-                            )
-                            .catch(() => {});
+                        if (this.deps.pendingEffects) {
+                            this.deps.pendingEffects.enqueue("checkpoint.prune", {
+                                instance: project.instance,
+                                path: wsPath,
+                                scope: session.id,
+                                keepLast: 30,
+                            });
+                        } else {
+                            void workspace
+                                .pruneCheckpoints(
+                                    { instance: project.instance, path: wsPath },
+                                    { scope: session.id, keepLast: 30 },
+                                )
+                                .catch(() => {});
+                        }
                     })
                     .catch(() => {});
             }
@@ -1139,6 +1163,19 @@ export class TurnRunner {
         });
 
         liveRegistry.syncKeepAwake();
+        if (outcome.status === "failed" && this.deps.attemptUsageLimitFailover) {
+            const failedOver = await this.deps
+                .attemptUsageLimitFailover({
+                    sessionId: session.id,
+                    threadId,
+                    turn,
+                    outcome,
+                    failoverHops,
+                    triedDriverInstanceIds,
+                })
+                .catch(() => false);
+            if (failedOver) return settledTurn;
+        }
         if (outcome.usageLimitResetAt && s.getThread(threadId)?.usageLimitAutoResume) {
             this.scheduleUsageLimitResume(threadId, outcome.usageLimitResetAt);
         }

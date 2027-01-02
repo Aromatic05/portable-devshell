@@ -186,6 +186,25 @@ export interface WorktreeInfo {
     readonly createdAt: string;
 }
 
+export interface CleanableWorktreeReport {
+    readonly id: string;
+    readonly projectId: string;
+    readonly path: string;
+    readonly branch: string;
+    readonly sessionId?: string;
+    readonly cleanWorkingTree: boolean;
+    readonly mergedIntoBase: boolean;
+    readonly hasUnpushedCommits: boolean;
+    readonly hasActiveThread: boolean;
+    readonly safeToRemove: boolean;
+    readonly reasons: readonly string[];
+}
+
+export interface PruneWorktreesResult {
+    readonly removedIds: readonly string[];
+    readonly skipped: readonly { readonly id: string; readonly reason: string }[];
+}
+
 export interface WorkspaceFileEntry {
     readonly path: string;
     readonly name: string;

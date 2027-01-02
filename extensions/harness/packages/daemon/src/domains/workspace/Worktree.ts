@@ -3,9 +3,13 @@ import { existsSync } from "node:fs";
 import { basename, dirname, posix, resolve } from "node:path";
 
 import type { DevShellPool } from "@portable-devshell/harness-bridge-devshell";
-import type { WorktreeInfo } from "@portable-devshell/harness-contracts";
+import type {
+    CleanableWorktreeReport,
+    PruneWorktreesResult,
+    WorktreeInfo,
+} from "@portable-devshell/harness-contracts";
 
-import type { ChangeBus, Store } from "../../base/index.js";
+import { rowToThread, type ChangeBus, type Store } from "../../base/index.js";
 import { ensureDir, mergeTargetEnv, normalizeTargetPath, readWorkspaceFile } from "./Files.js";
 import { runGit, validateGitRef } from "./Git.js";
 import { loadRepoHarnessConfig, runLifecycleHooks } from "./Hooks.js";
@@ -18,6 +22,42 @@ import {
     type WorkspaceTarget,
     type WorktreeSkipReason,
 } from "./Types.js";
+
+const AUTO_WORKTREE_BRANCH_RE = /^harness\/wt_[a-zA-Z0-9_-]+$/u;
+
+interface ThreadWorkspaceOverride {
+    readonly path?: string;
+    readonly branch?: string;
+    readonly ownedByHarness?: boolean;
+}
+
+function parseWorkspaceOverride(raw: unknown): ThreadWorkspaceOverride | undefined {
+    if (!raw) return undefined;
+    try {
+        return JSON.parse(String(raw)) as ThreadWorkspaceOverride;
+    } catch {
+        return undefined;
+    }
+}
+
+export function buildSemanticBranchName(label: string, worktreeId: string): string | undefined {
+    const slug = label
+        .normalize("NFKD")
+        .replace(/[\u0300-\u036f]/gu, "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/gu, "-")
+        .replace(/^-+|-+$/gu, "")
+        .slice(0, 36)
+        .replace(/-+$/gu, "");
+    if (!slug) return undefined;
+    const shortId = worktreeId.replace(/^wt_/u, "").slice(0, 6) || randomUUID().slice(0, 6);
+    const candidate = `harness/${slug}-${shortId}`;
+    try {
+        return validateGitRef("branch", candidate);
+    } catch {
+        return undefined;
+    }
+}
 
 function rowToWorktreeInfo(row: Record<string, unknown>): WorktreeInfo {
     return {
@@ -360,6 +400,326 @@ export class WorktreeManager {
         return { removed: true, worktreeId: record.id, path: record.path, teardownHooks };
     }
 
+    /**
+     * Renames an auto-generated `harness/wt_*` local branch to a semantic slug derived from
+     * the session title or first prompt, skipping if already manually renamed or pushed.
+     * Non-fatal: returns `{ renamed: false }` if any precondition or git step fails.
+     */
+    async renameWorktreeBranch(
+        idOrPath: string,
+        label: string,
+        options: {
+            readonly env?: Readonly<Record<string, string | undefined>>;
+            readonly signal?: AbortSignal;
+        } = {},
+    ): Promise<{
+        readonly renamed: boolean;
+        readonly oldBranch?: string;
+        readonly branch?: string;
+    }> {
+        const record = this.getWorktree(idOrPath);
+        if (!record || !AUTO_WORKTREE_BRANCH_RE.test(record.branch)) {
+            return { renamed: false };
+        }
+        const nextBranch = buildSemanticBranchName(label, record.id);
+        if (!nextBranch || nextBranch === record.branch) {
+            return { renamed: false };
+        }
+
+        let repoTarget: WorkspaceTarget;
+        try {
+            repoTarget = this.#resolveProjectTarget(record.projectId);
+        } catch {
+            return { renamed: false };
+        }
+        const isLocal = this.pool.isLocalInstance(repoTarget.instance);
+        if (isLocal && !existsSync(record.path)) return { renamed: false };
+
+        const wtTarget = this.#wtTarget(repoTarget, record.path, options.env);
+        const gitOpts = { env: options.env, signal: options.signal, allowFailure: true };
+        const git = (target: WorkspaceTarget, args: readonly string[]) =>
+            runGit(this.pool, target, args, gitOpts);
+
+        const curHead = await git(wtTarget, ["rev-parse", "--abbrev-ref", "HEAD"]);
+        if (curHead.exitCode !== 0 || curHead.stdout.trim() !== record.branch) {
+            return { renamed: false };
+        }
+
+        // Skip if upstream tracking, remote ref, or target local branch already exists
+        const [upstream, remoteRefs, targetExists] = await Promise.all([
+            git(wtTarget, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]),
+            git(repoTarget, [
+                "for-each-ref",
+                "--format=%(refname)",
+                `refs/remotes/*/${record.branch}`,
+            ]),
+            git(repoTarget, ["show-ref", "--verify", "--quiet", `refs/heads/${nextBranch}`]),
+        ]);
+        if (
+            (upstream.exitCode === 0 && upstream.stdout.trim()) ||
+            (remoteRefs.exitCode === 0 && remoteRefs.stdout.trim()) ||
+            targetExists.exitCode === 0
+        ) {
+            return { renamed: false };
+        }
+
+        if (
+            (await git(wtTarget, ["branch", "-m", "--", record.branch, nextBranch])).exitCode !== 0
+        ) {
+            return { renamed: false };
+        }
+
+        const normalizedPath = normalizeTargetPath(isLocal, record.path);
+        const now = new Date().toISOString();
+        this.store.transaction(() => {
+            this.store
+                .stmt("UPDATE worktrees SET branch = ? WHERE id = ?")
+                .run(nextBranch, record.id);
+            const updatedThreads: ReturnType<typeof rowToThread>[] = [];
+            const rows = this.store
+                .stmt("SELECT * FROM threads WHERE workspace_override_json IS NOT NULL")
+                .all() as Record<string, unknown>[];
+            for (const row of rows) {
+                const ov = parseWorkspaceOverride(row.workspace_override_json);
+                if (
+                    ov?.path &&
+                    normalizeTargetPath(isLocal, ov.path) === normalizedPath &&
+                    ov.branch !== nextBranch
+                ) {
+                    const nextJson = JSON.stringify({ ...ov, branch: nextBranch });
+                    this.store
+                        .stmt(
+                            "UPDATE threads SET workspace_override_json = ?, updated_at = ? WHERE id = ?",
+                        )
+                        .run(nextJson, now, String(row.id));
+                    updatedThreads.push(
+                        rowToThread({ ...row, workspace_override_json: nextJson, updated_at: now }),
+                    );
+                }
+            }
+            const stamped = [
+                {
+                    rev: this.store.bumpRevision(),
+                    topic: "workspace",
+                    kind: "worktree.updated",
+                    payload: { worktree: { ...record, branch: nextBranch } },
+                },
+                ...updatedThreads.map((thread) => ({
+                    rev: this.store.bumpRevision(),
+                    topic: "session",
+                    kind: "thread.updated",
+                    payload: { thread },
+                })),
+            ];
+            this.store.onAfterCommit(() => {
+                for (const item of stamped) {
+                    this.bus?.publishCommitted(item.rev, item.topic, item.kind, item.payload, now);
+                }
+            });
+        });
+
+        return { renamed: true, oldBranch: record.branch, branch: nextBranch };
+    }
+
+    async scanCleanableWorktrees(
+        filter: { readonly projectId?: string } = {},
+        options: {
+            readonly env?: Readonly<Record<string, string | undefined>>;
+            readonly signal?: AbortSignal;
+        } = {},
+    ): Promise<CleanableWorktreeReport[]> {
+        const worktrees = this.listWorktrees(filter);
+        if (worktrees.length === 0) return [];
+
+        const activeRows = this.store
+            .stmt(
+                "SELECT id, workspace_override_json FROM threads WHERE status NOT IN ('terminated', 'frozen')",
+            )
+            .all() as { id: string; workspace_override_json: string | null }[];
+        const activeThreadIds = new Set(activeRows.map((r) => r.id));
+        const gitOpts = { env: options.env, signal: options.signal, allowFailure: true };
+        const git = (target: WorkspaceTarget, args: readonly string[]) =>
+            runGit(this.pool, target, args, gitOpts);
+
+        const reports: CleanableWorktreeReport[] = [];
+        for (const wt of worktrees) {
+            let repoTarget: WorkspaceTarget;
+            try {
+                repoTarget = this.#resolveProjectTarget(wt.projectId);
+            } catch {
+                continue;
+            }
+            const isLocal = this.pool.isLocalInstance(repoTarget.instance);
+            const normalizedWtPath = normalizeTargetPath(isLocal, wt.path);
+
+            let hasActiveThread = Boolean(wt.threadId && activeThreadIds.has(wt.threadId));
+            let externalOverride = false;
+            for (const row of activeRows) {
+                const ov = parseWorkspaceOverride(row.workspace_override_json);
+                if (ov?.path && normalizeTargetPath(isLocal, ov.path) === normalizedWtPath) {
+                    hasActiveThread = true;
+                    if (ov.ownedByHarness) externalOverride = true;
+                }
+            }
+
+            const reasons: string[] = [];
+            const ownedByExternal = wt.ownedByHarness === true || externalOverride;
+            if (ownedByExternal) reasons.push("owned_by_external_harness");
+            if (hasActiveThread) reasons.push("active_thread");
+
+            const missingOnDisk = isLocal && !existsSync(wt.path);
+            let cleanWorkingTree = true;
+            let mergedIntoBase = false;
+            let hasUnpushedCommits = false;
+
+            if (missingOnDisk) {
+                mergedIntoBase = true;
+                reasons.push("missing_on_disk");
+            } else {
+                const wtTarget = this.#wtTarget(repoTarget, wt.path, options.env);
+                const statusRes = await git(wtTarget, ["status", "--porcelain"]);
+                cleanWorkingTree = statusRes.exitCode === 0 && !statusRes.stdout.trim();
+                if (!cleanWorkingTree) reasons.push("dirty_working_tree");
+
+                const baseSha = await this.#resolveScanBaseSha(repoTarget, wt.baseRef, gitOpts);
+                if (baseSha) {
+                    mergedIntoBase =
+                        (await git(wtTarget, ["merge-base", "--is-ancestor", "HEAD", baseSha]))
+                            .exitCode === 0;
+                    if (
+                        mergedIntoBase &&
+                        wt.branch &&
+                        (
+                            await git(repoTarget, [
+                                "show-ref",
+                                "--verify",
+                                "--quiet",
+                                `refs/heads/${wt.branch}`,
+                            ])
+                        ).exitCode === 0
+                    ) {
+                        mergedIntoBase =
+                            (
+                                await git(repoTarget, [
+                                    "merge-base",
+                                    "--is-ancestor",
+                                    `refs/heads/${wt.branch}`,
+                                    baseSha,
+                                ])
+                            ).exitCode === 0;
+                    }
+                }
+                if (!mergedIntoBase) reasons.push("unmerged_commits");
+
+                const upRes = await git(wtTarget, [
+                    "rev-parse",
+                    "--abbrev-ref",
+                    "--symbolic-full-name",
+                    "@{u}",
+                ]);
+                if (upRes.exitCode === 0 && upRes.stdout.trim()) {
+                    const ahead = await git(wtTarget, ["rev-list", "--count", "@{u}..HEAD"]);
+                    hasUnpushedCommits =
+                        ahead.exitCode !== 0 || Number.parseInt(ahead.stdout.trim(), 10) > 0;
+                } else if (!mergedIntoBase) {
+                    hasUnpushedCommits = true;
+                }
+                if (hasUnpushedCommits) reasons.push("unpushed_commits");
+            }
+
+            reports.push({
+                id: wt.id,
+                projectId: wt.projectId,
+                path: wt.path,
+                branch: wt.branch,
+                ...(wt.sessionId ? { sessionId: wt.sessionId } : {}),
+                cleanWorkingTree,
+                mergedIntoBase,
+                hasUnpushedCommits,
+                hasActiveThread,
+                safeToRemove:
+                    !ownedByExternal &&
+                    !hasActiveThread &&
+                    (missingOnDisk || (cleanWorkingTree && mergedIntoBase && !hasUnpushedCommits)),
+                reasons,
+            });
+        }
+        return reports;
+    }
+
+    async pruneCleanableWorktrees(
+        input: { readonly worktreeIds?: readonly string[]; readonly projectId?: string } = {},
+        options: {
+            readonly env?: Readonly<Record<string, string | undefined>>;
+            readonly signal?: AbortSignal;
+        } = {},
+    ): Promise<PruneWorktreesResult> {
+        const scanned = await this.scanCleanableWorktrees(
+            input.projectId ? { projectId: input.projectId } : {},
+            options,
+        );
+        const byId = new Map(scanned.map((r) => [r.id, r] as const));
+        const explicitIds = input.worktreeIds?.filter((id) => id.trim().length > 0);
+        const removedIds: string[] = [];
+        const skipped: { readonly id: string; readonly reason: string }[] = [];
+
+        for (const id of explicitIds?.length ? explicitIds : scanned.map((r) => r.id)) {
+            const report = byId.get(id);
+            if (!report || !report.safeToRemove) {
+                skipped.push({
+                    id,
+                    reason: report ? (report.reasons[0] ?? "not_safe") : "not_found",
+                });
+                continue;
+            }
+            const missingOnDisk = report.reasons.includes("missing_on_disk");
+            const res = await this.removeWorktree(id, {
+                force: !missingOnDisk,
+                deleteBranch: !missingOnDisk,
+                skipIfProtected: true,
+                ...(options.env ? { env: options.env } : {}),
+                ...(options.signal ? { signal: options.signal } : {}),
+            });
+            if (res.removed) removedIds.push(id);
+            else skipped.push({ id, reason: res.skippedReason ?? "remove_failed" });
+        }
+        return { removedIds, skipped };
+    }
+
+    #wtTarget(
+        repoTarget: WorkspaceTarget,
+        path: string,
+        env?: Readonly<Record<string, string | undefined>>,
+    ): WorkspaceTarget {
+        return {
+            instance: repoTarget.instance,
+            path,
+            env: mergeTargetEnv(repoTarget, env),
+            attachedEnvironments: repoTarget.attachedEnvironments,
+        };
+    }
+
+    async #resolveScanBaseSha(
+        repoTarget: WorkspaceTarget,
+        preferredBaseRef: string | undefined,
+        gitOpts: {
+            readonly env?: Readonly<Record<string, string | undefined>>;
+            readonly signal?: AbortSignal;
+            readonly allowFailure: boolean;
+        },
+    ): Promise<string | undefined> {
+        for (const candidate of [preferredBaseRef?.trim(), "HEAD"].filter(Boolean) as string[]) {
+            const res = await runGit(
+                this.pool,
+                repoTarget,
+                ["rev-parse", "--verify", "--quiet", `${candidate}^{commit}`],
+                gitOpts,
+            );
+            if (res.exitCode === 0 && res.stdout.trim()) return res.stdout.trim();
+        }
+        return undefined;
+    }
+
     #checkProtection(
         record: WorktreeInfo,
         options: RemoveWorktreeOptions,
@@ -384,21 +744,14 @@ export class WorktreeManager {
         for (const row of activeRows) {
             if (options.callerThreadId && row.id === options.callerThreadId) continue;
             if (options.callerSessionId && row.session_id === options.callerSessionId) continue;
-            try {
-                const override = JSON.parse(row.workspace_override_json) as {
-                    path?: string;
-                    ownedByHarness?: boolean;
-                };
-                if (
-                    override.path &&
-                    normalizeTargetPath(isLocal, override.path) === normalizedRecordPath
-                ) {
-                    return override.ownedByHarness
-                        ? "owned_by_external_harness"
-                        : "in_use_by_active_thread";
-                }
-            } catch {
-                // Ignore malformed JSON
+            const override = parseWorkspaceOverride(row.workspace_override_json);
+            if (
+                override?.path &&
+                normalizeTargetPath(isLocal, override.path) === normalizedRecordPath
+            ) {
+                return override.ownedByHarness
+                    ? "owned_by_external_harness"
+                    : "in_use_by_active_thread";
             }
         }
         return undefined;

@@ -1,5 +1,5 @@
 export { WorkspaceDomain, type WorkspaceDomainOptions } from "./WorkspaceDomain.js";
-export { WorktreeManager } from "./Worktree.js";
+export { WorktreeManager, buildSemanticBranchName } from "./Worktree.js";
 export {
     computeHookDigest,
     isHookTrusted,

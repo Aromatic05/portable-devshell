@@ -1114,6 +1114,18 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
             )
         ).removed,
     }));
+    q("workspace.scanCleanableWorktrees", (p, ctx) =>
+        workspace.scanCleanableWorktrees(pickOpt(p, ["projectId"]), { signal: ctx.signal }),
+    );
+    m("workspace.pruneCleanableWorktrees", (p, ctx) =>
+        workspace.pruneCleanableWorktrees(
+            compactObject({
+                projectId: rpcOptStr(p, "projectId"),
+                worktreeIds: optStrArr(p, "worktreeIds"),
+            }),
+            { signal: ctx.signal },
+        ),
+    );
     q("workspace.listCheckpoints", (p, ctx) => {
         const sessionId = rpcReqStr(p, "sessionId");
         return workspace.listCheckpoints(resolveWorkspaceTarget(d, { sessionId }), {
