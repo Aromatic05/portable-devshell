@@ -29,6 +29,7 @@ export * from "./gateways/mcp/McpGateway.js";
 export * from "./gateways/client/Attachments.js";
 export * from "./gateways/client/DomainRouteRegistry.js";
 export * from "./gateways/client/RpcHandlers.js";
+export * from "./gateways/client/WsTicketStore.js";
 export * from "./gateways/client/ClientGateway.js";
 
 export * from "./Daemon.js";

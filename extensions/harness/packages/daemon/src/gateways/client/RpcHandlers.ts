@@ -281,10 +281,16 @@ function formatStepItemMd(item: StepItem): string {
 
 /** Registers every `<domain>.<method>` JSON-RPC handler expected by `HarnessClient`. */
 export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: DaemonDomains): void {
-    const q = <M extends RpcMethodName>(method: M, handler: RpcRouteHandler<RpcResult<M>>) =>
-        registry.register(method, handler);
-    const m = <M extends RpcMethodName>(method: M, handler: RpcRouteHandler<RpcResult<M>>) =>
-        registry.register(method, handler, { mutating: true });
+    const q = <M extends RpcMethodName>(
+        method: M,
+        handler: RpcRouteHandler<RpcResult<M>>,
+        scope?: "read" | "operate" | "admin",
+    ) => registry.register(method, handler, { mutating: false, ...(scope ? { scope } : {}) });
+    const m = <M extends RpcMethodName>(
+        method: M,
+        handler: RpcRouteHandler<RpcResult<M>>,
+        scope?: "read" | "operate" | "admin",
+    ) => registry.register(method, handler, { mutating: true, ...(scope ? { scope } : {}) });
     const { store, bus, projects, sessions, providers, workspace, memory, board, review, inbox } =
         d;
     const { skills, settings, automation, channels } = d;

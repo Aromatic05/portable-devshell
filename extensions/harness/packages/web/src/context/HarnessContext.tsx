@@ -16,7 +16,7 @@ import {
     type ReactNode,
 } from "react";
 
-import { appendTokenToUrl, detectEndpointConfig, type EndpointConfig } from "../lib/endpoint.js";
+import { detectEndpointConfig, type EndpointConfig } from "../lib/endpoint.js";
 import { setModuleLocale, translate } from "../lib/i18n.js";
 import {
     applyDocumentTheme,
@@ -143,12 +143,7 @@ export function HarnessProvider({
         clientRef.current = new HarnessClient({
             baseUrl: endpoint.baseUrl,
             basePath: endpoint.basePath,
-            ...(token
-                ? {
-                      wsPath: `/rpc?token=${encodeURIComponent(token)}`,
-                      fetchImpl: (input, init) => fetch(appendTokenToUrl(input, token), init),
-                  }
-                : {}),
+            ...(token ? { token } : {}),
             ...clientOptions,
         });
     }
