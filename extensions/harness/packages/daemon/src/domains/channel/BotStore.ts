@@ -1,8 +1,4 @@
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
-import { DatabaseSync, type StatementSync } from "node:sqlite";
-
-import type { Store } from "../../base/index.js";
+import { SqliteBaseStore, type Store } from "../../base/index.js";
 
 const BOT_SCHEMA_SQL = `
 PRAGMA journal_mode = WAL;
@@ -151,19 +147,11 @@ export interface BotStoreOptions {
 
 const optStrVal = (v: unknown): string | null => (v != null ? String(v) : null);
 
-export class BotStore {
-    readonly dbPath: string;
-    readonly db: DatabaseSync;
-    private readonly statements = new Map<string, StatementSync>();
-    private txDepth = 0;
+export class BotStore extends SqliteBaseStore {
     private writeCount = 0;
 
     constructor(options: BotStoreOptions) {
-        this.dbPath = options.dbPath;
-        if (options.dbPath !== ":memory:") {
-            mkdirSync(dirname(options.dbPath), { recursive: true });
-        }
-        this.db = new DatabaseSync(options.dbPath);
+        super(options.dbPath, "bot_sp");
         try {
             this.db.exec(BOT_SCHEMA_SQL);
             this.ensureSchemaMigrations();
@@ -171,18 +159,9 @@ export class BotStore {
                 this.importLegacyDataOnce(options.legacyCoreStore);
             }
         } catch (err) {
-            this.db.close();
+            this.close();
             throw err;
         }
-    }
-
-    stmt(sql: string): StatementSync {
-        let s = this.statements.get(sql);
-        if (!s) {
-            s = this.db.prepare(sql);
-            this.statements.set(sql, s);
-        }
-        return s;
     }
 
     noteWrite(): void {
@@ -191,39 +170,6 @@ export class BotStore {
 
     getWriteCount(): number {
         return this.writeCount;
-    }
-
-    transaction<T>(fn: () => T): T {
-        const depth = this.txDepth;
-        this.txDepth += 1;
-        if (depth === 0) {
-            this.db.exec("BEGIN IMMEDIATE");
-        } else {
-            this.db.exec(`SAVEPOINT bot_sp_${depth}`);
-        }
-        try {
-            const result = fn();
-            if (depth === 0) {
-                this.db.exec("COMMIT");
-            } else {
-                this.db.exec(`RELEASE SAVEPOINT bot_sp_${depth}`);
-            }
-            return result;
-        } catch (error) {
-            try {
-                if (depth === 0) {
-                    this.db.exec("ROLLBACK");
-                } else {
-                    this.db.exec(`ROLLBACK TO SAVEPOINT bot_sp_${depth}`);
-                    this.db.exec(`RELEASE SAVEPOINT bot_sp_${depth}`);
-                }
-            } catch {
-                // ignore rollback failure
-            }
-            throw error;
-        } finally {
-            this.txDepth -= 1;
-        }
     }
 
     deleteSessionData(sessionId: string): { deletedBindings: number; deletedPersona: boolean } {
@@ -244,27 +190,16 @@ export class BotStore {
         });
     }
 
-    close(): void {
-        this.statements.clear();
-        this.db.close();
-    }
-
     private ensureSchemaMigrations(): void {
-        const bindingCols = this.db.prepare("PRAGMA table_info(channel_bindings)").all() as {
-            readonly name?: string;
-        }[];
-        if (!bindingCols.some((c) => c.name === "policy_json")) {
-            this.db.exec(
-                "ALTER TABLE channel_bindings ADD COLUMN policy_json TEXT NOT NULL DEFAULT '{}'",
-            );
-        }
-        const personaCols = this.db.prepare("PRAGMA table_info(session_personas)").all() as {
-            readonly name?: string;
-        }[];
-        if (!personaCols.some((c) => c.name === "policy_json")) {
-            this.db.exec(
-                "ALTER TABLE session_personas ADD COLUMN policy_json TEXT NOT NULL DEFAULT '{}'",
-            );
+        for (const table of ["channel_bindings", "session_personas"] as const) {
+            const cols = this.db.prepare(`PRAGMA table_info(${table})`).all() as {
+                readonly name?: string;
+            }[];
+            if (!cols.some((c) => c.name === "policy_json")) {
+                this.db.exec(
+                    `ALTER TABLE ${table} ADD COLUMN policy_json TEXT NOT NULL DEFAULT '{}'`,
+                );
+            }
         }
     }
 
@@ -277,230 +212,192 @@ export class BotStore {
             { value?: string } | undefined;
         if (done?.value === "1") return;
 
-        const hasTable = (name: string): boolean => {
-            const row = legacyCoreStore.db
+        type SqlVal = string | number | null;
+        type Row = Record<string, unknown>;
+        const readAll = (table: string): Row[] => {
+            const exists = legacyCoreStore.db
                 .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
-                .get(name) as { name?: string } | undefined;
-            return Boolean(row?.name);
-        };
-        const readAll = (table: string): Record<string, unknown>[] =>
-            hasTable(table)
-                ? (legacyCoreStore.db.prepare(`SELECT * FROM ${table}`).all() as Record<
-                      string,
-                      unknown
-                  >[])
+                .get(table) as { name?: string } | undefined;
+            return exists?.name
+                ? (legacyCoreStore.db.prepare(`SELECT * FROM ${table}`).all() as Row[])
                 : [];
+        };
 
-        const profiles = readAll("bot_profiles");
-        const bots = readAll("bots");
-        const personas = readAll("session_personas");
-        const bindings = readAll("channel_bindings");
-        const principals = readAll("bot_principals");
-        const inbox = readAll("bot_inbox");
-        const cursors = readAll("bot_sync_cursors");
-        const outbox = readAll("bot_outbox");
+        const copyTable = (
+            table: string,
+            colsSpec: string,
+            mapRow: (r: Row) => SqlVal[] | null,
+            trackIds?: Set<string>,
+        ): void => {
+            const rows = readAll(table);
+            if (!rows.length) return;
+            const cols = colsSpec.split(",");
+            const ins = this.stmt(
+                `INSERT OR IGNORE INTO ${table} (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`,
+            );
+            for (const r of rows) {
+                const vals = mapRow(r);
+                if (!vals) continue;
+                if (Number(ins.run(...vals).changes) > 0 && trackIds) trackIds.add(String(r.id));
+            }
+        };
 
         this.transaction(() => {
             const validProfileIds = new Set<string>();
-            const insProfile = this.stmt(
-                `INSERT OR IGNORE INTO bot_profiles (
-                    id, name, description, system_prompt, avatar, default_memory_scope_id,
-                    enabled, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            );
-            for (const r of profiles) {
-                const id = String(r.id);
-                const info = insProfile.run(
-                    id,
-                    String(r.name),
+            const validBotIds = new Set<string>();
+            const validBindingIds = new Set<string>();
+            const refProfile = (v: unknown): string | null => {
+                const s = optStrVal(v);
+                return s && validProfileIds.has(s) ? s : null;
+            };
+            const S = (v: unknown, d = "") => String(v ?? d);
+            const N = (v: unknown, d = 0) => Number(v ?? d);
+
+            copyTable(
+                "bot_profiles",
+                "id,name,description,system_prompt,avatar,default_memory_scope_id,enabled,created_at,updated_at",
+                (r) => [
+                    S(r.id),
+                    S(r.name),
                     optStrVal(r.description),
                     optStrVal(r.system_prompt),
                     optStrVal(r.avatar),
                     optStrVal(r.default_memory_scope_id),
-                    Number(r.enabled ?? 1),
-                    String(r.created_at),
-                    String(r.updated_at),
-                );
-                if (Number(info.changes) > 0) validProfileIds.add(id);
-            }
-
-            const validBotIds = new Set<string>();
-            const insBot = this.stmt(
-                `INSERT OR IGNORE INTO bots (
-                    id, name, platform, profile_id, enabled, config_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+                    N(r.enabled, 1),
+                    S(r.created_at),
+                    S(r.updated_at),
+                ],
+                validProfileIds,
             );
-            for (const r of bots) {
-                const id = String(r.id);
-                const rawProfileId = optStrVal(r.profile_id);
-                const profileId =
-                    rawProfileId && validProfileIds.has(rawProfileId) ? rawProfileId : null;
-                const info = insBot.run(
-                    id,
-                    String(r.name),
-                    String(r.platform),
-                    profileId,
-                    Number(r.enabled ?? 1),
-                    String(r.config_json ?? "{}"),
-                    String(r.created_at),
-                    String(r.updated_at),
-                );
-                if (Number(info.changes) > 0) validBotIds.add(id);
-            }
-
-            const insPersona = this.stmt(
-                `INSERT OR IGNORE INTO session_personas (
-                    session_id, name, description, system_prompt, avatar, enabled, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            copyTable(
+                "bots",
+                "id,name,platform,profile_id,enabled,config_json,created_at,updated_at",
+                (r) => [
+                    S(r.id),
+                    S(r.name),
+                    S(r.platform),
+                    refProfile(r.profile_id),
+                    N(r.enabled, 1),
+                    S(r.config_json, "{}"),
+                    S(r.created_at),
+                    S(r.updated_at),
+                ],
+                validBotIds,
             );
-            for (const r of personas) {
-                insPersona.run(
-                    String(r.session_id),
-                    String(r.name),
+            copyTable(
+                "session_personas",
+                "session_id,name,description,system_prompt,avatar,enabled,updated_at",
+                (r) => [
+                    S(r.session_id),
+                    S(r.name),
                     optStrVal(r.description),
                     optStrVal(r.system_prompt),
                     optStrVal(r.avatar),
-                    Number(r.enabled ?? 1),
-                    String(r.updated_at),
-                );
-            }
-
-            const validBindingIds = new Set<string>();
-            const insBinding = this.stmt(
-                `INSERT OR IGNORE INTO channel_bindings (
-                    id, bot_id, session_id, chat_type, external_chat_id, topic_id,
-                    binding_version, memory_scope_id, profile_id, label, reply_mode,
-                    inbound_enabled, outbound_enabled, enabled, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                    N(r.enabled, 1),
+                    S(r.updated_at),
+                ],
             );
-            for (const r of bindings) {
-                const botId = String(r.bot_id);
-                if (!validBotIds.has(botId)) continue;
-                const id = String(r.id);
-                const rawProfileId = optStrVal(r.profile_id);
-                const profileId =
-                    rawProfileId && validProfileIds.has(rawProfileId) ? rawProfileId : null;
-                const info = insBinding.run(
-                    id,
-                    botId,
-                    String(r.session_id),
-                    String(r.chat_type ?? "unknown"),
-                    String(r.external_chat_id),
-                    String(r.topic_id ?? ""),
-                    Number(r.binding_version ?? 1),
-                    optStrVal(r.memory_scope_id),
-                    profileId,
-                    optStrVal(r.label),
-                    String(r.reply_mode ?? "fallback"),
-                    Number(r.inbound_enabled ?? 1),
-                    Number(r.outbound_enabled ?? 1),
-                    Number(r.enabled ?? 1),
-                    String(r.created_at),
-                );
-                if (Number(info.changes) > 0) validBindingIds.add(id);
-            }
-
-            const insPrincipal = this.stmt(
-                `INSERT OR IGNORE INTO bot_principals (
-                    id, bot_id, platform_user_id, display_name, role, capabilities_json,
-                    enabled, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            copyTable(
+                "channel_bindings",
+                "id,bot_id,session_id,chat_type,external_chat_id,topic_id,binding_version,memory_scope_id,profile_id,label,reply_mode,inbound_enabled,outbound_enabled,enabled,created_at",
+                (r) =>
+                    validBotIds.has(S(r.bot_id))
+                        ? [
+                              S(r.id),
+                              S(r.bot_id),
+                              S(r.session_id),
+                              S(r.chat_type, "unknown"),
+                              S(r.external_chat_id),
+                              S(r.topic_id),
+                              N(r.binding_version, 1),
+                              optStrVal(r.memory_scope_id),
+                              refProfile(r.profile_id),
+                              optStrVal(r.label),
+                              S(r.reply_mode, "fallback"),
+                              N(r.inbound_enabled, 1),
+                              N(r.outbound_enabled, 1),
+                              N(r.enabled, 1),
+                              S(r.created_at),
+                          ]
+                        : null,
+                validBindingIds,
             );
-            for (const r of principals) {
-                const botId = String(r.bot_id);
-                if (!validBotIds.has(botId)) continue;
-                insPrincipal.run(
-                    String(r.id),
-                    botId,
-                    String(r.platform_user_id),
-                    optStrVal(r.display_name),
-                    String(r.role ?? "member"),
-                    String(r.capabilities_json ?? "{}"),
-                    Number(r.enabled ?? 1),
-                    String(r.created_at),
-                    String(r.updated_at),
-                );
-            }
-
-            const insInbox = this.stmt(
-                `INSERT OR IGNORE INTO bot_inbox (
-                    id, platform, bot_id, platform_event_id, chat_type, external_chat_id,
-                    topic_id, sender_id, message_id, media_group_id, payload_json,
-                    status, attempts, turn_id, reject_reason, last_error, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            copyTable(
+                "bot_principals",
+                "id,bot_id,platform_user_id,display_name,role,capabilities_json,enabled,created_at,updated_at",
+                (r) =>
+                    validBotIds.has(S(r.bot_id))
+                        ? [
+                              S(r.id),
+                              S(r.bot_id),
+                              S(r.platform_user_id),
+                              optStrVal(r.display_name),
+                              S(r.role, "member"),
+                              S(r.capabilities_json, "{}"),
+                              N(r.enabled, 1),
+                              S(r.created_at),
+                              S(r.updated_at),
+                          ]
+                        : null,
             );
-            for (const r of inbox) {
-                const botId = String(r.bot_id);
-                if (!validBotIds.has(botId)) continue;
-                insInbox.run(
-                    String(r.id),
-                    String(r.platform),
-                    botId,
-                    String(r.platform_event_id),
-                    String(r.chat_type ?? "unknown"),
-                    String(r.external_chat_id),
-                    String(r.topic_id ?? ""),
-                    optStrVal(r.sender_id),
-                    optStrVal(r.message_id),
-                    optStrVal(r.media_group_id),
-                    String(r.payload_json),
-                    String(r.status ?? "pending"),
-                    Number(r.attempts ?? 0),
-                    optStrVal(r.turn_id),
-                    optStrVal(r.reject_reason),
-                    optStrVal(r.last_error),
-                    String(r.created_at),
-                    String(r.updated_at),
-                );
-            }
-
-            const insCursor = this.stmt(
-                `INSERT OR IGNORE INTO bot_sync_cursors (
-                    bot_id, cursor_key, cursor_value, updated_at
-                ) VALUES (?, ?, ?, ?)`,
+            copyTable(
+                "bot_inbox",
+                "id,platform,bot_id,platform_event_id,chat_type,external_chat_id,topic_id,sender_id,message_id,media_group_id,payload_json,status,attempts,turn_id,reject_reason,last_error,created_at,updated_at",
+                (r) =>
+                    validBotIds.has(S(r.bot_id))
+                        ? [
+                              S(r.id),
+                              S(r.platform),
+                              S(r.bot_id),
+                              S(r.platform_event_id),
+                              S(r.chat_type, "unknown"),
+                              S(r.external_chat_id),
+                              S(r.topic_id),
+                              optStrVal(r.sender_id),
+                              optStrVal(r.message_id),
+                              optStrVal(r.media_group_id),
+                              S(r.payload_json),
+                              S(r.status, "pending"),
+                              N(r.attempts),
+                              optStrVal(r.turn_id),
+                              optStrVal(r.reject_reason),
+                              optStrVal(r.last_error),
+                              S(r.created_at),
+                              S(r.updated_at),
+                          ]
+                        : null,
             );
-            for (const r of cursors) {
-                const botId = String(r.bot_id);
-                if (!validBotIds.has(botId)) continue;
-                insCursor.run(
-                    botId,
-                    String(r.cursor_key),
-                    String(r.cursor_value),
-                    String(r.updated_at),
-                );
-            }
-
-            const insOutbox = this.stmt(
-                `INSERT OR IGNORE INTO bot_outbox (
-                    id, operation_id, bot_id, binding_id, binding_version, topic_id,
-                    chunk_index, turn_id, payload_json, status, attempts, next_attempt_at,
-                    platform_message_id, error_code, error_message, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            copyTable("bot_sync_cursors", "bot_id,cursor_key,cursor_value,updated_at", (r) =>
+                validBotIds.has(S(r.bot_id))
+                    ? [S(r.bot_id), S(r.cursor_key), S(r.cursor_value), S(r.updated_at)]
+                    : null,
             );
-            for (const r of outbox) {
-                const botId = String(r.bot_id);
-                const bindingId = String(r.binding_id);
-                if (!validBotIds.has(botId) || !validBindingIds.has(bindingId)) continue;
-                insOutbox.run(
-                    String(r.id),
-                    String(r.operation_id),
-                    botId,
-                    bindingId,
-                    Number(r.binding_version ?? 1),
-                    String(r.topic_id ?? ""),
-                    Number(r.chunk_index ?? 0),
-                    optStrVal(r.turn_id),
-                    String(r.payload_json),
-                    String(r.status ?? "pending"),
-                    Number(r.attempts ?? 0),
-                    optStrVal(r.next_attempt_at),
-                    optStrVal(r.platform_message_id),
-                    optStrVal(r.error_code),
-                    optStrVal(r.error_message),
-                    String(r.created_at),
-                    String(r.updated_at),
-                );
-            }
+            copyTable(
+                "bot_outbox",
+                "id,operation_id,bot_id,binding_id,binding_version,topic_id,chunk_index,turn_id,payload_json,status,attempts,next_attempt_at,platform_message_id,error_code,error_message,created_at,updated_at",
+                (r) =>
+                    validBotIds.has(S(r.bot_id)) && validBindingIds.has(S(r.binding_id))
+                        ? [
+                              S(r.id),
+                              S(r.operation_id),
+                              S(r.bot_id),
+                              S(r.binding_id),
+                              N(r.binding_version, 1),
+                              S(r.topic_id),
+                              N(r.chunk_index),
+                              optStrVal(r.turn_id),
+                              S(r.payload_json),
+                              S(r.status, "pending"),
+                              N(r.attempts),
+                              optStrVal(r.next_attempt_at),
+                              optStrVal(r.platform_message_id),
+                              optStrVal(r.error_code),
+                              optStrVal(r.error_message),
+                              S(r.created_at),
+                              S(r.updated_at),
+                          ]
+                        : null,
+            );
 
             this.stmt(
                 "INSERT OR REPLACE INTO bot_meta (key, value) VALUES ('legacy_imported', '1')",

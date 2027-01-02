@@ -16,11 +16,13 @@ import {
     clampLimit,
     colStr,
     commitDomainTx,
+    fireAsyncTask,
     optBool,
     optNum,
     optStr,
     pickNullable,
     rawStr,
+    reportDomainError,
     reqStr,
     safeTokenEquals,
     toolError,
@@ -258,6 +260,16 @@ interface TriggerWrite extends TriggerCfg {
     readonly bindingId?: string;
     readonly staticText?: string;
     readonly createdAt?: string;
+}
+
+function stripNulls<T extends Record<string, unknown>>(
+    obj: T,
+): { [K in keyof T]?: Exclude<T[K], null | undefined> } {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj)) {
+        if (v !== null && v !== undefined) out[k] = v;
+    }
+    return out as { [K in keyof T]?: Exclude<T[K], null | undefined> };
 }
 
 function parseAtIso(raw: string): string {
@@ -527,12 +539,7 @@ export class AutomationDomain {
         const bindingId =
             optStr(input.bindingId) ??
             this.resolveOriginBindingId?.(sessionId, threadId ?? undefined);
-        if (bindingId && this.validateBindingId && !this.validateBindingId(sessionId, bindingId)) {
-            throw new Error(`Binding "${bindingId}" does not belong to session "${sessionId}"`);
-        }
-        if (staticText && !bindingId) {
-            throw new Error("staticText trigger requires a valid bindingId");
-        }
+        this.assertValidBindingAndStaticText(sessionId, bindingId, staticText);
         const rawCfg: TriggerCfg = {
             cronExpression: input.cronExpression,
             intervalMs: input.intervalMs,
@@ -612,18 +619,7 @@ export class AutomationDomain {
                 patch.bindingId === undefined
                     ? ex.bindingId
                     : (optStr(patch.bindingId) ?? undefined);
-            if (
-                bindingId &&
-                this.validateBindingId &&
-                !this.validateBindingId(ex.sessionId, bindingId)
-            ) {
-                throw new Error(
-                    `Binding "${bindingId}" does not belong to session "${ex.sessionId}"`,
-                );
-            }
-            if (staticText && !bindingId) {
-                throw new Error("staticText trigger requires a valid bindingId");
-            }
+            this.assertValidBindingAndStaticText(ex.sessionId, bindingId, staticText);
             const nextPrompt =
                 patch.prompt !== undefined
                     ? staticText
@@ -857,21 +853,7 @@ export class AutomationDomain {
                             name: rawStr(args.name) ?? "",
                             kind: args.kind as TriggerKind,
                             prompt: rawStr(args.prompt) ?? "",
-                            ...compactObject({
-                                enabled: shared.enabled,
-                                cronExpression: shared.cronExpression,
-                                intervalMs: shared.intervalMs,
-                                eventType: shared.eventType,
-                                at: shared.at,
-                                timezone: shared.timezone ?? undefined,
-                                activeHours: shared.activeHours ?? undefined,
-                                idleOnly: shared.idleOnly,
-                                silentWhenOk: shared.silentWhenOk,
-                                bindingId: shared.bindingId ?? undefined,
-                                staticText: shared.staticText ?? undefined,
-                                once: shared.once,
-                                isolated: shared.isolated,
-                            }),
+                            ...stripNulls(shared),
                             ...compactObject({ threadId: optStr(args.threadId) }),
                         }),
                     ),
@@ -972,7 +954,7 @@ export class AutomationDomain {
                 }
             }
         } catch (error) {
-            this.reportError(error, `bus:${event.kind}`);
+            reportDomainError(this.onError, error, `bus:${event.kind}`);
         }
     }
 
@@ -986,7 +968,7 @@ export class AutomationDomain {
                     unref: true,
                     protect: true,
                     ...(trigger.timezone ? { timezone: trigger.timezone } : {}),
-                    catch: (err) => this.reportError(err, `cron:${trigger.id}`),
+                    catch: (err) => reportDomainError(this.onError, err, `cron:${trigger.id}`),
                 },
                 () => {
                     if (!this.closed) this.fireTrigger(trigger.id, { source: "cron" });
@@ -995,38 +977,22 @@ export class AutomationDomain {
             this.cronJobs.set(trigger.id, { sessionId: trigger.sessionId, job });
         } else if (trigger.kind === "interval" && trigger.intervalMs !== undefined) {
             const step = Math.max(this.minIntervalMs, Math.trunc(trigger.intervalMs));
-            this.scheduleIntervalTick(trigger.id, trigger.sessionId, step, this.nowFn() + step);
+            this.scheduleIntervalTick(trigger.id, trigger.sessionId, this.nowFn() + step);
         } else if (trigger.kind === "at" && trigger.at) {
             const targetMs = Date.parse(trigger.at);
             if (Number.isFinite(targetMs)) {
-                this.scheduleAtTimer(trigger.id, trigger.sessionId, targetMs);
+                this.scheduleChunkedTimer(trigger.id, trigger.sessionId, targetMs, () => {
+                    this.fireTrigger(trigger.id, { source: "at" });
+                });
             }
         }
     }
 
-    private scheduleAtTimer(triggerId: string, sessionId: string, targetMs: number): void {
-        if (this.closed) return;
-        const prev = this.intervalTimers.get(triggerId);
-        if (prev) clearTimeout(prev.timer);
-        const delay = Math.min(Math.max(0, targetMs - this.nowFn()), MAX_TIMEOUT_MS);
-        const timer = setTimeout(() => {
-            if (this.closed || this.intervalTimers.get(triggerId)?.timer !== timer) return;
-            if (this.nowFn() < targetMs) {
-                this.scheduleAtTimer(triggerId, sessionId, targetMs);
-                return;
-            }
-            this.intervalTimers.delete(triggerId);
-            this.fireTrigger(triggerId, { source: "at" });
-        }, delay);
-        timer.unref?.();
-        this.intervalTimers.set(triggerId, { sessionId, timer });
-    }
-
-    private scheduleIntervalTick(
+    private scheduleChunkedTimer(
         triggerId: string,
         sessionId: string,
-        intervalMs: number,
         targetMs: number,
+        onFire: () => void,
     ): void {
         if (this.closed) return;
         const prev = this.intervalTimers.get(triggerId);
@@ -1035,19 +1001,25 @@ export class AutomationDomain {
         const timer = setTimeout(() => {
             if (this.closed || this.intervalTimers.get(triggerId)?.timer !== timer) return;
             if (this.nowFn() < targetMs) {
-                this.scheduleIntervalTick(triggerId, sessionId, intervalMs, targetMs);
+                this.scheduleChunkedTimer(triggerId, sessionId, targetMs, onFire);
                 return;
             }
             this.intervalTimers.delete(triggerId);
+            onFire();
+        }, delay);
+        timer.unref?.();
+        this.intervalTimers.set(triggerId, { sessionId, timer });
+    }
+
+    private scheduleIntervalTick(triggerId: string, sessionId: string, targetMs: number): void {
+        this.scheduleChunkedTimer(triggerId, sessionId, targetMs, () => {
             if (!this.fireTrigger(triggerId, { source: "interval" }) || this.closed) return;
             const latest = this.getTrigger(triggerId);
             if (latest?.enabled && latest.kind === "interval" && latest.intervalMs) {
                 const step = Math.max(this.minIntervalMs, Math.trunc(latest.intervalMs));
-                this.scheduleIntervalTick(triggerId, latest.sessionId, step, this.nowFn() + step);
+                this.scheduleIntervalTick(triggerId, latest.sessionId, this.nowFn() + step);
             }
-        }, delay);
-        timer.unref?.();
-        this.intervalTimers.set(triggerId, { sessionId, timer });
+        });
     }
 
     private fireTrigger(
@@ -1195,7 +1167,7 @@ export class AutomationDomain {
                 callbackPayload: ctx.callbackPayload,
             }) as AutomationDispatchInput;
             this.inFlightTriggers.add(fired.id);
-            this.fireAsync(
+            fireAsyncTask(
                 () =>
                     Promise.resolve()
                         .then(() => this.dispatchPrompt!(input))
@@ -1203,6 +1175,7 @@ export class AutomationDomain {
                             this.inFlightTriggers.delete(fired.id);
                         }),
                 `dispatch:${fired.id}`,
+                this.onError,
             );
         }
         return firedAt;
@@ -1382,6 +1355,19 @@ export class AutomationDomain {
 
     private nowIso = (): string => new Date(this.nowFn()).toISOString();
 
+    private assertValidBindingAndStaticText(
+        sessionId: string,
+        bindingId: string | undefined,
+        staticText: string | undefined,
+    ): void {
+        if (bindingId && this.validateBindingId && !this.validateBindingId(sessionId, bindingId)) {
+            throw new Error(`Binding "${bindingId}" does not belong to session "${sessionId}"`);
+        }
+        if (staticText && !bindingId) {
+            throw new Error("staticText trigger requires a valid bindingId");
+        }
+    }
+
     private tx<T>(
         eventKind: string,
         fn: () => {
@@ -1392,21 +1378,5 @@ export class AutomationDomain {
         tsFn = this.nowIso,
     ): T {
         return commitDomainTx(this.store, this.bus, "automation", eventKind, fn, tsFn);
-    }
-
-    private fireAsync(fn: () => unknown, context: string): void {
-        try {
-            void Promise.resolve(fn()).catch((err) => this.reportError(err, context));
-        } catch (err) {
-            this.reportError(err, context);
-        }
-    }
-
-    private reportError(error: unknown, context: string): void {
-        try {
-            this.onError?.(error, context);
-        } catch {
-            // Isolate error-reporter failures
-        }
     }
 }

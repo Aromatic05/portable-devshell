@@ -1,14 +1,13 @@
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
-import { DatabaseSync, type StatementSync } from "node:sqlite";
-
 import { compactObject, type MemoryEntry } from "@portable-devshell/harness-contracts";
 
 import {
     buildMemoryVisibilitySql,
     clampLimit,
     colStr,
+    escapeFtsPhrase,
+    escapeLike,
     parseJsonCol,
+    SqliteBaseStore,
     type ScopeAnchors,
     type Store,
 } from "../../base/index.js";
@@ -150,19 +149,6 @@ export interface SearchMemoriesOptions {
     readonly visibleTo?: ScopeAnchors;
 }
 
-function escapeFtsPhrase(query: string): string {
-    const tokens = query
-        .trim()
-        .split(/\s+/u)
-        .filter((t) => t.length > 0)
-        .map((t) => `"${t.replace(/"/gu, '""')}"`);
-    return tokens.join(" ");
-}
-
-function escapeLike(query: string): string {
-    return query.replace(/[\\%_]/gu, (m) => `\\${m}`);
-}
-
 export function rowToMemoryEntry(row: Record<string, unknown>): MemoryEntry {
     return compactObject({
         id: String(row.id),
@@ -181,63 +167,12 @@ export function rowToMemoryEntry(row: Record<string, unknown>): MemoryEntry {
     }) as MemoryEntry;
 }
 
-export class MemoryStore {
-    readonly dbPath: string;
-    readonly db: DatabaseSync;
-    private readonly statements = new Map<string, StatementSync>();
-    private txDepth = 0;
-
+export class MemoryStore extends SqliteBaseStore {
     constructor(options: MemoryStoreOptions) {
-        this.dbPath = options.dbPath;
-        if (options.dbPath !== ":memory:") {
-            mkdirSync(dirname(options.dbPath), { recursive: true });
-        }
-        this.db = new DatabaseSync(options.dbPath);
+        super(options.dbPath, "mem_sp");
         this.db.exec(MEMORY_SCHEMA_SQL);
         if (options.legacyCoreStore) {
             this.importLegacyDataIfEmpty(options.legacyCoreStore);
-        }
-    }
-
-    stmt(sql: string): StatementSync {
-        let s = this.statements.get(sql);
-        if (!s) {
-            s = this.db.prepare(sql);
-            this.statements.set(sql, s);
-        }
-        return s;
-    }
-
-    transaction<T>(fn: () => T): T {
-        const depth = this.txDepth;
-        this.txDepth += 1;
-        if (depth === 0) {
-            this.db.exec("BEGIN IMMEDIATE");
-        } else {
-            this.db.exec(`SAVEPOINT mem_sp_${depth}`);
-        }
-        try {
-            const result = fn();
-            if (depth === 0) {
-                this.db.exec("COMMIT");
-            } else {
-                this.db.exec(`RELEASE SAVEPOINT mem_sp_${depth}`);
-            }
-            return result;
-        } catch (error) {
-            try {
-                if (depth === 0) {
-                    this.db.exec("ROLLBACK");
-                } else {
-                    this.db.exec(`ROLLBACK TO SAVEPOINT mem_sp_${depth}`);
-                    this.db.exec(`RELEASE SAVEPOINT mem_sp_${depth}`);
-                }
-            } catch {
-                // ignore rollback failure
-            }
-            throw error;
-        } finally {
-            this.txDepth -= 1;
         }
     }
 
@@ -297,11 +232,6 @@ export class MemoryStore {
             rows = this.stmt(sql).all(ftsExpr, ...scopeParams, limit) as Record<string, unknown>[];
         }
         return rows.map(rowToMemoryEntry);
-    }
-
-    close(): void {
-        this.statements.clear();
-        this.db.close();
     }
 
     private importLegacyDataIfEmpty(legacyCoreStore: Store): void {

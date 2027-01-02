@@ -27,6 +27,7 @@ import {
 
 import {
     asObj,
+    extractHandlePid,
     optBool,
     optNum,
     optStr,
@@ -143,6 +144,25 @@ const VALID_STACKED_GIT_ACTIONS = new Set<StackedGitActionKind>([
 const VALID_CONFLICT_ACTIONS = new Set<"continue" | "abort">(["continue", "abort"]);
 const VALID_PERMISSION_DECISIONS = new Set<PermissionDecision>(["allow", "deny", "ask"]);
 const VALID_REPLY_MODES = new Set<ChannelReplyMode>(["fallback", "auto", "explicit_only"]);
+const VALID_PRINCIPAL_ROLES = new Set<"owner" | "trusted" | "member">([
+    "owner",
+    "trusted",
+    "member",
+]);
+const VALID_OUTBOX_STATUSES = new Set<
+    "pending" | "sending" | "delivered" | "retryable" | "failed" | "uncertain"
+>(["pending", "sending", "delivered", "retryable", "failed", "uncertain"]);
+
+const optEnum = <T extends string>(
+    p: JsonObject,
+    k: string,
+    valid: ReadonlySet<T>,
+    label = k,
+): T | undefined => {
+    const v = rpcOptStr(p, k);
+    if (v !== undefined && !valid.has(v as T)) badParam(`Invalid ${label} "${v}"`);
+    return v as T | undefined;
+};
 const optAtts = (p: JsonObject): AttachmentRef[] | undefined =>
     Array.isArray(p.attachments)
         ? p.attachments.filter(isAttachmentRef).map((att) => ({
@@ -192,21 +212,6 @@ const repoTargetOf = (project: Project, pathOverride?: string): WorkspaceTarget 
         path: pathOverride ?? project.path,
         attachedEnvironments: project.attachedEnvironments,
     }) as WorkspaceTarget;
-
-function extractHandlePid(handle: unknown): number | undefined {
-    const o = asObj(handle);
-    if (!o) return undefined;
-    if (typeof o.pid === "number" && Number.isInteger(o.pid) && o.pid > 0) return o.pid;
-    const proc = asObj(o.child) ?? asObj(asObj(o.rpc)?.child);
-    const pid = proc?.pid;
-    return typeof pid === "number" &&
-        Number.isInteger(pid) &&
-        pid > 0 &&
-        proc?.exitCode == null &&
-        proc?.signalCode == null
-        ? pid
-        : undefined;
-}
 
 function collectOwnedPids(
     d: DaemonDomains,
@@ -356,6 +361,13 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
         const id = rpcOptStr(p, "projectId");
         return id ? projects.get(id)?.path : undefined;
     };
+    const resolveMemoryScope = (
+        p: JsonObject,
+        sessionId = rpcOptStr(p, "sessionId"),
+    ): string | null =>
+        rpcOptStr(p, "memoryScopeId") ??
+        (sessionId ? sessions.getSession(sessionId)?.memoryScopeId : undefined) ??
+        null;
 
     // ─── Sync & Projects ─────────────────────────────────────────────────────
     q("sync.bootstrap", async (): Promise<BootstrapSnapshot> => {
@@ -593,35 +605,13 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
     m("threads.setConfig", async (p) => {
         const threadId = rpcReqStr(p, "threadId");
         if (!sessions.getThread(threadId)) notFound("Thread", threadId);
-        const model = rpcOptStr(p, "model");
-        const reasoningEffort = rpcOptStr(p, "reasoningEffort");
-        if (
-            reasoningEffort !== undefined &&
-            !VALID_REASONING_EFFORTS.has(reasoningEffort as ReasoningEffort)
-        ) {
-            badParam(`Invalid reasoningEffort "${reasoningEffort}"`);
-        }
-        const approvalProfile = rpcOptStr(p, "approvalProfile");
-        if (
-            approvalProfile !== undefined &&
-            !VALID_APPROVAL_PROFILES.has(approvalProfile as ApprovalProfile)
-        ) {
-            badParam(`Invalid approvalProfile "${approvalProfile}"`);
-        }
-        const executionMode = rpcOptStr(p, "executionMode");
-        if (
-            executionMode !== undefined &&
-            !VALID_EXECUTION_MODES.has(executionMode as ExecutionMode)
-        ) {
-            badParam(`Invalid executionMode "${executionMode}"`);
-        }
         return sessions.setThreadConfig(
             threadId,
             compactObject({
-                model,
-                reasoningEffort: reasoningEffort as ReasoningEffort | undefined,
-                approvalProfile: approvalProfile as ApprovalProfile | undefined,
-                executionMode: executionMode as ExecutionMode | undefined,
+                model: rpcOptStr(p, "model"),
+                reasoningEffort: optEnum(p, "reasoningEffort", VALID_REASONING_EFFORTS),
+                approvalProfile: optEnum(p, "approvalProfile", VALID_APPROVAL_PROFILES),
+                executionMode: optEnum(p, "executionMode", VALID_EXECUTION_MODES),
             }),
         );
     });
@@ -825,13 +815,11 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
         workspace.gitStatus(resolveWorkspaceTarget(d, p), { signal: ctx.signal }),
     );
     q("workspace.gitDiff", async (p, ctx): Promise<readonly GitDiffFile[]> => {
-        const mode = rpcOptStr(p, "mode");
-        if (mode !== undefined && !VALID_GIT_DIFF_MODES.has(mode)) {
-            badParam(`Invalid gitDiff mode "${mode}"`);
-        }
+        const mode = optEnum(p, "mode", VALID_GIT_DIFF_MODES, "gitDiff mode");
         return workspace.gitDiff(
             resolveWorkspaceTarget(d, p),
-            pickOpt(p, ["path", "baseRef", "mode"], [], ["staged", "ignoreWhitespace"], {
+            pickOpt(p, ["path", "baseRef"], [], ["staged", "ignoreWhitespace"], {
+                mode,
                 signal: ctx.signal,
             }),
         );
@@ -1181,16 +1169,12 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
     );
 
     // ─── Memory, Board, Review, Inbox, Skills ────────────────────────────────
-    q("memory.list", (p) => {
-        const sessionId = rpcOptStr(p, "sessionId");
-        const explicitScope = rpcOptStr(p, "memoryScopeId");
-        const sessionScope = sessionId ? sessions.getSession(sessionId)?.memoryScopeId : undefined;
-        const resolvedScope = explicitScope ?? sessionScope ?? null;
-        return memory.list({
+    q("memory.list", (p) =>
+        memory.list({
             ...pickOpt(p, ["scope", "projectId", "sessionId", "threadId"], ["limit"]),
-            memoryScopeId: resolvedScope,
-        });
-    });
+            memoryScopeId: resolveMemoryScope(p),
+        }),
+    );
 
     m("memory.upsert", (p) => {
         const input = reqFields<Parameters<typeof memory.upsert>[0]>(p, [
@@ -1207,16 +1191,12 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
         return memory.upsert(input);
     });
     m("memory.delete", delBy("memoryId", memory.delete.bind(memory)));
-    q("memory.search", (p) => {
-        const sessionId = rpcOptStr(p, "sessionId");
-        const explicitScope = rpcOptStr(p, "memoryScopeId");
-        const sessionScope = sessionId ? sessions.getSession(sessionId)?.memoryScopeId : undefined;
-        const resolvedScope = explicitScope ?? sessionScope ?? null;
-        return memory.search(rpcReqStr(p, "query"), {
+    q("memory.search", (p) =>
+        memory.search(rpcReqStr(p, "query"), {
             ...pickOpt(p, ["projectId", "sessionId"], ["limit"]),
-            memoryScopeId: resolvedScope,
-        });
-    });
+            memoryScopeId: resolveMemoryScope(p),
+        }),
+    );
     q("memory.listScopes", () => memory.listScopes());
     q("memory.listPassiveTopics", (p) =>
         memory
@@ -1323,13 +1303,7 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
     m("permissions.updateRule", (p) => {
         const ruleId = rpcReqStr(p, "ruleId");
         if (!settings.getRule(ruleId)) notFound("Permission rule", ruleId);
-        const decision = rpcOptStr(p, "decision");
-        if (
-            decision !== undefined &&
-            !VALID_PERMISSION_DECISIONS.has(decision as PermissionDecision)
-        ) {
-            badParam(`Invalid permission decision "${decision}"`);
-        }
+        const decision = optEnum(p, "decision", VALID_PERMISSION_DECISIONS, "permission decision");
         if (p.toolPattern === null) badParam("toolPattern must not be empty");
         const toolPattern = typeof p.toolPattern === "string" ? p.toolPattern.trim() : undefined;
         if (toolPattern !== undefined && !toolPattern) badParam("toolPattern must not be empty");
@@ -1343,7 +1317,7 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
                         : typeof p.commandPattern === "string"
                           ? p.commandPattern
                           : undefined,
-                decision: decision as PermissionDecision | undefined,
+                decision,
                 note: p.note === null ? null : typeof p.note === "string" ? p.note : undefined,
             }),
         );
@@ -1439,17 +1413,14 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
     m("channels.updateBinding", (p) => {
         const bindingId = rpcReqStr(p, "bindingId");
         if (!channels.getBinding(bindingId)) notFound("Channel binding", bindingId);
-        const replyMode = rpcOptStr(p, "replyMode");
-        if (replyMode !== undefined && !VALID_REPLY_MODES.has(replyMode as ChannelReplyMode)) {
-            badParam(`Invalid replyMode "${replyMode}"`);
-        }
+        const replyMode = optEnum(p, "replyMode", VALID_REPLY_MODES);
         const { bindingId: _ignore, ...rest } = p;
         return channels.updateBinding(
             bindingId,
             compactObject({
                 ...rest,
                 label: p.label === null ? null : typeof p.label === "string" ? p.label : undefined,
-                replyMode: replyMode as ChannelReplyMode | undefined,
+                replyMode,
                 inboundEnabled: rpcOptBool(p, "inboundEnabled"),
                 outboundEnabled: rpcOptBool(p, "outboundEnabled"),
                 enabled: rpcOptBool(p, "enabled"),
@@ -1471,19 +1442,7 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
     );
     q("channels.listPairings", (p) => channels.listPendingPairings(rpcOptStr(p, "botId")));
     m("channels.approvePairing", (p) => {
-        const rawRole = rpcOptStr(p, "role");
-        if (
-            rawRole !== undefined &&
-            rawRole !== "owner" &&
-            rawRole !== "trusted" &&
-            rawRole !== "member"
-        ) {
-            badParam(`Invalid principal role "${rawRole}"`);
-        }
-        const role: "owner" | "trusted" | "member" | undefined =
-            rawRole === "owner" || rawRole === "trusted" || rawRole === "member"
-                ? rawRole
-                : undefined;
+        const role = optEnum(p, "role", VALID_PRINCIPAL_ROLES, "principal role");
         return channels.approvePairing({
             code: rpcReqStr(p, "code"),
             ...(role ? { role } : {}),
@@ -1494,35 +1453,16 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
     m("channels.revokePairing", (p) => ({
         revoked: channels.revokePairing(rpcReqStr(p, "code")),
     }));
-    q("channels.listOutbox", (p) => {
-        const rawStatus = rpcOptStr(p, "status");
-        const validStatuses = new Set([
-            "pending",
-            "sending",
-            "delivered",
-            "retryable",
-            "failed",
-            "uncertain",
-        ]);
-        if (rawStatus !== undefined && !validStatuses.has(rawStatus)) {
-            badParam(`Invalid outbox status "${rawStatus}"`);
-        }
-        return channels.listOutbox(
+    q("channels.listOutbox", (p) =>
+        channels.listOutbox(
             compactObject({
                 botId: rpcOptStr(p, "botId"),
-                status: rawStatus as
-                    | "pending"
-                    | "sending"
-                    | "delivered"
-                    | "retryable"
-                    | "failed"
-                    | "uncertain"
-                    | undefined,
+                status: optEnum(p, "status", VALID_OUTBOX_STATUSES, "outbox status"),
                 turnId: rpcOptStr(p, "turnId"),
                 limit: rpcOptNum(p, "limit"),
             }),
-        );
-    });
+        ),
+    );
     m("channels.redeliverOutbox", (p) => channels.redeliverOutbox(rpcReqStr(p, "outboxId")));
     q("channels.discoverChats", (p) => channels.discoverChats(rpcReqStr(p, "botId")));
     q("channels.listInbox", (p) =>
@@ -1549,9 +1489,7 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
         const query = rpcReqStr(p, "query");
         const projectId = rpcOptStr(p, "projectId");
         const sessionId = rpcOptStr(p, "sessionId");
-        const explicitScope = rpcOptStr(p, "memoryScopeId");
-        const sessionScope = sessionId ? sessions.getSession(sessionId)?.memoryScopeId : undefined;
-        const resolvedScope = explicitScope ?? sessionScope ?? null;
+        const resolvedScope = resolveMemoryScope(p, sessionId);
         const limit = rpcOptNum(p, "limit") ?? 50;
         let hits = store.searchItems(
             query,

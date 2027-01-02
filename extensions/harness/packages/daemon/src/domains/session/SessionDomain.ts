@@ -47,7 +47,13 @@ import {
     type HarnessHandle,
 } from "@portable-devshell/harness-driver-core";
 
-import type { ChangeBus, DomainEventSpec, PendingEffects, Store } from "../../base/index.js";
+import {
+    extractHandlePid,
+    type ChangeBus,
+    type DomainEventSpec,
+    type PendingEffects,
+    type Store,
+} from "../../base/index.js";
 import type {
     AllocateMcpScopeInput,
     McpGateway,
@@ -383,6 +389,7 @@ export class SessionDomain {
     private readonly unregisterTools?: () => void;
     private readonly exportDir?: string;
     private readonly registerExportAttachment?: SessionDomainOptions["registerExportAttachment"];
+    private readonly resolveAttachmentPath?: SessionDomainOptions["resolveAttachmentPath"];
     private readonly onInvalidateThreadHistory?: SessionDomainOptions["onInvalidateThreadHistory"];
 
     constructor(options: SessionDomainOptions) {
@@ -394,6 +401,7 @@ export class SessionDomain {
         this.pendingEffects = options.pendingEffects;
         this.exportDir = options.exportDir;
         this.registerExportAttachment = options.registerExportAttachment;
+        this.resolveAttachmentPath = options.resolveAttachmentPath;
         this.onInvalidateThreadHistory = options.onInvalidateThreadHistory;
         if (options.contributors) this.contributors.push(...options.contributors);
         this.resolveContextPolicyFn = options.resolveContextPolicy;
@@ -463,7 +471,7 @@ export class SessionDomain {
             buildMcpScopeInput: (p, sess, th) => this.buildMcpScopeInput(p, sess, th),
             openDriverHandle: (lt, p, sys, sig) => this.openDriverHandle(lt, p, sys, sig),
             collectContextContributions: (p, sess, th, prompt, origin) =>
-                this.collectContextContributions(p, sess, th, prompt, origin),
+                this.composeSystemPrompt(p, sess, th, prompt, undefined, origin),
             createAndAwaitInteraction: (tid, req, turnId, sig) =>
                 this.createAndAwaitInteraction(tid, req, turnId, sig),
             materializePendingSwitch: (sid) => this.eraHandoff.materializePendingSwitch(sid),
@@ -1183,25 +1191,11 @@ export class SessionDomain {
 
                 const now = this.s.nowIso();
                 const cleared = this.s.commitEvents(() => {
-                    const events: DomainEventSpec[] = [];
-                    const pending = this.s.all<{ id: string }>(
-                        "SELECT id FROM interactions WHERE thread_id = ? AND status = 'pending'",
-                        threadId,
+                    const events = this.cancelDbInteractionsInTx(
+                        "thread_id = ? AND status = 'pending'",
+                        [threadId],
+                        now,
                     );
-                    if (pending.length > 0) {
-                        this.s.run(
-                            "UPDATE interactions SET status = 'cancelled', updated_at = ? WHERE thread_id = ? AND status = 'pending'",
-                            now,
-                            threadId,
-                        );
-                        for (const r of pending) {
-                            events.push(
-                                ev("interaction.cancelled", {
-                                    interaction: this.s.requireInteraction(r.id),
-                                }),
-                            );
-                        }
-                    }
 
                     this.s.run("DELETE FROM items WHERE thread_id = ?", threadId);
                     this.s.run("DELETE FROM turns WHERE thread_id = ?", threadId);
@@ -1369,72 +1363,55 @@ export class SessionDomain {
         }
 
         const liveNow = this.liveRegistry.get(target.id);
-        if (liveNow?.activeTurnId !== undefined || target.status === "running") {
-            if (input.mode === "steer") {
-                const steerRes = await this.steer(target.id, {
-                    prompt: input.prompt,
-                    ...(input.attachments ? { attachments: input.attachments } : {}),
-                    ...(input.origin ? { origin: input.origin } : {}),
-                });
-                const turn =
-                    steerRes.turn ??
-                    (liveNow?.activeTurnId ? this.s.getTurn(liveNow.activeTurnId) : undefined);
-                if (turn) {
-                    const steerResult: SendMessageResult = {
-                        sessionId: session.id,
-                        threadId: target.id,
-                        turn,
-                        queued: steerRes.queued,
-                    };
-                    if (input.idempotencyKey) {
-                        this.s.saveIdempotentResult(
-                            input.idempotencyKey,
-                            "threads.send",
-                            steerResult,
-                        );
-                    }
-                    return steerResult;
-                }
-            }
-            return this.liveRegistry.threadMutex.run(
+        const isRunning = liveNow?.activeTurnId !== undefined || target.status === "running";
+        if (isRunning && input.mode === "steer") {
+            const steered = await this.tryLiveSteer(
                 target.id,
-                async () =>
-                    this.s.enqueueTurnIdempotent<SendMessageResult>({
-                        threadId: target.id,
-                        prompt: input.prompt,
-                        attachments: input.attachments,
-                        ...(input.origin ? { origin: input.origin } : {}),
-                        idempotencyKey: input.idempotencyKey,
-                        idempotencyMethod: "threads.send",
-                        buildResult: (turn) => ({
-                            sessionId: session.id,
-                            threadId: target.id,
-                            turn,
-                            queued: true,
-                        }),
-                    }).result,
+                input.prompt,
+                input.attachments,
+                undefined,
+                input.origin,
             );
+            const turn =
+                steered?.turn ??
+                (steered && liveNow?.activeTurnId
+                    ? this.s.getTurn(liveNow.activeTurnId)
+                    : undefined);
+            if (turn) {
+                const steerResult: SendMessageResult = {
+                    sessionId: session.id,
+                    threadId: target.id,
+                    turn,
+                    queued: false,
+                };
+                if (input.idempotencyKey) {
+                    this.s.saveIdempotentResult(input.idempotencyKey, "threads.send", steerResult);
+                }
+                return steerResult;
+            }
         }
 
         let eraHandoff: EraHandoffResult | undefined;
-        const freshSession = this.s.requireSession(session.id);
-        const isMain = target.id === freshSession.activeThreadId;
-        const policy = this.getContextPolicy();
-        if (isMain && freshSession.pendingSwitch) {
-            eraHandoff = await this.eraHandoff.materializePendingSwitch(freshSession.id);
-            target = eraHandoff
-                ? eraHandoff.newThread
-                : this.s.requireThread(
-                      this.s.requireSession(session.id).activeThreadId ?? target.id,
-                  );
-        } else if (
-            isMain &&
-            shouldAutoHandoffOnCacheExpiry(target, policy, this.s.nowFn().getTime())
-        ) {
-            eraHandoff = await this.eraHandoff.handoffThread(target.id, "cache_expired");
-            target = eraHandoff.newThread;
-        } else if (shouldAutoCompact(target, policy)) {
-            target = (await this.eraHandoff.compactThread(target.id)).thread;
+        if (!isRunning) {
+            const freshSession = this.s.requireSession(session.id);
+            const isMain = target.id === freshSession.activeThreadId;
+            const policy = this.getContextPolicy();
+            if (isMain && freshSession.pendingSwitch) {
+                eraHandoff = await this.eraHandoff.materializePendingSwitch(freshSession.id);
+                target = eraHandoff
+                    ? eraHandoff.newThread
+                    : this.s.requireThread(
+                          this.s.requireSession(session.id).activeThreadId ?? target.id,
+                      );
+            } else if (
+                isMain &&
+                shouldAutoHandoffOnCacheExpiry(target, policy, this.s.nowFn().getTime())
+            ) {
+                eraHandoff = await this.eraHandoff.handoffThread(target.id, "cache_expired");
+                target = eraHandoff.newThread;
+            } else if (shouldAutoCompact(target, policy)) {
+                target = (await this.eraHandoff.compactThread(target.id)).thread;
+            }
         }
 
         return this.runner.dispatchOrQueueTurn(target.id, {
@@ -2030,38 +2007,28 @@ export class SessionDomain {
         let nextFromSeq: number | null | undefined;
         let artifact: AgentInspectArtifact | undefined;
 
-        if (opts.expectedFirstItemId) {
-            const actualFirst = this.store
+        const verifyAnchor = (
+            expectedId: string | undefined,
+            seq: number | undefined,
+            label: "firstItemId" | "lastItemId",
+        ): void => {
+            if (!expectedId) return;
+            const actual = this.store
                 .stmt(
-                    opts.fromSeq !== undefined
+                    seq !== undefined
                         ? "SELECT id FROM items WHERE thread_id = ? AND seq = ?"
                         : "SELECT id FROM items WHERE thread_id = ? AND id = ?",
                 )
-                .get(
-                    target.id,
-                    opts.fromSeq !== undefined ? opts.fromSeq : opts.expectedFirstItemId,
-                ) as { id?: string } | undefined;
-            if (!actualFirst || actualFirst.id !== opts.expectedFirstItemId) {
-                throw new Error(
-                    "Anchor mismatch: firstItemId no longer matches thread history (likely rolled back or cleared).",
-                );
-            }
-        }
-        if (opts.expectedLastItemId) {
-            const actualLast = this.store
-                .stmt(
-                    opts.toSeq !== undefined
-                        ? "SELECT id FROM items WHERE thread_id = ? AND seq = ?"
-                        : "SELECT id FROM items WHERE thread_id = ? AND id = ?",
-                )
-                .get(target.id, opts.toSeq !== undefined ? opts.toSeq : opts.expectedLastItemId) as
+                .get(target.id, seq !== undefined ? seq : expectedId) as
                 { id?: string } | undefined;
-            if (!actualLast || actualLast.id !== opts.expectedLastItemId) {
+            if (!actual || actual.id !== expectedId) {
                 throw new Error(
-                    "Anchor mismatch: lastItemId no longer matches thread history (likely rolled back or cleared).",
+                    `Anchor mismatch: ${label} no longer matches thread history (likely rolled back or cleared).`,
                 );
             }
-        }
+        };
+        verifyAnchor(opts.expectedFirstItemId, opts.fromSeq, "firstItemId");
+        verifyAnchor(opts.expectedLastItemId, opts.toSeq, "lastItemId");
 
         if (needItems) {
             const limit = Math.max(1, Math.min(100, Math.trunc(opts.limit ?? 30)));
@@ -2120,22 +2087,14 @@ export class SessionDomain {
             }
 
             if (opts.exportToMd) {
-                if (!this.exportDir) {
+                if (!this.exportDir && !this.registerExportAttachment) {
                     throw new Error("Host read-only export directory is not configured");
                 }
                 const nowMs = Date.now();
-                const exportRoot = resolve(this.exportDir);
-                mkdirSync(exportRoot, { recursive: true });
-                pruneExpiredExports(exportRoot, nowMs);
-
                 const minSeq = filtered.length > 0 ? filtered[0]!.seq : 0;
                 const maxSeq = filtered.length > 0 ? filtered[filtered.length - 1]!.seq : 0;
                 const safeId = target.id.replace(/[^a-zA-Z0-9_-]/gu, "_").slice(0, 48);
                 const fileName = `${safeId}-seq${minSeq}-${maxSeq}-${randomUUID().slice(0, 8)}.md`;
-                const fullPath = resolve(exportRoot, fileName);
-                if (!fullPath.startsWith(exportRoot + sep)) {
-                    throw new Error("Refusing export outside host-managed read-only directory");
-                }
                 const mdLines = [
                     `# Thread Transcript Export: ${target.id}`,
                     `- Session: ${target.sessionId}`,
@@ -2145,9 +2104,7 @@ export class SessionDomain {
                     "",
                     ...filtered.map(renderItemMarkdown),
                 ];
-                const content = mdLines.join("\n");
-                const contentBuf = Buffer.from(content, "utf8");
-                writeFileSync(fullPath, contentBuf, { mode: 0o444, flag: "wx" });
+                const contentBuf = Buffer.from(mdLines.join("\n"), "utf8");
                 const registered = this.registerExportAttachment
                     ? await this.registerExportAttachment({
                           name: fileName,
@@ -2156,9 +2113,26 @@ export class SessionDomain {
                           ownerSessionId: target.sessionId,
                       })
                     : undefined;
+                let artifactPath = registered
+                    ? this.resolveAttachmentPath?.(registered.id, { sessionId: target.sessionId })
+                    : undefined;
+                if (!artifactPath) {
+                    if (!this.exportDir) {
+                        throw new Error("Host read-only export directory is not configured");
+                    }
+                    const exportRoot = resolve(this.exportDir);
+                    mkdirSync(exportRoot, { recursive: true });
+                    pruneExpiredExports(exportRoot, nowMs);
+                    const fullPath = resolve(exportRoot, fileName);
+                    if (!fullPath.startsWith(exportRoot + sep)) {
+                        throw new Error("Refusing export outside host-managed read-only directory");
+                    }
+                    writeFileSync(fullPath, contentBuf, { mode: 0o444, flag: "wx" });
+                    artifactPath = fullPath;
+                }
                 artifact = {
                     attachmentId: registered?.id ?? `att_exp_${randomUUID().slice(0, 12)}`,
-                    path: fullPath,
+                    path: artifactPath,
                     instance: "local",
                     bytes: contentBuf.byteLength,
                     itemCount: filtered.length,
@@ -2641,25 +2615,8 @@ export class SessionDomain {
     private async hasActivePortsForLiveThread(live: LiveThread): Promise<boolean> {
         if (!this.workspace) return false;
         const pids = new Set<number>(this.workspace.tasks.getRunningPids(live.sessionId));
-        const h = live.handle as Record<string, unknown> | undefined;
-        if (h) {
-            const directPid = h.pid;
-            const proc =
-                (h.child as Record<string, unknown> | undefined) ??
-                ((h.rpc as Record<string, unknown> | undefined)?.child as
-                    Record<string, unknown> | undefined);
-            const pid =
-                typeof directPid === "number" && Number.isInteger(directPid) && directPid > 0
-                    ? directPid
-                    : typeof proc?.pid === "number" &&
-                        Number.isInteger(proc.pid) &&
-                        proc.pid > 0 &&
-                        proc.exitCode == null &&
-                        proc.signalCode == null
-                      ? proc.pid
-                      : undefined;
-            if (pid !== undefined) pids.add(pid);
-        }
+        const pid = extractHandlePid(live.handle);
+        if (pid !== undefined) pids.add(pid);
         if (pids.size === 0) return false;
         const thread = this.s.getThread(live.threadId);
         const project = this.s.getProject(live.projectId);
@@ -2766,25 +2723,31 @@ export class SessionDomain {
         });
     }
 
+    private cancelDbInteractionsInTx(
+        whereSql: string,
+        params: readonly string[],
+        now: string,
+    ): DomainEventSpec[] {
+        const pending = this.s.all<{ id: string }>(
+            `SELECT id FROM interactions WHERE ${whereSql}`,
+            ...params,
+        );
+        if (pending.length === 0) return [];
+        this.s.run(
+            `UPDATE interactions SET status = 'cancelled', updated_at = ? WHERE ${whereSql}`,
+            now,
+            ...params,
+        );
+        return pending.map((r) =>
+            ev("interaction.cancelled", { interaction: this.s.requireInteraction(r.id) }),
+        );
+    }
+
     private cancelDbInteractions(whereSql: string, params: readonly string[]): void {
         const now = this.s.nowIso();
         this.s.commitEvents(() => {
-            const pending = this.s.all<{ id: string }>(
-                `SELECT id FROM interactions WHERE ${whereSql}`,
-                ...params,
-            );
-            if (pending.length === 0) return { result: 0, events: [] };
-            this.s.run(
-                `UPDATE interactions SET status = 'cancelled', updated_at = ? WHERE ${whereSql}`,
-                now,
-                ...params,
-            );
-            return {
-                result: pending.length,
-                events: pending.map((r) =>
-                    ev("interaction.cancelled", { interaction: this.s.requireInteraction(r.id) }),
-                ),
-            };
+            const events = this.cancelDbInteractionsInTx(whereSql, params, now);
+            return { result: events.length, events };
         });
     }
 
@@ -3012,36 +2975,6 @@ export class SessionDomain {
             ...(turnContext ? { turnContext } : {}),
             contextParts,
             ...(skillAllowedTools !== undefined ? { skillAllowedTools } : {}),
-        };
-    }
-
-    private async collectContextContributions(
-        project: Project,
-        session: Session,
-        thread: Thread,
-        prompt: string,
-        origin?: TurnOrigin,
-    ): Promise<{
-        readonly systemInstructions?: string;
-        readonly turnContext?: string;
-        readonly skillAllowedTools?: readonly string[];
-    }> {
-        const composed = await this.composeSystemPrompt(
-            project,
-            session,
-            thread,
-            prompt,
-            undefined,
-            origin,
-        );
-        return {
-            ...(composed.systemInstructions
-                ? { systemInstructions: composed.systemInstructions }
-                : {}),
-            ...(composed.turnContext ? { turnContext: composed.turnContext } : {}),
-            ...(composed.skillAllowedTools !== undefined
-                ? { skillAllowedTools: composed.skillAllowedTools }
-                : {}),
         };
     }
 

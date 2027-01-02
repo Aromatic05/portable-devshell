@@ -19,6 +19,120 @@ CREATE TRIGGER IF NOT EXISTS trg_items_au AFTER UPDATE OF text ON items BEGIN
 END;
 `;
 
+export const DRIVERS_COLUMNS =
+    "id, name, kind, enabled, command, args_json, env_json, api_base_url, api_key, protocol, metadata_json, models_json, models_updated_at, created_at, updated_at";
+
+export const THREADS_COLUMNS =
+    "id, session_id, parent_thread_id, segment, display_name, agent_type, spawned_by_json, role, status, backing_kind, backing_json, external_id, handoff_json, handoff_pending, driver_instance_id, driver_kind, model, reasoning_effort, workspace_override_json, boundary_json, context_json, plan_steps_json, suggested_prompt, active_tool, usage_limit_auto_resume, usage_limit_reset_at, restart_note, active_since, elapsed_ms, revision, history_version, created_at, updated_at";
+
+export const TRIGGERS_COLUMNS =
+    "id, session_id, thread_id, name, kind, enabled, cron_expression, interval_ms, event_type, callback_token, callback_secret, task_id, prompt, isolated, once, delivery_mode, at_iso, timezone, active_hours_json, idle_only, silent_when_ok, binding_id, static_text, last_fired_at, next_fire_at, created_at, updated_at";
+
+export const driversTableSql = (name = "drivers", ifNotExists = false): string => `
+CREATE TABLE ${ifNotExists ? "IF NOT EXISTS " : ""}${name} (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('agy', 'opencode', 'pi', 'codex', 'claude', 'native')),
+    enabled INTEGER NOT NULL DEFAULT 1,
+    command TEXT,
+    args_json TEXT,
+    env_json TEXT,
+    api_base_url TEXT,
+    api_key TEXT,
+    protocol TEXT,
+    metadata_json TEXT,
+    models_json TEXT NOT NULL DEFAULT '[]',
+    models_updated_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);`;
+
+export const threadsTableSql = (name = "threads", ifNotExists = false): string => `
+CREATE TABLE ${ifNotExists ? "IF NOT EXISTS " : ""}${name} (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    parent_thread_id TEXT REFERENCES threads(id) ON DELETE CASCADE,
+    segment TEXT NOT NULL,
+    display_name TEXT,
+    agent_type TEXT,
+    spawned_by_json TEXT,
+    role TEXT NOT NULL CHECK (role IN ('main', 'sidechat', 'subagent', 'automation')),
+    status TEXT NOT NULL CHECK (status IN ('idle', 'running', 'waiting', 'frozen', 'failed', 'terminated')),
+    backing_kind TEXT NOT NULL CHECK (backing_kind IN ('owned', 'projected')),
+    backing_json TEXT NOT NULL,
+    external_id TEXT,
+    handoff_json TEXT,
+    handoff_pending INTEGER NOT NULL DEFAULT 0,
+    driver_instance_id TEXT NOT NULL,
+    driver_kind TEXT NOT NULL CHECK (driver_kind IN ('agy', 'opencode', 'pi', 'codex', 'claude', 'native')),
+    model TEXT,
+    reasoning_effort TEXT,
+    workspace_override_json TEXT,
+    boundary_json TEXT,
+    context_json TEXT,
+    plan_steps_json TEXT,
+    suggested_prompt TEXT,
+    active_tool TEXT,
+    usage_limit_auto_resume INTEGER NOT NULL DEFAULT 0,
+    usage_limit_reset_at TEXT,
+    restart_note TEXT,
+    active_since TEXT,
+    elapsed_ms INTEGER NOT NULL DEFAULT 0,
+    revision INTEGER NOT NULL DEFAULT 1,
+    history_version INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);`;
+
+export const THREADS_INDEXES_SQL = `
+CREATE UNIQUE INDEX IF NOT EXISTS idx_threads_unique_segment
+    ON threads (session_id, COALESCE(parent_thread_id, ''), segment);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_threads_projected_ext
+    ON threads (session_id, driver_instance_id, external_id)
+    WHERE backing_kind = 'projected' AND external_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_threads_session_created
+    ON threads (session_id, created_at ASC);
+
+CREATE INDEX IF NOT EXISTS idx_threads_parent
+    ON threads (parent_thread_id);
+
+CREATE INDEX IF NOT EXISTS idx_threads_projected_status
+    ON threads (backing_kind, status)
+    WHERE backing_kind = 'projected';`;
+
+export const triggersTableSql = (name = "triggers", ifNotExists = false): string => `
+CREATE TABLE ${ifNotExists ? "IF NOT EXISTS " : ""}${name} (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    thread_id TEXT REFERENCES threads(id) ON DELETE SET NULL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('cron', 'interval', 'event', 'callback', 'at')),
+    enabled INTEGER NOT NULL DEFAULT 1,
+    cron_expression TEXT,
+    interval_ms INTEGER,
+    event_type TEXT,
+    callback_token TEXT,
+    callback_secret TEXT,
+    task_id TEXT,
+    prompt TEXT NOT NULL,
+    isolated INTEGER NOT NULL DEFAULT 1,
+    once INTEGER NOT NULL DEFAULT 0,
+    delivery_mode TEXT NOT NULL DEFAULT 'followUp',
+    at_iso TEXT,
+    timezone TEXT,
+    active_hours_json TEXT,
+    idle_only INTEGER NOT NULL DEFAULT 0,
+    silent_when_ok INTEGER NOT NULL DEFAULT 0,
+    binding_id TEXT,
+    static_text TEXT,
+    last_fired_at TEXT,
+    next_fire_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);`;
+
 export const V2_SCHEMA_SQL = `
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
@@ -63,58 +177,8 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE INDEX IF NOT EXISTS idx_sessions_project_updated
     ON sessions (project_id, updated_at DESC);
 
-CREATE TABLE IF NOT EXISTS threads (
-    id TEXT PRIMARY KEY,
-    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    parent_thread_id TEXT REFERENCES threads(id) ON DELETE CASCADE,
-    segment TEXT NOT NULL,
-    display_name TEXT,
-    agent_type TEXT,
-    spawned_by_json TEXT,
-    role TEXT NOT NULL CHECK (role IN ('main', 'sidechat', 'subagent', 'automation')),
-    status TEXT NOT NULL CHECK (status IN ('idle', 'running', 'waiting', 'frozen', 'failed', 'terminated')),
-    backing_kind TEXT NOT NULL CHECK (backing_kind IN ('owned', 'projected')),
-    backing_json TEXT NOT NULL,
-    external_id TEXT,
-    handoff_json TEXT,
-    handoff_pending INTEGER NOT NULL DEFAULT 0,
-    driver_instance_id TEXT NOT NULL,
-    driver_kind TEXT NOT NULL CHECK (driver_kind IN ('agy', 'opencode', 'pi', 'codex', 'claude', 'native')),
-    model TEXT,
-    reasoning_effort TEXT,
-    workspace_override_json TEXT,
-    boundary_json TEXT,
-    context_json TEXT,
-    plan_steps_json TEXT,
-    suggested_prompt TEXT,
-    active_tool TEXT,
-    usage_limit_auto_resume INTEGER NOT NULL DEFAULT 0,
-    usage_limit_reset_at TEXT,
-    restart_note TEXT,
-    active_since TEXT,
-    elapsed_ms INTEGER NOT NULL DEFAULT 0,
-    revision INTEGER NOT NULL DEFAULT 1,
-    history_version INTEGER NOT NULL DEFAULT 1,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_threads_unique_segment
-    ON threads (session_id, COALESCE(parent_thread_id, ''), segment);
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_threads_projected_ext
-    ON threads (session_id, driver_instance_id, external_id)
-    WHERE backing_kind = 'projected' AND external_id IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS idx_threads_session_created
-    ON threads (session_id, created_at ASC);
-
-CREATE INDEX IF NOT EXISTS idx_threads_parent
-    ON threads (parent_thread_id);
-
-CREATE INDEX IF NOT EXISTS idx_threads_projected_status
-    ON threads (backing_kind, status)
-    WHERE backing_kind = 'projected';
+${threadsTableSql("threads", true)}
+${THREADS_INDEXES_SQL}
 
 CREATE TABLE IF NOT EXISTS turns (
     id TEXT PRIMARY KEY,
@@ -202,23 +266,7 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
     created_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS drivers (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('agy', 'opencode', 'pi', 'codex', 'claude', 'native')),
-    enabled INTEGER NOT NULL DEFAULT 1,
-    command TEXT,
-    args_json TEXT,
-    env_json TEXT,
-    api_base_url TEXT,
-    api_key TEXT,
-    protocol TEXT,
-    metadata_json TEXT,
-    models_json TEXT NOT NULL DEFAULT '[]',
-    models_updated_at TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
+${driversTableSql("drivers", true)}
 
 CREATE TABLE IF NOT EXISTS favorite_models (
     driver_instance_id TEXT NOT NULL REFERENCES drivers(id) ON DELETE CASCADE,
@@ -333,35 +381,7 @@ CREATE TABLE IF NOT EXISTS permission_rules (
 CREATE INDEX IF NOT EXISTS idx_permission_rules_lookup
     ON permission_rules (scope, project_id, session_id, thread_id);
 
-CREATE TABLE IF NOT EXISTS triggers (
-    id TEXT PRIMARY KEY,
-    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    thread_id TEXT REFERENCES threads(id) ON DELETE SET NULL,
-    name TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('cron', 'interval', 'event', 'callback', 'at')),
-    enabled INTEGER NOT NULL DEFAULT 1,
-    cron_expression TEXT,
-    interval_ms INTEGER,
-    event_type TEXT,
-    callback_token TEXT,
-    callback_secret TEXT,
-    task_id TEXT,
-    prompt TEXT NOT NULL,
-    isolated INTEGER NOT NULL DEFAULT 1,
-    once INTEGER NOT NULL DEFAULT 0,
-    delivery_mode TEXT NOT NULL DEFAULT 'followUp',
-    at_iso TEXT,
-    timezone TEXT,
-    active_hours_json TEXT,
-    idle_only INTEGER NOT NULL DEFAULT 0,
-    silent_when_ok INTEGER NOT NULL DEFAULT 0,
-    binding_id TEXT,
-    static_text TEXT,
-    last_fired_at TEXT,
-    next_fire_at TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
+${triggersTableSql("triggers", true)}
 
 CREATE INDEX IF NOT EXISTS idx_triggers_session
     ON triggers (session_id);

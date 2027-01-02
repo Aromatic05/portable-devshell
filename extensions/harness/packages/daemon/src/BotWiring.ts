@@ -48,6 +48,26 @@ export function createChannelRuntimeCallbacks(
 > {
     const { store, sessions, projects, settings, memory, automation, getChannels } = deps;
 
+    const getSessionStatus = (sessionId: string): string => {
+        const sess = sessions.getSession(sessionId);
+        if (!sess) return `Session ${sessionId} not found.`;
+        const threads = sessions.listThreads(sessionId);
+        const main = threads.find((t) => t.id === sess.activeThreadId);
+        const subagents = threads.filter((t) => t.role === "subagent");
+        const activeSubs = subagents.filter(
+            (t) => t.status === "running" || t.status === "waiting",
+        );
+        return [
+            `Session: ${sess.title} (${sess.id})`,
+            `Main: ${main?.status ?? "unknown"} · ${main?.driverInstanceId ?? "-"} / ${main?.model ?? "default"}`,
+            `Subagents: ${activeSubs.length} active / ${subagents.length} total`,
+            ...activeSubs.map(
+                (t) =>
+                    `  - ${t.displayName ?? t.segment} (${t.status}${t.activeTool ? `: ${t.activeTool}` : ""})`,
+            ),
+        ].join("\n");
+    };
+
     return {
         dispatchInbound: async (input: ChannelInboundDispatchInput) => {
             const channels = getChannels();
@@ -241,13 +261,6 @@ export function createChannelRuntimeCallbacks(
             const attOpt = input.attachments?.length ? { attachments: input.attachments } : {};
             if (resolution.action === "interrupt_and_send") {
                 await sessions.abortThread(tid);
-                await sessions.sendMessage(tid, {
-                    prompt,
-                    ...attOpt,
-                    mode: "followUp",
-                    origin,
-                });
-                return;
             }
             await sessions.sendMessage(tid, {
                 prompt,
@@ -297,25 +310,7 @@ export function createChannelRuntimeCallbacks(
             return true;
         },
 
-        getSessionStatus: (sessionId: string) => {
-            const sess = sessions.getSession(sessionId);
-            if (!sess) return `Session ${sessionId} not found.`;
-            const threads = sessions.listThreads(sessionId);
-            const main = threads.find((t) => t.id === sess.activeThreadId);
-            const subagents = threads.filter((t) => t.role === "subagent");
-            const activeSubs = subagents.filter(
-                (t) => t.status === "running" || t.status === "waiting",
-            );
-            return [
-                `Session: ${sess.title} (${sess.id})`,
-                `Main: ${main?.status ?? "unknown"} · ${main?.driverInstanceId ?? "-"} / ${main?.model ?? "default"}`,
-                `Subagents: ${activeSubs.length} active / ${subagents.length} total`,
-                ...activeSubs.map(
-                    (t) =>
-                        `  - ${t.displayName ?? t.segment} (${t.status}${t.activeTool ? `: ${t.activeTool}` : ""})`,
-                ),
-            ].join("\n");
-        },
+        getSessionStatus,
 
         resolveInteraction: async (interactionId, resolution) => {
             await sessions.resolveInteraction(interactionId, resolution);
@@ -325,26 +320,13 @@ export function createChannelRuntimeCallbacks(
             status: (ctx) => {
                 const sess = sessions.getSession(ctx.sessionId);
                 if (!sess) return "Session not found.";
-                const main = sess.activeThreadId
-                    ? sessions.getThread(sess.activeThreadId)
-                    : undefined;
                 if (ctx.role === "member") {
+                    const main = sess.activeThreadId
+                        ? sessions.getThread(sess.activeThreadId)
+                        : undefined;
                     return `Status: ${main?.status ?? "idle"} (role: member)`;
                 }
-                const threads = sessions.listThreads(ctx.sessionId);
-                const subagents = threads.filter((t) => t.role === "subagent");
-                const activeSubs = subagents.filter(
-                    (t) => t.status === "running" || t.status === "waiting",
-                );
-                return [
-                    `Session: ${sess.title} (${sess.id})`,
-                    `Main: ${main?.status ?? "unknown"} · ${main?.driverInstanceId ?? "-"} / ${main?.model ?? "default"}`,
-                    `Subagents: ${activeSubs.length} active / ${subagents.length} total`,
-                    ...activeSubs.map(
-                        (t) =>
-                            `  - ${t.displayName ?? t.segment} (${t.status}${t.activeTool ? `: ${t.activeTool}` : ""})`,
-                    ),
-                ].join("\n");
+                return getSessionStatus(ctx.sessionId);
             },
             stop: async (ctx, canStopOthers) => {
                 const tid = sessions.getSession(ctx.sessionId)?.activeThreadId;
