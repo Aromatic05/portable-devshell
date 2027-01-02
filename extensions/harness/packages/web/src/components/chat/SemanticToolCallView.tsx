@@ -7,7 +7,7 @@ import type {
 } from "@portable-devshell/harness-contracts";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 
-import { useHarness, useI18n } from "../../context/HarnessContext.js";
+import { useHarnessClient, useHarnessSelector, useI18n } from "../../context/HarnessContext.js";
 import {
     classifySemanticTool,
     compactPreview,
@@ -359,7 +359,7 @@ export const SemanticToolCallView = memo(function SemanticToolCallView({
     defaultExpanded = false,
     findQuery,
 }: SemanticToolCallViewProps) {
-    const { client, openFileInSheet } = useHarness();
+    const { client, openFileInSheet } = useHarnessClient();
     const { t } = useI18n();
 
     const category = classifySemanticTool(call.toolName);
@@ -369,9 +369,33 @@ export const SemanticToolCallView = memo(function SemanticToolCallView({
     const isUiRender = UI_RENDER_TOOL_RE.test(displayName) || call.toolName.endsWith("__ui_render");
     const isSubagentCall = SUBAGENT_TOOL_RE.test(displayName);
 
+    const resObj = useMemo(
+        () =>
+            (isJsonObject(result?.structured) ? result.structured : undefined) ??
+            safeParseJsonObj(result?.output),
+        [result?.structured, result?.output],
+    );
+
+    const hasCompanionUiRender = useHarnessSelector((s) => {
+        if (!isUiRender || isError) return false;
+        const items = s.server.itemsByThread[call.threadId]?.items;
+        if (!items?.length) return false;
+        const itemId = firstStringField(resObj, ["itemId"]);
+        if (itemId && items.some((it) => it.kind === "ui_render" && it.id === itemId)) return true;
+        return (
+            resObj?.rendered === true &&
+            items.some(
+                (it) => it.kind === "ui_render" && (!call.turnId || it.turnId === call.turnId),
+            )
+        );
+    });
+
     const uiRenderSpec = useMemo(
-        () => (isUiRender && !isError ? extractUiRenderSpec(call, result) : null),
-        [isUiRender, isError, call, result],
+        () =>
+            isUiRender && !isError && !hasCompanionUiRender
+                ? extractUiRenderSpec(call, result)
+                : null,
+        [isUiRender, isError, hasCompanionUiRender, call, result],
     );
 
     const [view, setView] = useState<{
@@ -413,6 +437,10 @@ export const SemanticToolCallView = memo(function SemanticToolCallView({
         [outputText],
     );
 
+    if (hasCompanionUiRender) {
+        return null;
+    }
+
     if (uiRenderSpec) {
         return (
             <div data-item-id={call.id} data-testid="tool-ui-render">
@@ -422,11 +450,16 @@ export const SemanticToolCallView = memo(function SemanticToolCallView({
     }
 
     if (isSubagentCall && !isError) {
-        const resObj =
-            (isJsonObject(result?.structured) ? result.structured : undefined) ??
-            safeParseJsonObj(result?.output);
         const inpObj = isJsonObject(call.input) ? call.input : undefined;
-        const targetThreadId = firstStringField(resObj, ["threadId", "id", "conversationId"]);
+        const targetRef =
+            firstStringField(resObj, [
+                "threadId",
+                "subagentThreadId",
+                "id",
+                "conversationId",
+                "agentId",
+                "externalId",
+            ]) ?? firstStringField(inpObj, ["threadId", "agentId"]);
         const roleLabel =
             firstStringField(inpObj, [
                 "displayName",
@@ -465,8 +498,19 @@ export const SemanticToolCallView = memo(function SemanticToolCallView({
                     dir="ltr"
                     onClick={() => {
                         client.openSheetPanel(sessionId, "subagents");
-                        if (targetThreadId)
-                            client.setSheetState(sessionId, { selectedSubagentId: targetThreadId });
+                        if (targetRef) {
+                            const threads = client.store.getState().server.threads;
+                            const resolved =
+                                threads[targetRef]?.id ??
+                                Object.values(threads).find(
+                                    (th) =>
+                                        th.sessionId === sessionId &&
+                                        th.backing.kind === "projected" &&
+                                        th.backing.externalId === targetRef,
+                                )?.id ??
+                                targetRef;
+                            client.setSheetState(sessionId, { selectedSubagentId: resolved });
+                        }
                     }}
                 >
                     <span className="h-mono h-ellipsis">{targetPath}</span>
@@ -476,7 +520,7 @@ export const SemanticToolCallView = memo(function SemanticToolCallView({
         );
     }
     const hiddenLines =
-        !view.showAll && outputLines.length > OUTPUT_LINE_LIMIT
+        !isError && !view.showAll && outputLines.length > OUTPUT_LINE_LIMIT
             ? outputLines.length - OUTPUT_LINE_LIMIT
             : 0;
     const shownOutput =

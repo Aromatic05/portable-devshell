@@ -4,9 +4,9 @@ import type {
     ProviderAuthFlowSnapshot,
     ProviderUpstreamConnection,
 } from "@portable-devshell/harness-contracts";
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 
-import { useHarness, useI18n, useRunAction } from "../../../../context/HarnessContext.js";
+import { useHarnessClient, useI18n, useRunAction } from "../../../../context/HarnessContext.js";
 import styles from "../../../../styles/Overlays.module.css";
 import { RefreshIcon } from "../../../ui/Icons.js";
 import {
@@ -18,7 +18,9 @@ import {
     SelectMenu,
     Tag,
 } from "../../../ui/Primitives.js";
-import { AuthTerminalView } from "./AuthTerminalView.js";
+const AuthTerminalView = lazy(() =>
+    import("./AuthTerminalView.js").then((m) => ({ default: m.AuthTerminalView })),
+);
 
 const CUSTOM_PROVIDER_VALUE = "__custom__";
 
@@ -31,7 +33,7 @@ export function MultiUpstreamAuthPanel({
     readonly busy?: boolean;
     readonly onEnsureSaved: () => Promise<DriverInstanceConfig | undefined>;
 }) {
-    const { client } = useHarness();
+    const { client } = useHarnessClient();
     const { t } = useI18n();
     const run = useRunAction();
 
@@ -247,12 +249,14 @@ export function MultiUpstreamAuthPanel({
             )}
 
             {terminalFlow && (
-                <AuthTerminalView
-                    flowId={terminalFlow.flowId}
-                    instructions={terminalFlow.instructions}
-                    onClose={() => void handleCloseTerminal()}
-                    onExited={() => void loadConnections()}
-                />
+                <Suspense fallback={null}>
+                    <AuthTerminalView
+                        flowId={terminalFlow.flowId}
+                        instructions={terminalFlow.instructions}
+                        onClose={() => void handleCloseTerminal()}
+                        onExited={() => void loadConnections()}
+                    />
+                </Suspense>
             )}
 
             {connections.length === 0 ? (

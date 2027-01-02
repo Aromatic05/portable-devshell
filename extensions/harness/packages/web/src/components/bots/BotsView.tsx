@@ -1,3 +1,4 @@
+import { resolveHttpUrl } from "@portable-devshell/harness-client-runtime";
 import type {
     ApprovalProfile,
     BotPlatform,
@@ -11,11 +12,12 @@ import type {
 import { useEffect, useMemo, useState } from "react";
 
 import {
-    useHarness,
+    useHarnessClient,
     useHarnessSelector,
     useI18n,
     useRunAction,
 } from "../../context/HarnessContext.js";
+import type { EndpointConfig } from "../../lib/endpoint.js";
 import {
     collectDriverModels,
     formatApprovalProfileLabel,
@@ -97,13 +99,12 @@ function cfgStr(cfg: JsonObject | undefined, ...keys: string[]): string {
     return "";
 }
 
-function buildWebhookUrl(id: string): string {
-    const origin =
-        typeof window !== "undefined" &&
-        (window.location.protocol === "http:" || window.location.protocol === "https:")
-            ? window.location.origin
-            : "";
-    return `${origin}/api/webhooks/${encodeURIComponent(id)}`;
+function buildWebhookUrl(endpoint: EndpointConfig, id: string): string {
+    return resolveHttpUrl(
+        endpoint.baseUrl,
+        `/api/webhooks/${encodeURIComponent(id)}`,
+        endpoint.basePath,
+    );
 }
 
 function botDotStatus(bot: BotRecord): string {
@@ -129,7 +130,7 @@ export function BotsView({
     sidebarOpen,
     onToggleSidebar,
 }: { readonly sidebarOpen?: boolean; readonly onToggleSidebar?: () => void } = {}) {
-    const { client } = useHarness();
+    const { client, endpoint } = useHarnessClient();
     const slice = useHarnessSelector(
         (st) => ({
             activeTab: st.ui.botsTab,
@@ -1100,10 +1101,10 @@ export function BotsView({
                                         {t("Inbound Webhook URL")}
                                     </span>
                                     <code className={shell.botsMonoUrl} dir="ltr">
-                                        {buildWebhookUrl(editingChannel.id)}
+                                        {buildWebhookUrl(endpoint, editingChannel.id)}
                                     </code>
                                     <CopyButton
-                                        text={buildWebhookUrl(editingChannel.id)}
+                                        text={buildWebhookUrl(endpoint, editingChannel.id)}
                                         label={t("Copy URL")}
                                     />
                                 </div>

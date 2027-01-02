@@ -54,18 +54,28 @@ export default async function createConfig() {
                     codeSplitting: {
                         groups: [
                             {
+                                name: "vite-preload",
+                                test: /preload-helper/,
+                                priority: 30,
+                            },
+                            {
                                 name: "vendor-react",
                                 test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
                                 priority: 25,
                             },
                             {
                                 name: "vendor-mermaid",
-                                test: /node_modules[\\/](?:mermaid|d3|dagre|cytoscape|khroma|stylis|dompurify)[\\/]/,
+                                test: /node_modules[\\/](?:mermaid|d3|dagre|cytoscape|khroma|stylis)[\\/]/,
                                 priority: 20,
                             },
                             {
+                                name: "vendor-katex",
+                                test: /node_modules[\\/]katex[\\/]/,
+                                priority: 18,
+                            },
+                            {
                                 name: "vendor-markdown",
-                                test: /node_modules[\\/](?:marked|marked-cjk-friendly|highlight\.js|katex|diff)[\\/]/,
+                                test: /node_modules[\\/](?:marked|marked-cjk-friendly|highlight\.js|diff|dompurify)[\\/]/,
                                 priority: 15,
                             },
                             {

@@ -2,10 +2,17 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal, type ITheme } from "@xterm/xterm";
+import "@xterm/xterm/css/xterm.css";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 
-import { useHarness, useHarnessSelector, useI18n } from "../../context/HarnessContext.js";
+import {
+    shallowEqual,
+    useHarnessClient,
+    useHarnessSelector,
+    useI18n,
+} from "../../context/HarnessContext.js";
 import { buildTerminalWsUrl } from "../../lib/endpoint.js";
+import { resolveTheme } from "../../lib/theme.js";
 import styles from "../../styles/Inspector.module.css";
 import { PlusIcon, RefreshIcon, StopIcon, TerminalIcon, TrashIcon, XIcon } from "../ui/Icons.js";
 import { IconBtn, type BadgeVariant } from "../ui/Primitives.js";
@@ -102,6 +109,7 @@ const MAX_RECONNECT_ATTEMPTS = 5;
 
 const EdgeTerminalPane = memo(function EdgeTerminalPane({
     sessionId,
+    threadId,
     visible,
     onClose,
 }: {
@@ -110,11 +118,18 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
     readonly visible: boolean;
     readonly onClose?: () => void;
 }) {
-    const { endpoint, resolvedTheme } = useHarness();
-    const project = useHarnessSelector((s) => {
+    const { endpoint } = useHarnessClient();
+    const { project, worktreePath, resolvedTheme } = useHarnessSelector((s) => {
         const sess = s.server.sessions[sessionId];
-        return sess ? s.server.projects[sess.projectId] : undefined;
-    });
+        const thr =
+            (threadId ? s.server.threads[threadId] : undefined) ??
+            (sess?.activeThreadId ? s.server.threads[sess.activeThreadId] : undefined);
+        return {
+            project: sess ? s.server.projects[sess.projectId] : undefined,
+            worktreePath: thr?.workspaceOverride?.path,
+            resolvedTheme: resolveTheme(s.server.settings.theme),
+        };
+    }, shallowEqual);
     const { t } = useI18n();
 
     const hostRef = useRef<HTMLDivElement | null>(null);
@@ -123,6 +138,7 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
     const wsRef = useRef<WebSocket | null>(null);
     const connStateRef = useRef<TermConnState>("connecting");
     const lastSizeRef = useRef({ cols: 0, rows: 0 });
+    const lastSeqRef = useRef(0);
     const reconnectTimerRef = useRef<number | null>(null);
     const reconnectAttemptsRef = useRef(0);
     const intentionalCloseRef = useRef(false);
@@ -281,13 +297,14 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
         const wsUrl = buildTerminalWsUrl(endpoint, {
             sessionId,
             ...(project?.instance ? { instance: project.instance } : {}),
-            ...(project?.path ? { workspace: project.path } : {}),
+            ...(worktreePath ? { workspace: worktreePath } : {}),
             ...(terminalIdentityRef.current
                 ? {
                       terminalId: terminalIdentityRef.current.terminalId,
                       ...(terminalIdentityRef.current.generation !== undefined
                           ? { generation: terminalIdentityRef.current.generation }
                           : {}),
+                      ...(lastSeqRef.current > 0 ? { fromSeq: lastSeqRef.current } : {}),
                   }
                 : {}),
         });
@@ -315,10 +332,16 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
                 const msg = JSON.parse(ev.data) as {
                     kind?: string;
                     session?: { terminalId?: string; generation?: number };
-                    snapshot?: { data?: string };
-                    frame?: { data?: string };
+                    snapshot?: { data?: string; seq?: number };
+                    frame?: { data?: string; seq?: number };
                     data?: string;
                     error?: unknown;
+                };
+                const ackSeq = (seq?: number) => {
+                    if (typeof seq === "number" && seq > lastSeqRef.current) {
+                        lastSeqRef.current = seq;
+                        sendWs({ type: "ack", throughSeq: seq });
+                    }
                 };
                 if (msg.kind === "seed") {
                     if (msg.session?.terminalId) {
@@ -333,13 +356,17 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
                         term.reset();
                         term.write(msg.snapshot.data);
                     }
-                } else if (msg.kind === "output" && msg.frame?.data) term.write(msg.frame.data);
-                else if (typeof msg.data === "string") term.write(msg.data);
+                    ackSeq(msg.snapshot?.seq);
+                } else if (msg.kind === "output" && msg.frame) {
+                    if (msg.frame.data) term.write(msg.frame.data);
+                    ackSeq(msg.frame.seq);
+                } else if (typeof msg.data === "string") term.write(msg.data);
                 else if (msg.kind === "closed" || msg.kind === "exit") {
                     if (!(msg.kind === "closed" && msg.error && terminalIdentityRef.current)) {
                         intentionalCloseRef.current = true;
                     }
                     terminalIdentityRef.current = null;
+                    lastSeqRef.current = 0;
                     syncConnUi("closed");
                 }
             } catch {
@@ -366,7 +393,7 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
                 }, delay);
             }
         });
-    }, [endpoint, project?.instance, project?.path, sendResize, sessionId, syncConnUi]);
+    }, [endpoint, project?.instance, worktreePath, sendResize, sendWs, sessionId, syncConnUi]);
 
     useEffect(() => {
         connectWs();
@@ -402,7 +429,8 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
         return () => window.cancelAnimationFrame(raf);
     }, [visible, sendResize, onClose, connectWs]);
 
-    const cwdLabel = project ? `${project.instance}:${project.path}` : undefined;
+    const effectiveCwd = worktreePath ?? project?.path;
+    const cwdLabel = effectiveCwd ? `${project?.instance ?? "local"}:${effectiveCwd}` : undefined;
 
     return (
         <section
@@ -435,7 +463,7 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
                         className="h-btn h-btn-ghost h-btn-xs"
                         aria-label={t("Send Ctrl+C interrupt")}
                         disabled
-                        onClick={() => sendWs({ type: "signal", signal: "SIGINT" })}
+                        onClick={() => sendWs({ type: "input", data: "\x03" })}
                     >
                         <StopIcon size={10} />
                         <span>Ctrl+C</span>
@@ -445,6 +473,7 @@ const EdgeTerminalPane = memo(function EdgeTerminalPane({
                         onClick={() => {
                             reconnectAttemptsRef.current = 0;
                             terminalIdentityRef.current = null;
+                            lastSeqRef.current = 0;
                             connectWs();
                         }}
                     >

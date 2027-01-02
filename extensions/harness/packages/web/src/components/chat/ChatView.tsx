@@ -1,15 +1,18 @@
 import { selectActiveSession, selectActiveThread } from "@portable-devshell/harness-client-runtime";
 import {
+    lazy,
+    Suspense,
     useCallback,
     useEffect,
     useMemo,
     useRef,
+    useState,
     type PointerEvent as ReactPointerEvent,
 } from "react";
 
 import {
-    useHarness,
-    useHarnessState,
+    useHarnessClient,
+    useHarnessSelector,
     useI18n,
     useRunAction,
 } from "../../context/HarnessContext.js";
@@ -17,13 +20,16 @@ import { collectDriverModels, pickBestDefaultDriver } from "../../lib/format.js"
 import chatStyles from "../../styles/Chat.module.css";
 import inspectorStyles from "../../styles/Inspector.module.css";
 import shellStyles from "../../styles/Shell.module.css";
-import { EdgeTerminalTab } from "../inspector/EdgeTerminalTab.js";
 import { MessageSquareIcon, SparklesIcon, UsersIcon } from "../ui/Icons.js";
 import { Btn, Monogram } from "../ui/Primitives.js";
 import { ChatHeader } from "./ChatHeader.js";
 import { Composer } from "./Composer.js";
 import { SessionDetailsCard } from "./SessionDetailsCard.js";
 import { ThreadPane } from "./ThreadPane.js";
+
+const EdgeTerminalTab = lazy(() =>
+    import("../inspector/EdgeTerminalTab.js").then((m) => ({ default: m.EdgeTerminalTab })),
+);
 
 export interface ChatViewProps {
     readonly sidebarOpen: boolean;
@@ -33,6 +39,7 @@ export interface ChatViewProps {
     readonly terminalOpen?: boolean;
     readonly terminalHeight?: number;
     readonly onToggleTerminal?: () => void;
+    readonly onOpenTerminal?: () => void;
     readonly onStartTerminalResize?: (e: ReactPointerEvent) => void;
 }
 
@@ -44,33 +51,82 @@ export function ChatView({
     terminalOpen = false,
     terminalHeight = 240,
     onToggleTerminal,
+    onOpenTerminal,
     onStartTerminalResize,
 }: ChatViewProps) {
-    const { client, newThreadIntent, openNewThread } = useHarness();
-    const state = useHarnessState();
+    const { client, openNewThread } = useHarnessClient();
+    const {
+        session,
+        activeThreadId,
+        activeSessionUnread,
+        projectsObj,
+        newThreadIntent,
+        sideChatSheetOpen,
+        detailsOpen,
+        childSideChats,
+    } = useHarnessSelector(
+        (s) => {
+            const sess = selectActiveSession(s);
+            const thr = selectActiveThread(s);
+            const sheet = sess ? s.ui.sheetBySession[sess.id] : undefined;
+            const sideChats = sess
+                ? Object.values(s.server.threads)
+                      .filter((th) => th.sessionId === sess.id && th.role === "sidechat")
+                      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+                : [];
+            return {
+                session: sess,
+                activeThreadId: thr?.id,
+                activeSessionUnread: sess ? Boolean(s.server.inbox[sess.id]?.unread) : false,
+                projectsObj: s.server.projects,
+                newThreadIntent: s.ui.newThreadIntent,
+                sideChatSheetOpen: Boolean(sheet?.open && sheet.activeTab === "side-chat"),
+                detailsOpen: s.ui.overlay === "session_details",
+                childSideChats: sideChats,
+            };
+        },
+        (a, b) =>
+            a.session?.id === b.session?.id &&
+            a.session?.activeThreadId === b.session?.activeThreadId &&
+            a.activeThreadId === b.activeThreadId &&
+            a.activeSessionUnread === b.activeSessionUnread &&
+            a.projectsObj === b.projectsObj &&
+            a.newThreadIntent === b.newThreadIntent &&
+            a.sideChatSheetOpen === b.sideChatSheetOpen &&
+            a.detailsOpen === b.detailsOpen &&
+            a.childSideChats.length === b.childSideChats.length &&
+            a.childSideChats.every(
+                (th, i) =>
+                    th.id === b.childSideChats[i]?.id &&
+                    th.displayName === b.childSideChats[i]?.displayName,
+            ),
+    );
     const { t } = useI18n();
     const runAction = useRunAction();
 
-    const session = selectActiveSession(state);
-    const activeThread = selectActiveThread(state);
+    const [terminalMounted, setTerminalMounted] = useState(terminalOpen);
+    useEffect(() => {
+        if (terminalOpen) setTerminalMounted(true);
+    }, [terminalOpen]);
+
     const prevSessionIdRef = useRef<string | undefined>(undefined);
 
     useEffect(() => {
         if (!session || session.id === prevSessionIdRef.current) return;
         prevSessionIdRef.current = session.id;
-        if (state.server.inbox[session.id]?.unread) {
+        if (activeSessionUnread) {
             void client.inbox.markUnread({ sessionId: session.id, unread: false }).catch(() => {});
         }
-    }, [client.inbox, session, state.server.inbox]);
+    }, [activeSessionUnread, client.inbox, session]);
 
     const projects = useMemo(
         () =>
-            Object.values(state.server.projects).sort(
+            Object.values(projectsObj).sort(
                 (a, b) =>
                     Number(Boolean(a.isScratch)) - Number(Boolean(b.isScratch)) ||
                     a.createdAt.localeCompare(b.createdAt),
             ),
-        [state.server.projects],
+        [projectsObj],
     );
 
     const selectedProject = useMemo(
@@ -80,10 +136,11 @@ export function ChatView({
 
     const handleStartScratch = useCallback(() => {
         void runAction(async () => {
-            const enabled = Object.values(state.server.drivers).filter((d) => d.enabled);
+            const { drivers, settings } = client.store.getState().server;
+            const enabled = Object.values(drivers).filter((d) => d.enabled);
             const drv =
-                (state.server.settings.defaultDriverInstanceId
-                    ? state.server.drivers[state.server.settings.defaultDriverInstanceId]
+                (settings.defaultDriverInstanceId
+                    ? drivers[settings.defaultDriverInstanceId]
                     : undefined) ?? pickBestDefaultDriver(enabled);
             const model = drv?.defaultModel ?? collectDriverModels(drv)[0]?.id;
             const scratch = await client.projects.openScratch();
@@ -91,8 +148,8 @@ export function ChatView({
                 projectId: scratch.id,
                 ...(drv?.id ? { driverInstanceId: drv.id } : {}),
                 ...(model ? { model } : {}),
-                executionMode: state.server.settings.defaultExecutionMode,
-                approvalProfile: state.server.settings.defaultApprovalProfile,
+                executionMode: settings.defaultExecutionMode,
+                approvalProfile: settings.defaultApprovalProfile,
             });
             client.navigate({
                 view: "chat",
@@ -100,13 +157,13 @@ export function ChatView({
                 threadId: created.thread.id,
             });
         });
-    }, [client, runAction, state.server.drivers, state.server.settings]);
+    }, [client, runAction]);
 
     const handleAskInSideChat = useCallback(
         (text: string) => {
             if (!session) return;
             client.openSheetPanel(session.id, "side-chat");
-            const existing = Object.values(state.server.threads)
+            const existing = Object.values(client.store.getState().server.threads)
                 .filter((th) => th.sessionId === session.id && th.role === "sidechat")
                 .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
                 .at(-1);
@@ -121,10 +178,10 @@ export function ChatView({
                 });
             }
         },
-        [client, runAction, session, state.server.threads],
+        [client, runAction, session],
     );
 
-    if (!session || !activeThread) {
+    if (!session || !activeThreadId) {
         const headline =
             selectedProject && !selectedProject.isScratch
                 ? t("What would you like to build in {name}?", { name: selectedProject.name })
@@ -158,7 +215,11 @@ export function ChatView({
                                 })}
                             </div>
                         )}
-                        <Composer mode="launchpad" launchpadProjectId={selectedProject?.id} />
+                        <Composer
+                            mode="launchpad"
+                            launchpadProjectId={selectedProject?.id}
+                            onOpenTerminal={onOpenTerminal}
+                        />
                         <div className={shellStyles.launchpadActionsRow}>
                             <Btn
                                 variant="ghost"
@@ -191,19 +252,13 @@ export function ChatView({
         );
     }
 
-    const isSubagentView = activeThread.id !== session.activeThreadId;
-    const sheetState = state.ui.sheetBySession[session.id];
-    const sideChatSheetOpen = Boolean(sheetState?.open && sheetState.activeTab === "side-chat");
-    const detailsOpen = state.ui.overlay === "session_details";
-    const childSideChats = Object.values(state.server.threads)
-        .filter((th) => th.sessionId === session.id && th.role === "sidechat")
-        .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    const isSubagentView = activeThreadId !== session.activeThreadId;
 
     return (
         <div className={chatStyles.chatRoot}>
             <ChatHeader
                 sessionId={session.id}
-                threadId={activeThread.id}
+                threadId={activeThreadId}
                 sidebarOpen={sidebarOpen}
                 onToggleSidebar={onToggleSidebar}
                 terminalOpen={terminalOpen}
@@ -230,7 +285,7 @@ export function ChatView({
             )}
             <ThreadPane
                 sessionId={session.id}
-                threadId={activeThread.id}
+                threadId={activeThreadId}
                 surface={isSubagentView ? "subagent" : "main"}
                 paneId="main"
                 findOpen={findOpen}
@@ -243,11 +298,13 @@ export function ChatView({
                     client.openSheetPanel(session.id, "subagents");
                     if (subId) client.setSheetState(session.id, { selectedSubagentId: subId });
                 }}
+                onOpenTerminal={onOpenTerminal}
             />
-            {terminalOpen && (
+            {terminalMounted && (
                 <div
                     className={inspectorStyles.terminalDrawer}
-                    style={{ height: terminalHeight }}
+                    style={{ height: terminalHeight, ...(terminalOpen ? {} : { display: "none" }) }}
+                    hidden={!terminalOpen}
                     data-testid="terminal-drawer"
                 >
                     <div
@@ -257,18 +314,20 @@ export function ChatView({
                         aria-label={t("Resize terminal drawer")}
                         onPointerDown={onStartTerminalResize}
                     />
-                    <EdgeTerminalTab
-                        sessionId={session.id}
-                        threadId={activeThread.id}
-                        visible
-                        onClose={onToggleTerminal}
-                    />
+                    <Suspense fallback={null}>
+                        <EdgeTerminalTab
+                            sessionId={session.id}
+                            threadId={activeThreadId}
+                            visible={terminalOpen}
+                            onClose={onToggleTerminal}
+                        />
+                    </Suspense>
                 </div>
             )}
             {detailsOpen && (
                 <SessionDetailsCard
                     sessionId={session.id}
-                    threadId={activeThread.id}
+                    threadId={activeThreadId}
                     onClose={() => client.setOverlay("none")}
                 />
             )}

@@ -1,8 +1,8 @@
 import type { Interaction, Session } from "@portable-devshell/harness-contracts";
-import { useRef, type FormEvent, type ReactNode } from "react";
+import { useRef, type FormEvent, type ReactNode, type RefObject } from "react";
 
 import {
-    useHarness,
+    useHarnessClient,
     useHarnessSelector,
     useI18n,
     useRunAction,
@@ -18,6 +18,7 @@ export interface InboxPopoverProps {
     readonly onOpenChange: (open: boolean) => void;
     readonly activeSessionId?: string;
     readonly className?: string;
+    readonly fallbackAnchorRef?: RefObject<HTMLElement | null>;
 }
 
 const byUpd = (a: Session, b: Session) => b.updatedAt.localeCompare(a.updatedAt);
@@ -27,8 +28,9 @@ export function InboxPopover({
     onOpenChange,
     activeSessionId,
     className,
+    fallbackAnchorRef,
 }: InboxPopoverProps) {
-    const { client } = useHarness();
+    const { client } = useHarnessClient();
     const { sessions, threads, inbox, projects, pendingInteractions } = useHarnessSelector(
         (st) => ({
             sessions: st.server.sessions,
@@ -47,6 +49,10 @@ export function InboxPopover({
     const { locale, t } = useI18n();
     const run = useRunAction();
     const triggerRef = useRef<HTMLButtonElement | null>(null);
+    const anchorRef: RefObject<HTMLElement | null> =
+        open && fallbackAnchorRef && !triggerRef.current?.getClientRects().length
+            ? fallbackAnchorRef
+            : triggerRef;
 
     const allSessions = Object.values(sessions);
     const pending = Object.values(pendingInteractions)
@@ -244,7 +250,8 @@ export function InboxPopover({
             </button>
             <Popover
                 open={open}
-                anchorRef={triggerRef}
+                anchorRef={anchorRef}
+                extraRefs={fallbackAnchorRef ? [triggerRef, fallbackAnchorRef] : [triggerRef]}
                 onClose={() => onOpenChange(false)}
                 placement="bottom"
                 align="right"

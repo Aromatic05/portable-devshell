@@ -7,22 +7,38 @@ import {
 export interface EndpointConfig {
     readonly baseUrl: string;
     readonly basePath: string;
+    readonly token?: string;
 }
 
 /**
- * Detects baseUrl and proxy basePath (e.g. `/web/extensions/harness`) from window.location.
+ * Detects baseUrl, proxy basePath (e.g. `/web/extensions/harness`), and optional `?token=` from window.location.
  */
 export function detectEndpointConfig(): EndpointConfig {
     if (typeof window === "undefined") {
         return { baseUrl: "http://127.0.0.1:4190", basePath: "" };
     }
-    const { origin, pathname } = window.location;
+    const { origin, pathname, search } = window.location;
     // Strip trailing filename like /index.html
     const dir = pathname.replace(/\/[^/]*\.[^/]+$/u, "");
     // Support proxied mount prefixes like /web/extensions/harness
     const extMatch = dir.match(/^(\/.*?\/extensions\/harness)(?:\/|$)/u);
     const basePath = extMatch ? normalizeBasePath(extMatch[1]) : normalizeBasePath(dir);
-    return { baseUrl: origin, basePath };
+    const token = new URLSearchParams(search).get("token")?.trim() || undefined;
+    return { baseUrl: origin, basePath, ...(token ? { token } : {}) };
+}
+
+export function appendTokenToUrl(url: string, token?: string): string {
+    if (!token) return url;
+    try {
+        const parsed = new URL(
+            url,
+            typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1",
+        );
+        if (!parsed.searchParams.has("token")) parsed.searchParams.set("token", token);
+        return parsed.toString();
+    } catch {
+        return url;
+    }
 }
 
 export function buildAttachmentUrl(
@@ -34,7 +50,10 @@ export function buildAttachmentUrl(
     const path = explicitUrl?.startsWith("/")
         ? explicitUrl
         : `/api/attachments/${encodeURIComponent(attachmentId)}`;
-    return resolveHttpUrl(endpoint.baseUrl, path, endpoint.basePath);
+    return appendTokenToUrl(
+        resolveHttpUrl(endpoint.baseUrl, path, endpoint.basePath),
+        endpoint.token,
+    );
 }
 
 export function buildTerminalWsUrl(
@@ -45,6 +64,7 @@ export function buildTerminalWsUrl(
         readonly workspace?: string;
         readonly terminalId?: string;
         readonly generation?: number;
+        readonly fromSeq?: number;
     },
 ): string {
     const qs = new URLSearchParams();
@@ -53,10 +73,14 @@ export function buildTerminalWsUrl(
     if (params.workspace) qs.set("workspace", params.workspace);
     if (params.terminalId) qs.set("terminalId", params.terminalId);
     if (params.generation !== undefined) qs.set("generation", String(params.generation));
+    if (params.fromSeq !== undefined && params.fromSeq > 0)
+        qs.set("fromSeq", String(params.fromSeq));
+    if (endpoint.token) qs.set("token", endpoint.token);
     return resolveWsUrl(endpoint.baseUrl, `/ws/terminal?${qs.toString()}`, endpoint.basePath);
 }
 
 export function buildAuthTerminalWsUrl(endpoint: EndpointConfig, flowId: string): string {
     const qs = new URLSearchParams({ flowId });
+    if (endpoint.token) qs.set("token", endpoint.token);
     return resolveWsUrl(endpoint.baseUrl, `/ws/auth-terminal?${qs.toString()}`, endpoint.basePath);
 }

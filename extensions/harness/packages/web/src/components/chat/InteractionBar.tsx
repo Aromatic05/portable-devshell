@@ -2,8 +2,8 @@ import type { AttachmentRef, Interaction } from "@portable-devshell/harness-cont
 import { useRef, useState, type ChangeEvent, type ClipboardEvent, type FormEvent } from "react";
 
 import {
-    useHarness,
-    useHarnessState,
+    useHarnessClient,
+    useHarnessSelector,
     useI18n,
     useRunAction,
 } from "../../context/HarnessContext.js";
@@ -46,7 +46,7 @@ interface QuestionDraftState {
 }
 
 function QuestionInteractionCard({ interaction }: { readonly interaction: Interaction }) {
-    const { client, notify } = useHarness();
+    const { client, notify } = useHarnessClient();
     const { t } = useI18n();
     const runAction = useRunAction();
 
@@ -350,7 +350,7 @@ function ApprovalInteractionCard({
                 <div className={styles.bannerCardMeta}>
                     <ShieldAlertIcon size={15} className={styles.approvalIcon} />
                     <span className={styles.approvalToolName}>
-                        {interaction.toolName || interaction.title || t("approvalRequired")}
+                        {interaction.toolName || interaction.title || t("Approval required")}
                     </span>
                     {interaction.description && (
                         <span className={styles.bannerSummaryText}>{interaction.description}</span>
@@ -432,8 +432,8 @@ export function InteractionBar({
     surface = "main",
     onOpenSubagents,
 }: InteractionBarProps) {
-    const { client } = useHarness();
-    const state = useHarnessState();
+    const { client } = useHarnessClient();
+    const threads = useHarnessSelector((s) => s.server.threads);
     const { t } = useI18n();
     const runAction = useRunAction();
     const [busyId, setBusyId] = useState<string | undefined>(undefined);
@@ -469,11 +469,12 @@ export function InteractionBar({
     };
 
     const jumpToChildThread = (childThreadId: string) => {
-        const child = state.server.threads[childThreadId];
+        const child = threads[childThreadId];
         const sid = sessionId ?? child?.sessionId;
         if (!sid) return;
         if (child?.role === "sidechat") {
             client.setSheetState(sid, { selectedSideChatId: childThreadId });
+            client.openSheetPanel(sid, "side-chat");
         } else if (onOpenSubagents) {
             onOpenSubagents(childThreadId);
         } else {
@@ -487,7 +488,7 @@ export function InteractionBar({
             {childGroups.length > 0 && (
                 <div className={styles.childPendingRow}>
                     {childGroups.map(([childThreadId, count]) => {
-                        const child = state.server.threads[childThreadId];
+                        const child = threads[childThreadId];
                         const label =
                             child?.role === "sidechat"
                                 ? t("Side Chat")

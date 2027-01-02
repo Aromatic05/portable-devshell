@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ModelPickerPopover } from "../src/components/chat/ModelPickerPopover.js";
 import { UiRenderView } from "../src/components/chat/UiRenderView.js";
-import { renderMarkdownToHtml } from "../src/lib/markdown.js";
+import { loadKatex, renderMarkdownToHtml } from "../src/lib/markdown.js";
 
 // Minimal HarnessContext stub: only wraps a real-shaped state object for ModelPickerPopover tests
 const mockRefreshModels = vi.fn().mockResolvedValue({ models: [] });
@@ -122,7 +122,7 @@ describe("web real incident regressions (R04 / R28 / R35 / R40)", () => {
         expect(onSelectReasoningEffort).not.toHaveBeenCalled();
     });
 
-    it("R35 & KaTeX: closed fenced code blocks do not emit stray backticks and KaTeX SVG survives sanitization", () => {
+    it("R35 & KaTeX: closed fenced code blocks do not emit stray backticks and KaTeX SVG survives sanitization", async () => {
         const md = [
             "```ts",
             "const x = 1;",
@@ -131,8 +131,13 @@ describe("web real incident regressions (R04 / R28 / R35 / R40)", () => {
             "Inline formula $\\sqrt{a^2 + b^2}$ and block:",
             "",
             "$$\\int_0^1 x^2 dx = \\frac{1}{3}$$",
+            "",
+            '<svg><style>body{display:none}</style></svg><math><mtext><style>body{color:red}</style></mtext></math><button class="harness-code-copy" data-copy-code="evil" style="color:red">x</button>',
         ].join("\n");
 
+        const beforeLoad = renderMarkdownToHtml(md, "Copy");
+        expect(beforeLoad.hasMath).toBe(true);
+        await loadKatex();
         const res = renderMarkdownToHtml(md, "Copy");
         const plain = res.html.replace(/<[^>]+>/g, "");
         expect(plain).toContain("const x = 1;");
@@ -140,6 +145,9 @@ describe("web real incident regressions (R04 / R28 / R35 / R40)", () => {
         // KaTeX radical uses <svg> inside .katex; DOMPurify must preserve it
         expect(res.html).toContain("katex");
         expect(res.html).toContain("<svg");
+        // XSS / CSS injection checks
+        expect(res.html).not.toContain("<style");
+        expect(res.html).not.toContain("data-copy-code");
     });
 
     it("R40: UiRenderView degrades gracefully on malformed chart payload instead of white-screening", () => {

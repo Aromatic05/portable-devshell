@@ -6,6 +6,7 @@ import type {
     LinkedPr,
 } from "@portable-devshell/harness-contracts";
 import {
+    Fragment,
     memo,
     useCallback,
     useEffect,
@@ -16,7 +17,8 @@ import {
 } from "react";
 
 import {
-    useHarness,
+    shallowEqual,
+    useHarnessClient,
     useHarnessSelector,
     useI18n,
     useRunAction,
@@ -159,27 +161,18 @@ export const DiffPanel = memo(function DiffPanel({
     readonly threadId?: string;
     readonly visible?: boolean;
 }) {
-    const { client } = useHarness();
-    const { proj, tid, diffUi, diffLayout, diffIgnoreWs, wordWrap } = useHarnessSelector(
-        (st) => {
-            const sess = st.server.sessions[sessionId];
-            return {
-                proj: sess ? st.server.projects[sess.projectId] : undefined,
-                tid: threadId ?? sess?.activeThreadId,
-                diffUi: selectSessionWorkspace(st, sessionId).diff,
-                diffLayout: st.server.settings.diffLayout,
-                diffIgnoreWs: st.server.settings.diffIgnoreWhitespace,
-                wordWrap: st.server.settings.wordWrap,
-            };
-        },
-        (a, b) =>
-            a.proj === b.proj &&
-            a.tid === b.tid &&
-            a.diffUi === b.diffUi &&
-            a.diffLayout === b.diffLayout &&
-            a.diffIgnoreWs === b.diffIgnoreWs &&
-            a.wordWrap === b.wordWrap,
-    );
+    const { client } = useHarnessClient();
+    const { proj, tid, diffUi, diffLayout, diffIgnoreWs, wordWrap } = useHarnessSelector((st) => {
+        const sess = st.server.sessions[sessionId];
+        return {
+            proj: sess ? st.server.projects[sess.projectId] : undefined,
+            tid: threadId ?? sess?.activeThreadId,
+            diffUi: selectSessionWorkspace(st, sessionId).diff,
+            diffLayout: st.server.settings.diffLayout,
+            diffIgnoreWs: st.server.settings.diffIgnoreWhitespace,
+            wordWrap: st.server.settings.wordWrap,
+        };
+    }, shallowEqual);
     const { t } = useI18n();
     const runAction = useRunAction();
 
@@ -215,14 +208,53 @@ export const DiffPanel = memo(function DiffPanel({
                 ...(view.baseRef ? { baseRef: view.baseRef } : {}),
                 ...(view.ignoreWs ? { ignoreWhitespace: true } : {}),
             };
-            const [status, files, comments, branches, prs, cps] = await Promise.all([
+            const workingReq = view.baseRef
+                ? diffReq
+                : ({ ...diffReq, mode: "working" } as typeof diffReq);
+            const [status, rawFiles, comments, branches, prs, cps] = await Promise.all([
                 client.workspace.gitStatus(tgt).catch(() => undefined),
-                client.workspace.gitDiff(diffReq).catch(() => [] as GitDiffFile[]),
+                client.workspace.gitDiff(workingReq).catch(() => [] as GitDiffFile[]),
                 client.review.listComments({ sessionId }).catch(() => [] as DiffComment[]),
                 client.workspace.gitBranches(tgt).catch(() => [] as string[]),
                 client.review.listPrs({ sessionId }).catch(() => [] as LinkedPr[]),
                 client.workspace.listCheckpoints({ sessionId }).catch(() => [] as CheckpointInfo[]),
             ]);
+            const files: GitDiffFile[] = [...rawFiles];
+            if (!view.baseRef && status?.isRepo) {
+                const seen = new Set(files.map((f) => `${f.path}:${f.staged ? "s" : "u"}`));
+                const hasStagedInStatus = status.files.some((f) => f.staged);
+                const hasStagedInDiff = files.some((f) => f.staged);
+                if (hasStagedInStatus && !hasStagedInDiff) {
+                    const stagedFiles = await client.workspace
+                        .gitDiff({ ...diffReq, staged: true })
+                        .catch(() => [] as GitDiffFile[]);
+                    for (const sf of stagedFiles) {
+                        const normalized: GitDiffFile = sf.staged ? sf : { ...sf, staged: true };
+                        const k = `${normalized.path}:s`;
+                        if (!seen.has(k)) {
+                            seen.add(k);
+                            files.push(normalized);
+                        }
+                    }
+                }
+                for (const sf of status.files) {
+                    if (sf.status === "untracked" && !seen.has(`${sf.path}:u`)) {
+                        seen.add(`${sf.path}:u`);
+                        files.push({
+                            path: sf.path,
+                            status: "untracked",
+                            staged: false,
+                            additions: sf.additions,
+                            deletions: sf.deletions,
+                        });
+                    }
+                }
+                files.sort(
+                    (a, b) =>
+                        Number(Boolean(b.staged)) - Number(Boolean(a.staged)) ||
+                        a.path.localeCompare(b.path),
+                );
+            }
             pDiff({ ...(status ? { status } : {}), files, comments });
             pEx({ branches, prs, cps });
         } finally {
@@ -543,7 +575,7 @@ export const DiffPanel = memo(function DiffPanel({
                     onChange={(e) => setDraft(e.target.value)}
                     onKeyDown={onKey}
                 />
-                <div className={s.rowBetween}>
+                <div className={s.commentFooter}>
                     <Switch
                         checked={view.sendToAgent}
                         onChange={(sendToAgent) => pView({ sendToAgent })}
@@ -583,12 +615,13 @@ export const DiffPanel = memo(function DiffPanel({
             const isCapped =
                 !view.expandedFull[fileKey] && parsedAll.length > MAX_INITIAL_DIFF_LINES;
             const parsed = isCapped ? parsedAll.slice(0, MAX_INITIAL_DIFF_LINES) : parsedAll;
-            const byLine = new Map<number, DiffComment[]>();
-            for (const c of fileCmts)
-                byLine.set(c.lineStart, [...(byLine.get(c.lineStart) ?? []), c]);
-            const openCmt = (line: number, side?: "old" | "new") => {
-                pDiff({ commentLineByFile: { ...diffUi.commentLineByFile, [file.path]: line } });
-                pView({ target: { filePath: file.path, line, ...(side ? { side } : {}) } });
+            const byLineSide = new Map<string, DiffComment[]>();
+            for (const c of fileCmts) {
+                const k = `${c.lineStart}:${c.side ?? "new"}`;
+                byLineSide.set(k, [...(byLineSide.get(k) ?? []), c]);
+            }
+            const openCmt = (line: number, side: "old" | "new") => {
+                pView({ target: { filePath: file.path, line, side } });
             };
             const wrapSt = view.wrap
                 ? undefined
@@ -617,6 +650,12 @@ export const DiffPanel = memo(function DiffPanel({
             ) : view.mode === "split" ? (
                 <div className={s.diffLines}>
                     <table className={s.diffSplitTable}>
+                        <colgroup>
+                            <col style={{ width: 38 }} />
+                            <col />
+                            <col style={{ width: 38 }} />
+                            <col />
+                        </colgroup>
                         <tbody>
                             {buildSplitDiffRows(parsed).map((row, idx) => {
                                 if (row.kind !== "pair")
@@ -627,56 +666,92 @@ export const DiffPanel = memo(function DiffPanel({
                                     );
                                 const l = row.left?.line,
                                     r = row.right?.line;
-                                const rLine = r?.commentLine ?? l?.commentLine;
-                                const lc = rLine ? byLine.get(rLine) : undefined;
-                                lc?.forEach((c) => shown.add(c.id));
-                                const showComp =
-                                    rLine !== undefined &&
-                                    view.target?.filePath === file.path &&
-                                    view.target.line === rLine;
-                                return (
-                                    <tr key={idx}>
+                                const renderSplitSide = (
+                                    ln: typeof l,
+                                    side: "old" | "new",
+                                    hlCls: string | undefined,
+                                    num: number | undefined,
+                                ) => (
+                                    <>
                                         <td
-                                            className={`${s.diffSplitNum}${l?.kind === "del" ? ` ${s.diffDel}` : ""}`}
-                                            onClick={() =>
-                                                l?.commentLine && openCmt(l.commentLine, "old")
-                                            }
+                                            className={`${s.diffSplitNum}${hlCls ? ` ${hlCls}` : ""}`}
                                         >
-                                            {l?.oldLine ?? ""}
+                                            {ln?.commentLine ? (
+                                                <button
+                                                    type="button"
+                                                    className={s.diffSplitNumBtn}
+                                                    title={t("Diff review comment")}
+                                                    onClick={() => openCmt(ln.commentLine!, side)}
+                                                >
+                                                    {num ?? ""}
+                                                </button>
+                                            ) : (
+                                                (num ?? "")
+                                            )}
                                         </td>
                                         <td
-                                            className={l?.kind === "del" ? s.diffDel : undefined}
+                                            className={hlCls}
                                             style={wrapSt}
                                             dangerouslySetInnerHTML={{
                                                 __html: sanitizeHtml(
-                                                    l ? diffLineHtml(l, lang) : "",
+                                                    ln ? diffLineHtml(ln, lang) : "",
                                                 ),
                                             }}
                                         />
-                                        <td
-                                            className={`${s.diffSplitNum}${r?.kind === "add" ? ` ${s.diffAdd}` : ""}`}
-                                            onClick={() =>
-                                                r?.commentLine && openCmt(r.commentLine, "new")
-                                            }
-                                        >
-                                            {r?.newLine ?? ""}
-                                        </td>
-                                        <td
-                                            className={r?.kind === "add" ? s.diffAdd : undefined}
-                                            style={wrapSt}
-                                        >
-                                            <div
-                                                dangerouslySetInnerHTML={{
-                                                    __html: sanitizeHtml(
-                                                        r ? diffLineHtml(r, lang) : "",
-                                                    ),
-                                                }}
-                                            />
-                                            {lc?.map(renderComment)}
-                                            {showComp &&
-                                                renderComposer(file.path, rLine, view.target?.side)}
-                                        </td>
-                                    </tr>
+                                    </>
+                                );
+                                const rowCmts = [
+                                    ...(l?.commentLine !== undefined
+                                        ? (byLineSide.get(`${l.commentLine}:old`) ?? [])
+                                        : []),
+                                    ...(r?.commentLine !== undefined
+                                        ? (byLineSide.get(`${r.commentLine}:new`) ?? [])
+                                        : []),
+                                ];
+                                rowCmts.forEach((c) => shown.add(c.id));
+                                const isTarget = (ln: typeof l, side: "old" | "new") =>
+                                    ln?.commentLine !== undefined &&
+                                    view.target?.filePath === file.path &&
+                                    view.target.line === ln.commentLine &&
+                                    view.target.side === side;
+                                const showLeftComp = isTarget(l, "old");
+                                const showRightComp = isTarget(r, "new");
+                                return (
+                                    <Fragment key={idx}>
+                                        <tr>
+                                            {renderSplitSide(
+                                                l,
+                                                "old",
+                                                l?.kind === "del" ? s.diffDel : undefined,
+                                                l?.oldLine,
+                                            )}
+                                            {renderSplitSide(
+                                                r,
+                                                "new",
+                                                r?.kind === "add" ? s.diffAdd : undefined,
+                                                r?.newLine,
+                                            )}
+                                        </tr>
+                                        {(rowCmts.length > 0 || showLeftComp || showRightComp) && (
+                                            <tr className={s.diffSplitCommentRow}>
+                                                <td colSpan={4}>
+                                                    {rowCmts.map(renderComment)}
+                                                    {showLeftComp &&
+                                                        renderComposer(
+                                                            file.path,
+                                                            l!.commentLine!,
+                                                            "old",
+                                                        )}
+                                                    {showRightComp &&
+                                                        renderComposer(
+                                                            file.path,
+                                                            r!.commentLine!,
+                                                            "new",
+                                                        )}
+                                                </td>
+                                            </tr>
+                                        )}
+                                    </Fragment>
                                 );
                             })}
                         </tbody>
@@ -695,14 +770,16 @@ export const DiffPanel = memo(function DiffPanel({
                                     ? s.diffHunk
                                     : "";
                         const cLine = line.commentLine;
-                        const lc = cLine ? byLine.get(cLine) : undefined;
+                        const side: "old" | "new" = line.kind === "del" ? "old" : "new";
+                        const lc =
+                            cLine !== undefined ? byLineSide.get(`${cLine}:${side}`) : undefined;
                         lc?.forEach((c) => shown.add(c.id));
                         const showComp =
                             cLine !== undefined &&
                             view.target?.filePath === file.path &&
-                            view.target.line === cLine;
-                        const click = () =>
-                            cLine && openCmt(cLine, line.kind === "del" ? "old" : "new");
+                            view.target.line === cLine &&
+                            (view.target.side ?? "new") === side;
+                        const click = () => cLine && openCmt(cLine, side);
                         const html =
                             line.kind === "hunk" || line.kind === "meta"
                                 ? highlightCodeHtml(line.content)
@@ -726,11 +803,11 @@ export const DiffPanel = memo(function DiffPanel({
                                     </button>
                                     <span
                                         className={s.flex1}
-                                        dangerouslySetInnerHTML={{ __html: html }}
+                                        dangerouslySetInnerHTML={{ __html: sanitizeHtml(html) }}
                                     />
                                 </div>
                                 {lc?.map(renderComment)}
-                                {showComp && renderComposer(file.path, cLine, view.target?.side)}
+                                {showComp && renderComposer(file.path, cLine, side)}
                             </div>
                         );
                     })}

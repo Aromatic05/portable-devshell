@@ -11,10 +11,12 @@ import type {
 
 import {
     ClientStore,
+    RpcTransport,
     computeThreadElapsedMs,
     selectSessionSubagents,
     selectThreadDraft,
     selectTurnTps,
+    type WebSocketLike,
 } from "../src/index.js";
 
 function makeSession(id: string, activeThreadId: string): Session {
@@ -254,5 +256,241 @@ describe("client-runtime real incident regressions (R06 / R08 / R31 / R33 / R38)
         const t2 = computeThreadElapsedMs(finished, Date.parse("2026-12-30T00:05:00.000Z"));
         assert.equal(t1, 9200);
         assert.equal(t2, 9200);
+    });
+
+    it("prepend pagination never trims newest tail items and avoids seq holes", () => {
+        const store = new ClientStore({ maxItemsPerThread: 5 });
+        const main = makeThread("thr_main", "ses_1");
+        store.dispatch({
+            type: "server/bootstrap",
+            snapshot: makeBootstrap([makeSession("ses_1", "thr_main")], [main]),
+        });
+        const mkItem = (seq: number) => ({
+            id: `itm_${seq}`,
+            threadId: "thr_main",
+            seq,
+            kind: "user_message" as const,
+            text: `msg ${seq}`,
+            createdAt: "2026-12-30T00:00:00.000Z",
+        });
+        store.dispatch({
+            type: "server/transcript_page",
+            mode: "replace",
+            page: {
+                threadId: "thr_main",
+                items: [mkItem(6), mkItem(7), mkItem(8), mkItem(9), mkItem(10)],
+                turns: [],
+                hasMore: true,
+                oldestSeq: 6,
+            },
+        });
+        store.dispatch({
+            type: "server/transcript_page",
+            mode: "prepend",
+            page: {
+                threadId: "thr_main",
+                items: [mkItem(1), mkItem(2), mkItem(3), mkItem(4), mkItem(5)],
+                turns: [],
+                hasMore: false,
+                oldestSeq: 1,
+            },
+        });
+        const seqs = store.getState().server.itemsByThread.thr_main?.items.map((i) => i.seq);
+        assert.deepEqual(seqs, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    });
+
+    it("bootstrap clears unsubscribed cached threads and rollback cleans deletedTurnIds & pending interactions", () => {
+        const store = new ClientStore();
+        const t1 = makeThread("thr_1", "ses_1");
+        const t2 = makeThread("thr_2", "ses_2");
+        const snap = makeBootstrap(
+            [makeSession("ses_1", "thr_1"), makeSession("ses_2", "thr_2")],
+            [t1, t2],
+        );
+        store.dispatch({ type: "server/bootstrap", snapshot: snap });
+        store.dispatch({ type: "server/subscribe_thread", threadId: "thr_1" });
+        store.dispatch({
+            type: "server/transcript_page",
+            page: {
+                threadId: "thr_1",
+                items: [
+                    {
+                        id: "itm_1",
+                        threadId: "thr_1",
+                        seq: 1,
+                        kind: "user_message",
+                        text: "keep",
+                        createdAt: "2026-12-30T00:00:00.000Z",
+                    },
+                    {
+                        id: "itm_2",
+                        threadId: "thr_1",
+                        seq: 2,
+                        kind: "user_message",
+                        text: "drop",
+                        createdAt: "2026-12-30T00:01:00.000Z",
+                    },
+                ],
+                turns: [
+                    {
+                        id: "trn_1",
+                        threadId: "thr_1",
+                        state: "completed",
+                        prompt: "keep",
+                        createdAt: "2026-12-30T00:00:00.000Z",
+                    },
+                    {
+                        id: "trn_2",
+                        threadId: "thr_1",
+                        state: "running",
+                        prompt: "drop",
+                        createdAt: "2026-12-30T00:01:00.000Z",
+                    },
+                ],
+                hasMore: false,
+            },
+        });
+        store.dispatch({
+            type: "server/transcript_page",
+            page: {
+                threadId: "thr_2",
+                items: [
+                    {
+                        id: "itm_old",
+                        threadId: "thr_2",
+                        seq: 1,
+                        kind: "user_message",
+                        text: "stale",
+                        createdAt: "2026-12-30T00:00:00.000Z",
+                    },
+                ],
+                turns: [],
+                hasMore: false,
+            },
+        });
+        // Re-bootstrap clears unsubscribed thr_2 cache while keeping subscribed thr_1
+        store.dispatch({ type: "server/bootstrap", snapshot: { ...snap, revision: 2 } });
+        assert.ok(store.getState().server.itemsByThread.thr_1);
+        assert.equal(store.getState().server.itemsByThread.thr_2, undefined);
+
+        // Add pending interaction and optimistic message on thr_1, then roll back
+        store.dispatch({
+            type: "server/event",
+            event: {
+                type: "event",
+                revision: 3,
+                topic: "thread:thr_1",
+                kind: "interaction.created",
+                ts: "2026-12-30T00:02:00.000Z",
+                payload: {
+                    interaction: {
+                        id: "int_1",
+                        threadId: "thr_1",
+                        turnId: "trn_2",
+                        kind: "approval",
+                        status: "pending",
+                        title: "Approve?",
+                        createdAt: "2026-12-30T00:02:00.000Z",
+                    },
+                } as unknown as JsonValue,
+            },
+        });
+        store.dispatch({
+            type: "ui/add_optimistic",
+            message: { id: "opt_1", threadId: "thr_1", text: "pending", createdAt: "" },
+        });
+        store.dispatch({
+            type: "server/event",
+            event: {
+                type: "event",
+                revision: 4,
+                topic: "thread:thr_1",
+                kind: "thread.rolled_back",
+                ts: "2026-12-30T00:03:00.000Z",
+                payload: {
+                    thread: t1,
+                    cutoffSeq: 1,
+                    deletedTurnIds: ["trn_2"],
+                } as unknown as JsonValue,
+            },
+        });
+        assert.deepEqual(
+            store.getState().server.itemsByThread.thr_1?.items.map((i) => i.id),
+            ["itm_1"],
+        );
+        assert.deepEqual(
+            store.getState().server.turnsByThread.thr_1?.map((t) => t.id),
+            ["trn_1"],
+        );
+        assert.equal(store.getState().server.pendingInteractions.int_1, undefined);
+        assert.equal(store.getState().ui.optimisticByThread.thr_1, undefined);
+    });
+
+    it("RpcTransport forces full bootstrap when eventLogId changes on sync.since", async () => {
+        const sentMethods: string[] = [];
+        let listeners: Record<string, ((arg?: unknown) => void)[]> = {};
+        let bootstrapCount = 0;
+        let phase = 1;
+        const fakeWs = (): WebSocketLike => {
+            listeners = {};
+            const ws: WebSocketLike = {
+                readyState: 1,
+                send(raw: string) {
+                    const req = JSON.parse(raw) as { id: string; method: string };
+                    sentMethods.push(req.method);
+                    let result: unknown;
+                    if (req.method === "sync.bootstrap") {
+                        result = {
+                            ...makeBootstrap([], []),
+                            revision: phase === 1 ? 10 : 2,
+                            eventLogId: phase === 1 ? "log_A" : "log_B",
+                        };
+                    } else if (req.method === "sync.since") {
+                        result = {
+                            gap: false,
+                            events: [],
+                            latestRevision: 10,
+                            eventLogId: "log_B",
+                        };
+                    }
+                    queueMicrotask(() => {
+                        for (const fn of listeners.message ?? []) {
+                            fn(JSON.stringify({ type: "res", id: req.id, ok: true, result }));
+                        }
+                    });
+                },
+                close() {},
+                on(ev, fn) {
+                    (listeners[ev] ??= []).push(fn);
+                },
+                off(ev, fn) {
+                    listeners[ev] = (listeners[ev] ?? []).filter((x) => x !== fn);
+                },
+            };
+            queueMicrotask(() => {
+                for (const fn of listeners.open ?? []) fn();
+            });
+            return ws;
+        };
+
+        const transport = new RpcTransport({
+            baseUrl: "http://127.0.0.1:4190",
+            autoReconnect: false,
+            webSocketFactory: fakeWs,
+            callbacks: {
+                onBootstrap: () => {
+                    bootstrapCount += 1;
+                },
+            },
+        });
+        transport.connect();
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal(bootstrapCount, 1);
+
+        phase = 2;
+        await transport.syncNow();
+        assert.equal(bootstrapCount, 2);
+        assert.deepEqual(sentMethods, ["sync.bootstrap", "sync.since", "sync.bootstrap"]);
+        transport.dispose();
     });
 });

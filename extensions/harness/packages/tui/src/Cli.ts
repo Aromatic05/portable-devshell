@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -18,7 +20,7 @@ import WebSocket from "ws";
 import { loadSessionTranscripts } from "./interaction/Commands.js";
 import { TerminalScreen } from "./view/TerminalScreen.js";
 
-export const DEFAULT_HARNESS_URL = "http://127.0.0.1:17920";
+export const DEFAULT_HARNESS_URL = "http://127.0.0.1:4190";
 
 export interface TuiCliOptions {
     readonly url: string;
@@ -29,26 +31,69 @@ export interface TuiCliOptions {
     readonly help: boolean;
 }
 
-const nonEmpty = (v: string | undefined): string | undefined => (v?.trim() ? v.trim() : undefined);
+const nonEmpty = (v: unknown): string | undefined =>
+    typeof v === "string" && v.trim() ? v.trim() : undefined;
+
+const isValidPort = (n: number): boolean => Number.isInteger(n) && n >= 1 && n <= 65535;
+
+function parsePortUrl(rawPort: string, flagName: string): string {
+    const port = Number(rawPort);
+    if (!isValidPort(port)) throw new Error(`Invalid ${flagName}: ${rawPort}`);
+    return `http://127.0.0.1:${port}`;
+}
+
+export interface DiscoveredRuntime {
+    readonly url?: string;
+    readonly token?: string;
+}
+
+export function discoverDaemonRuntime(env: NodeJS.ProcessEnv = process.env): DiscoveredRuntime {
+    const dataDir =
+        nonEmpty(env.HARNESS_DATA_DIR) ??
+        join(nonEmpty(env.HOME) ?? homedir(), ".devshell-harness");
+    try {
+        const parsed = JSON.parse(readFileSync(join(dataDir, "runtime.json"), "utf8")) as Record<
+            string,
+            unknown
+        >;
+        if (!parsed || typeof parsed !== "object") return {};
+        let url: string | undefined;
+        const rawUrl = nonEmpty(parsed.url);
+        if (rawUrl) {
+            try {
+                const { protocol } = new URL(rawUrl);
+                if (protocol === "http:" || protocol === "https:") url = rawUrl;
+            } catch {
+                // Ignore invalid URL in runtime.json
+            }
+        } else if (typeof parsed.port === "number" && isValidPort(parsed.port)) {
+            url = `http://${nonEmpty(parsed.host) ?? "127.0.0.1"}:${parsed.port}`;
+        }
+        const token = nonEmpty(parsed.token);
+        return { ...(url ? { url } : {}), ...(token ? { token } : {}) };
+    } catch {
+        return {};
+    }
+}
 
 export function parseCliArgs(
     argv: readonly string[],
     env: NodeJS.ProcessEnv = process.env,
 ): TuiCliOptions {
-    const out: {
-        url: string;
-        token?: string;
-        session?: string;
-        project?: string;
-        nonInteractive: boolean;
-        help: boolean;
-    } = {
-        url: nonEmpty(env.DEVSHELL_HARNESS_URL) ?? DEFAULT_HARNESS_URL,
-        nonInteractive: false,
-        help: false,
-    };
-    const envTok = nonEmpty(env.DEVSHELL_HARNESS_TOKEN) ?? nonEmpty(env.DEVSHELL_GATEWAY_TOKEN);
-    if (envTok) out.token = envTok;
+    const envPort = nonEmpty(env.HARNESS_PORT);
+    let url =
+        nonEmpty(env.DEVSHELL_HARNESS_URL) ??
+        nonEmpty(env.HARNESS_URL) ??
+        (envPort ? parsePortUrl(envPort, "HARNESS_PORT") : undefined);
+    let token =
+        nonEmpty(env.DEVSHELL_HARNESS_TOKEN) ??
+        nonEmpty(env.HARNESS_TOKEN) ??
+        nonEmpty(env.DEVSHELL_GATEWAY_TOKEN);
+
+    let session: string | undefined;
+    let project: string | undefined;
+    let nonInteractive = false;
+    let help = false;
 
     for (let i = 0; i < argv.length; i += 1) {
         const arg = argv[i]!;
@@ -59,15 +104,29 @@ export function parseCliArgs(
             if (!clean) throw new Error(`Missing value for ${flag}`);
             return clean;
         };
-        if (flag === "--help" || flag === "-h") out.help = true;
-        else if (flag === "--non-interactive") out.nonInteractive = true;
-        else if (flag === "--url" || flag === "-u") out.url = val();
-        else if (flag === "--token" || flag === "-t") out.token = val();
-        else if (flag === "--session" || flag === "-s") out.session = val();
-        else if (flag === "--project" || flag === "-p") out.project = val();
+        if (flag === "--help" || flag === "-h") help = true;
+        else if (flag === "--non-interactive") nonInteractive = true;
+        else if (flag === "--url" || flag === "-u") url = val();
+        else if (flag === "--port") url = parsePortUrl(val(), "--port");
+        else if (flag === "--token" || flag === "-t") token = val();
+        else if (flag === "--session" || flag === "-s") session = val();
+        else if (flag === "--project" || flag === "-p") project = val();
         else throw new Error(`Unknown CLI argument: ${arg}`);
     }
-    return out;
+
+    if (!url) {
+        const runtime = discoverDaemonRuntime(env);
+        url = runtime.url;
+        token ??= runtime.token;
+    }
+    return {
+        url: url ?? DEFAULT_HARNESS_URL,
+        ...(token ? { token } : {}),
+        ...(session ? { session } : {}),
+        ...(project ? { project } : {}),
+        nonInteractive,
+        help,
+    };
 }
 
 export const formatCliHelp = (): string =>
@@ -75,8 +134,9 @@ export const formatCliHelp = (): string =>
         "Usage: devshell-harness-tui [options]",
         "",
         "Options:",
-        `  -u, --url <url>        Harness daemon URL (default: ${DEFAULT_HARNESS_URL} or $DEVSHELL_HARNESS_URL)`,
-        "  -t, --token <token>    Bearer auth token (default: $DEVSHELL_HARNESS_TOKEN)",
+        `  -u, --url <url>        Harness daemon URL (default: ~/.devshell-harness/runtime.json or ${DEFAULT_HARNESS_URL})`,
+        "      --port <num>       Harness daemon local port (default: $HARNESS_PORT or 4190)",
+        "  -t, --token <token>    Bearer auth token (default: $DEVSHELL_HARNESS_TOKEN or runtime.json)",
         "  -s, --session <id>     Initial session ID to open",
         "  -p, --project <id>     Initial project ID or name to select",
         "      --non-interactive  Connect, print status snapshot, and exit without TTY UI",

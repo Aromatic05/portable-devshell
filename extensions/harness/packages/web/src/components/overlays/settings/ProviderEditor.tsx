@@ -14,8 +14,9 @@ import type {
 import { useEffect, useMemo, useState } from "react";
 
 import {
-    useHarness,
-    useHarnessState,
+    shallowEqual,
+    useHarnessClient,
+    useHarnessSelector,
     useI18n,
     useRunAction,
 } from "../../../context/HarnessContext.js";
@@ -261,28 +262,35 @@ export function ProviderEditor({
         p: Partial<ProviderEditorState> | ((prev: ProviderEditorState) => ProviderEditorState),
     ) => void;
 }) {
-    const { client } = useHarness();
-    const state = useHarnessState();
+    const { client } = useHarnessClient();
+    const { driversMap, favoriteModels, quotasMap } = useHarnessSelector(
+        (st) => ({
+            driversMap: st.server.drivers,
+            favoriteModels: st.server.favoriteModels,
+            quotasMap: st.server.quotas,
+        }),
+        shallowEqual,
+    );
     const { t } = useI18n();
     const run = useRunAction();
 
     const drivers = useMemo(
         () =>
-            Object.values(state.server.drivers).sort(
+            Object.values(driversMap).sort(
                 (a, b) =>
                     Number(SEEDED.has(b.id)) - Number(SEEDED.has(a.id)) ||
                     a.name.localeCompare(b.name),
             ),
-        [state.server.drivers],
+        [driversMap],
     );
     const activeId = ui.creating
         ? ""
-        : state.server.drivers[ui.selectedId]
+        : driversMap[ui.selectedId]
           ? ui.selectedId
           : (drivers[0]?.id ?? "");
-    const active = activeId ? state.server.drivers[activeId] : undefined;
+    const active = activeId ? driversMap[activeId] : undefined;
     const draft = ui.draft ?? (active ? driverToDraft(active) : EMPTY_DRAFT);
-    const dirty = isProviderDirty({ ...ui, selectedId: activeId }, state.server.drivers);
+    const dirty = isProviderDirty({ ...ui, selectedId: activeId }, driversMap);
 
     const [authFlow, setAuthFlow] = useState<ProviderAuthFlowSnapshot | undefined>(undefined);
     const [authInput, setAuthInput] = useState("");
@@ -629,7 +637,7 @@ export function ProviderEditor({
                 error: undefined,
             });
         } else {
-            const next = state.server.drivers[target];
+            const next = driversMap[target];
             setUi({
                 creating: false,
                 selectedId: target,
@@ -684,15 +692,13 @@ export function ProviderEditor({
     const favSet = useMemo(
         () =>
             new Set(
-                state.server.favoriteModels
-                    .filter((f) => f.driverInstanceId === activeId)
-                    .map((f) => f.modelId),
+                favoriteModels.filter((f) => f.driverInstanceId === activeId).map((f) => f.modelId),
             ),
-        [state.server.favoriteModels, activeId],
+        [favoriteModels, activeId],
     );
     const quotas: readonly DriverQuotaSnapshot[] = useMemo(
-        () => Object.values(state.server.quotas).filter((q) => q.driverInstanceId === activeId),
-        [state.server.quotas, activeId],
+        () => Object.values(quotasMap).filter((q) => q.driverInstanceId === activeId),
+        [quotasMap, activeId],
     );
     const knownModels = useMemo(() => {
         const base = collectDriverModels(active);

@@ -16,7 +16,7 @@ import {
     type ReactNode,
 } from "react";
 
-import { detectEndpointConfig, type EndpointConfig } from "../lib/endpoint.js";
+import { appendTokenToUrl, detectEndpointConfig, type EndpointConfig } from "../lib/endpoint.js";
 import { setModuleLocale, translate } from "../lib/i18n.js";
 import {
     applyDocumentTheme,
@@ -87,6 +87,14 @@ export interface HarnessProviderProps {
     readonly clientOptions?: Partial<HarnessClientOptions>;
 }
 
+export function shallowEqual<T extends Record<string, unknown>>(a: T, b: T): boolean {
+    if (Object.is(a, b)) return true;
+    const keys = Object.keys(a);
+    if (keys.length !== Object.keys(b).length) return false;
+    for (const k of keys) if (!Object.is(a[k], b[k])) return false;
+    return true;
+}
+
 function HarnessUiProvider({
     undoRef,
     children,
@@ -103,13 +111,7 @@ function HarnessUiProvider({
             settingsIntent: s.ui.settingsIntent as SettingsIntent,
             newThreadIntent: s.ui.newThreadIntent,
         }),
-        (a, b) =>
-            a.theme === b.theme &&
-            a.toasts === b.toasts &&
-            a.optimisticByThread === b.optimisticByThread &&
-            a.requestedFileBySession === b.requestedFileBySession &&
-            a.settingsIntent === b.settingsIntent &&
-            a.newThreadIntent === b.newThreadIntent,
+        shallowEqual,
     );
 
     const uiValue = useMemo<HarnessUiContextValue>(
@@ -137,9 +139,16 @@ export function HarnessProvider({
     const endpoint = useMemo(() => detectEndpointConfig(), []);
     const clientRef = useRef<HarnessClient | null>(providedClient ?? null);
     if (!clientRef.current) {
+        const token = endpoint.token;
         clientRef.current = new HarnessClient({
             baseUrl: endpoint.baseUrl,
             basePath: endpoint.basePath,
+            ...(token
+                ? {
+                      wsPath: `/rpc?token=${encodeURIComponent(token)}`,
+                      fetchImpl: (input, init) => fetch(appendTokenToUrl(input, token), init),
+                  }
+                : {}),
             ...clientOptions,
         });
     }
@@ -151,7 +160,7 @@ export function HarnessProvider({
     useEffect(() => {
         if (providedClient) return;
         client.connect();
-        return () => client.dispose();
+        return () => client.disconnect("unmount");
     }, [client, providedClient]);
 
     useEffect(() => {
@@ -320,9 +329,9 @@ export function HarnessProvider({
     );
 }
 
-function useHarnessClient(): HarnessClientContextValue {
+export function useHarnessClient(): HarnessClientContextValue {
     const ctx = useContext(HarnessClientContext);
-    if (!ctx) throw new Error("useHarness must be used inside HarnessProvider");
+    if (!ctx) throw new Error("useHarnessClient must be used inside HarnessProvider");
     return ctx;
 }
 

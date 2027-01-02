@@ -1,4 +1,5 @@
 import {
+    isMainEraThread,
     selectFindQuery,
     selectOptimisticMessages,
     selectPendingInteractionsForThread,
@@ -10,7 +11,7 @@ import {
 } from "@portable-devshell/harness-client-runtime";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { useHarness, useHarnessState, useI18n } from "../../context/HarnessContext.js";
+import { useHarnessClient, useHarnessSelector, useI18n } from "../../context/HarnessContext.js";
 import {
     classifySemanticTool,
     compactPreview,
@@ -81,14 +82,78 @@ export function TranscriptFeed({
     onAskInSideChat,
     onOpenSubagents,
 }: TranscriptFeedProps) {
-    const { client } = useHarness();
-    const state = useHarnessState();
+    const { client } = useHarnessClient();
     const { locale, t } = useI18n();
 
     const effectiveSurface = surface ?? (singleThreadOnly ? "subagent" : "main");
     const effectivePaneId =
         paneId ?? (effectiveSurface === "main" ? "main" : `${effectiveSurface}:${threadId}`);
     const useMultiEraTimeline = effectiveSurface === "main" && !singleThreadOnly;
+
+    const slice = useHarnessSelector(
+        (state) => {
+            const thr = state.server.threads[threadId];
+            const sess = state.server.sessions[sessionId];
+            const proj = sess ? state.server.projects[sess.projectId] : undefined;
+            const relevantThreads = useMultiEraTimeline
+                ? Object.values(state.server.threads).filter(
+                      (th) => th.sessionId === sessionId && isMainEraThread(th),
+                  )
+                : thr
+                  ? [thr]
+                  : [];
+            const subagentThreads =
+                effectiveSurface === "main"
+                    ? Object.values(state.server.threads).filter(
+                          (th) =>
+                              th.sessionId === sessionId &&
+                              (th.role === "subagent" || th.parentThreadId !== undefined),
+                      )
+                    : [];
+            return {
+                state,
+                thread: thr,
+                session: sess,
+                project: proj,
+                findQuery: selectFindQuery(state, effectivePaneId),
+                optimistic: selectOptimisticMessages(state, threadId),
+                pendingSteers: selectPendingSteers(state, threadId),
+                hasLoadedItems: Boolean(state.server.itemsByThread[threadId]),
+                driverName: thr ? state.server.drivers[thr.driverInstanceId]?.name : undefined,
+                pendingInteractions: hideInlineInteractions
+                    ? []
+                    : selectPendingInteractionsForThread(state, threadId),
+                relevantData: relevantThreads.map((th) => ({
+                    th,
+                    items: state.server.itemsByThread[th.id],
+                    turns: state.server.turnsByThread[th.id],
+                    streaming: state.server.streamingByThread[th.id],
+                })),
+                subagentThreads,
+            };
+        },
+        (a, b) =>
+            a.thread === b.thread &&
+            a.session === b.session &&
+            a.project === b.project &&
+            a.findQuery === b.findQuery &&
+            a.optimistic === b.optimistic &&
+            a.pendingSteers === b.pendingSteers &&
+            a.hasLoadedItems === b.hasLoadedItems &&
+            a.driverName === b.driverName &&
+            a.pendingInteractions.length === b.pendingInteractions.length &&
+            a.pendingInteractions.every((p, i) => p === b.pendingInteractions[i]) &&
+            a.relevantData.length === b.relevantData.length &&
+            a.relevantData.every(
+                (r, i) =>
+                    r.th === b.relevantData[i]?.th &&
+                    r.items === b.relevantData[i]?.items &&
+                    r.turns === b.relevantData[i]?.turns &&
+                    r.streaming === b.relevantData[i]?.streaming,
+            ) &&
+            a.subagentThreads.length === b.subagentThreads.length &&
+            a.subagentThreads.every((th, i) => th === b.subagentThreads[i]),
+    );
 
     const wrapRef = useRef<HTMLDivElement | null>(null);
     const localScrollRef = useRef<HTMLDivElement | null>(null);
@@ -103,15 +168,21 @@ export function TranscriptFeed({
         selection: null,
     });
 
-    const thread = state.server.threads[threadId];
-    const session = state.server.sessions[sessionId];
-    const project = session ? state.server.projects[session.projectId] : undefined;
-    const findQuery = selectFindQuery(state, effectivePaneId);
+    const {
+        thread,
+        project,
+        findQuery,
+        optimistic,
+        pendingSteers,
+        hasLoadedItems,
+        driverName,
+        pendingInteractions,
+    } = slice;
 
     useEffect(() => {
         if (!threadId) return undefined;
         client.subscribeThread(threadId);
-        if (!state.server.itemsByThread[threadId])
+        if (!client.store.getState().server.itemsByThread[threadId])
             void client.loadThreadTranscript(threadId).catch(() => {});
         return () => client.unsubscribeThread(threadId);
     }, [client, threadId]);
@@ -138,20 +209,14 @@ export function TranscriptFeed({
     const timeline = useMemo(
         () =>
             useMultiEraTimeline
-                ? selectSessionTimeline(state, sessionId)
-                : selectThreadTimeline(state, threadId),
-        [useMultiEraTimeline, state, sessionId, threadId],
+                ? selectSessionTimeline(slice.state, sessionId)
+                : selectThreadTimeline(slice.state, threadId),
+        [useMultiEraTimeline, slice.state, sessionId, threadId],
     );
     const subagents = useMemo(
-        () => (effectiveSurface === "main" ? selectSessionSubagents(state, sessionId) : []),
-        [effectiveSurface, state, sessionId],
+        () => (effectiveSurface === "main" ? selectSessionSubagents(slice.state, sessionId) : []),
+        [effectiveSurface, slice.state, sessionId],
     );
-    const pendingInteractions = useMemo(
-        () => (hideInlineInteractions ? [] : selectPendingInteractionsForThread(state, threadId)),
-        [hideInlineInteractions, state, threadId],
-    );
-    const optimistic = selectOptimisticMessages(state, threadId);
-    const pendingSteers = selectPendingSteers(state, threadId);
     const turnSegCounts = useMemo(() => {
         const counts = new Map<string, number>();
         for (const seg of timeline.segments) {
@@ -323,7 +388,6 @@ export function TranscriptFeed({
         [effectiveSurface, timeline.segments, locale],
     );
 
-    const hasLoadedItems = Boolean(state.server.itemsByThread[threadId]);
     const isLoadingTranscript =
         !hasLoadedItems && optimistic.length === 0 && timeline.segments.length === 0;
     const isEmpty =
@@ -332,9 +396,8 @@ export function TranscriptFeed({
         optimistic.length === 0 &&
         !timeline.hasMore;
 
-    const driverInstance = thread ? state.server.drivers[thread.driverInstanceId] : undefined;
     const driverLabel =
-        driverInstance?.name?.trim() || (thread ? formatDriverLabel(thread.driverKind) : undefined);
+        driverName?.trim() || (thread ? formatDriverLabel(thread.driverKind) : undefined);
     const phaseLabel = formatPreReplyPhaseLabel(timeline.startupPhase?.phase, driverLabel, t);
     const phaseDetail = [driverLabel, thread?.model].filter(Boolean).join(" · ") || undefined;
 
@@ -746,7 +809,9 @@ export function TranscriptFeed({
                                 onAskInSideChat(text);
                             } else {
                                 client.openSheetPanel(sessionId, "side-chat");
-                                const existingSide = Object.values(state.server.threads)
+                                const existingSide = Object.values(
+                                    client.store.getState().server.threads,
+                                )
                                     .filter(
                                         (th) =>
                                             th.sessionId === sessionId && th.role === "sidechat",

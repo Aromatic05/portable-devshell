@@ -5,10 +5,10 @@ import {
     type SubagentNode,
 } from "@portable-devshell/harness-client-runtime";
 import type { ThreadStatus } from "@portable-devshell/harness-contracts";
-import { memo, useEffect, useMemo, useRef, type PointerEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 
 import {
-    useHarness,
+    useHarnessClient,
     useHarnessSelector,
     useI18n,
     useRunAction,
@@ -40,7 +40,7 @@ const canInteractSubagent = (n?: SubagentNode): boolean =>
 const canInterruptSubagent = (n?: SubagentNode): boolean =>
     Boolean(
         n &&
-        n.thread.status === "running" &&
+        (n.thread.status === "running" || n.thread.status === "waiting") &&
         (n.backingKind === "owned" ||
             (n.thread.backing.kind === "projected" && n.thread.backing.capabilities.canInterrupt)),
     );
@@ -53,7 +53,7 @@ export const SubagentsPanel = memo(function SubagentsPanel({
     readonly sessionId: string;
     readonly visible?: boolean;
 }) {
-    const { client } = useHarness();
+    const { client } = useHarnessClient();
     const slice = useHarnessSelector(
         (st) => {
             const selectedSubagentId = selectSessionSheet(st, sessionId).selectedSubagentId;
@@ -79,13 +79,10 @@ export const SubagentsPanel = memo(function SubagentsPanel({
 
     const drawerRef = useRef<HTMLDivElement | null>(null);
     const listRef = useRef<HTMLDivElement | null>(null);
-    const listWrapRef = useRef<HTMLDivElement | null>(null);
-    const chipsRef = useRef<HTMLDivElement | null>(null);
-    const collapseBtnRef = useRef<HTMLButtonElement | null>(null);
     const silenceTagRef = useRef<HTMLSpanElement | null>(null);
     const dragCleanRef = useRef<(() => void) | undefined>(undefined);
-    const collapsedRef = useRef(false);
-    const listHeightRef = useRef<number | undefined>(undefined);
+    const [collapsed, setCollapsed] = useState(false);
+    const [listHeight, setListHeight] = useState<number | undefined>(undefined);
     const tRef = useRef(t);
     tRef.current = t;
 
@@ -150,32 +147,18 @@ export const SubagentsPanel = memo(function SubagentsPanel({
         return () => window.clearInterval(timer);
     }, [hasRunning, visible, selected?.thread.id, selectedLastActivityMs]);
 
-    const toggleCollapsed = () => {
-        collapsedRef.current = !collapsedRef.current;
-        const collapsed = collapsedRef.current;
-        if (chipsRef.current) chipsRef.current.style.display = collapsed ? "" : "none";
-        if (listWrapRef.current) listWrapRef.current.style.display = collapsed ? "none" : "";
-        if (collapseBtnRef.current) {
-            collapseBtnRef.current.setAttribute("aria-expanded", String(!collapsed));
-            const label = collapseBtnRef.current.querySelector("span");
-            if (label) label.textContent = t(collapsed ? "Expand list" : "Collapse list");
-        }
-    };
+    const toggleCollapsed = () => setCollapsed((c) => !c);
 
     const startSplitDrag = (e: PointerEvent<HTMLDivElement>) => {
         if (e.button !== 0) return;
         e.preventDefault();
         dragCleanRef.current?.();
         const startY = e.clientY;
-        const startH = listHeightRef.current ?? listRef.current?.offsetHeight ?? 150;
+        const startH = listHeight ?? listRef.current?.offsetHeight ?? 150;
         const maxH = Math.min(380, Math.max(160, (drawerRef.current?.clientHeight ?? 600) * 0.62));
         const onMove = (ev: globalThis.PointerEvent) => {
             const h = Math.round(clamp(startH + (ev.clientY - startY), 80, maxH));
-            listHeightRef.current = h;
-            if (listRef.current) {
-                listRef.current.style.height = `${h}px`;
-                listRef.current.style.maxHeight = "none";
-            }
+            setListHeight(h);
         };
         const cleanup = () => {
             window.removeEventListener("pointermove", onMove);
@@ -289,13 +272,12 @@ export const SubagentsPanel = memo(function SubagentsPanel({
                 </span>
                 {flatNodes.length > 0 && (
                     <button
-                        ref={collapseBtnRef}
                         type="button"
                         className="h-btn h-btn-ghost h-btn-xs"
-                        aria-expanded={!collapsedRef.current}
+                        aria-expanded={!collapsed}
                         onClick={toggleCollapsed}
                     >
-                        <span>{t(collapsedRef.current ? "Expand list" : "Collapse list")}</span>
+                        <span>{t(collapsed ? "Expand list" : "Collapse list")}</span>
                     </button>
                 )}
             </div>
@@ -307,60 +289,55 @@ export const SubagentsPanel = memo(function SubagentsPanel({
                 </div>
             ) : (
                 <>
-                    <div
-                        ref={chipsRef}
-                        className={styles.subagentsChipBar}
-                        style={collapsedRef.current ? undefined : { display: "none" }}
-                    >
-                        {flatNodes.map((n) => (
-                            <button
-                                key={n.thread.id}
-                                type="button"
-                                className={`${styles.sidechatChip}${selected?.thread.id === n.thread.id ? ` ${styles.sidechatChipActive}` : ""}`}
-                                onClick={() => selectNode(n)}
-                            >
-                                <Dot status={n.thread.status} />
-                                <span className={styles.ellipsis}>
-                                    {n.thread.displayName || n.thread.segment}
-                                </span>
-                            </button>
-                        ))}
-                    </div>
-
-                    <div
-                        ref={listWrapRef}
-                        style={collapsedRef.current ? { display: "none" } : undefined}
-                    >
-                        <div
-                            ref={listRef}
-                            className={`${styles.colGap4} ${styles.subagentsCardList}`}
-                            style={
-                                listHeightRef.current !== undefined
-                                    ? { height: listHeightRef.current }
-                                    : { maxHeight: "220px" }
-                            }
-                        >
-                            {platformNodes.map(renderNode)}
-                            {nativeNodes.length > 0 && (
-                                <div
-                                    className={styles.colGap4}
-                                    data-testid="sheet-native-subagents"
+                    {collapsed ? (
+                        <div className={styles.subagentsChipBar}>
+                            {flatNodes.map((n) => (
+                                <button
+                                    key={n.thread.id}
+                                    type="button"
+                                    className={`${styles.sidechatChip}${selected?.thread.id === n.thread.id ? ` ${styles.sidechatChipActive}` : ""}`}
+                                    onClick={() => selectNode(n)}
                                 >
-                                    <div className={styles.sectionSubhead}>
-                                        {t("Native Subagents")} ({nativeNodes.length})
-                                    </div>
-                                    {nativeNodes.map(renderNode)}
-                                </div>
-                            )}
+                                    <Dot status={n.thread.status} />
+                                    <span className={styles.ellipsis}>
+                                        {n.thread.displayName || n.thread.segment}
+                                    </span>
+                                </button>
+                            ))}
                         </div>
-                        <div
-                            className={styles.subagentsDivider}
-                            role="separator"
-                            aria-orientation="horizontal"
-                            title={t("Drag to resize")}
-                            onPointerDown={startSplitDrag}
-                        />
-                    </div>
+                    ) : (
+                        <div>
+                            <div
+                                ref={listRef}
+                                className={`${styles.colGap4} ${styles.subagentsCardList}`}
+                                style={
+                                    listHeight !== undefined
+                                        ? { height: listHeight, maxHeight: "none" }
+                                        : { maxHeight: "220px" }
+                                }
+                            >
+                                {platformNodes.map(renderNode)}
+                                {nativeNodes.length > 0 && (
+                                    <div
+                                        className={styles.colGap4}
+                                        data-testid="sheet-native-subagents"
+                                    >
+                                        <div className={styles.sectionSubhead}>
+                                            {t("Native Subagents")} ({nativeNodes.length})
+                                        </div>
+                                        {nativeNodes.map(renderNode)}
+                                    </div>
+                                )}
+                            </div>
+                            <div
+                                className={styles.subagentsDivider}
+                                role="separator"
+                                aria-orientation="horizontal"
+                                title={t("Drag to resize")}
+                                onPointerDown={startSplitDrag}
+                            />
+                        </div>
+                    )}
 
                     {selected && (
                         <div className={styles.subagentsViewer}>

@@ -81,6 +81,25 @@ const APPROVAL_KEYS: Readonly<
     p: "allow_project",
     d: "deny",
 };
+const ESC = String.fromCharCode(0x1b);
+const SGR_MOUSE_RE = new RegExp(`(?:${ESC})?\\[<(\\d+);(\\d+);(\\d+)([Mm])`, "gu");
+
+export interface ParsedSgrMouseChunk {
+    readonly buttons: readonly number[];
+    readonly remainder: string;
+}
+
+/** Consumes all SGR mouse frames in a stdin chunk so fast wheel bursts never leak into text input. */
+export function parseSgrMouseChunk(input: string): ParsedSgrMouseChunk {
+    const buttons: number[] = [];
+    let matched = false;
+    const remainder = input.replace(SGR_MOUSE_RE, (_frame, btnStr: string) => {
+        matched = true;
+        buttons.push(Number.parseInt(btnStr, 10));
+        return "";
+    });
+    return matched ? { buttons, remainder } : { buttons, remainder: input };
+}
 
 export interface TerminalScreenProps {
     readonly client: HarnessClient;
@@ -360,7 +379,7 @@ function InteractionBar({
                     Approval: {interaction.toolName ?? interaction.title ?? "tool"}
                 </Text>
                 {preview ? <Text dimColor>{preview}</Text> : null}
-                <Text>[a] Allow [s] Allow session [p] Allow project [d] Deny</Text>
+                <Text>[Alt+A] Allow [Alt+S] Allow session [Alt+P] Allow project [Alt+D] Deny</Text>
             </Box>
         );
     }
@@ -521,6 +540,39 @@ export const TerminalScreen: React.FC<TerminalScreenProps> = ({ client, onQuit }
 
     const activeSession = selectActiveSession(state);
     const activeThread = selectActiveThread(state);
+    const activeSessionId = activeSession?.id;
+    const activeThreadId = activeThread?.id;
+    const activeIsMainEra = activeThread ? isMainEraThread(activeThread) : false;
+    const subscribedThreadKey = useMemo(() => {
+        if (!activeSessionId || !activeThreadId) return "";
+        if (!activeIsMainEra) return activeThreadId;
+        const ids = Object.values(state.server.threads)
+            .filter((t) => t.sessionId === activeSessionId && isMainEraThread(t))
+            .map((t) => t.id)
+            .sort();
+        if (!ids.includes(activeThreadId)) ids.push(activeThreadId);
+        return ids.join("\0");
+    }, [activeSessionId, activeThreadId, activeIsMainEra, state.server.threads]);
+    const prevSubscribedRef = useRef<readonly string[]>([]);
+
+    useEffect(() => {
+        const next = subscribedThreadKey ? subscribedThreadKey.split("\0") : [];
+        const nextSet = new Set(next);
+        for (const prevId of prevSubscribedRef.current) {
+            if (!nextSet.has(prevId)) client.unsubscribeThread(prevId);
+        }
+        for (const id of next) client.subscribeThread(id);
+        prevSubscribedRef.current = next;
+    }, [client, subscribedThreadKey]);
+
+    useEffect(
+        () => () => {
+            for (const id of prevSubscribedRef.current) client.unsubscribeThread(id);
+            prevSubscribedRef.current = [];
+        },
+        [client],
+    );
+
     const draftKey = activeThread?.id ?? GLOBAL_DRAFT_KEY;
     const draftText = selectThreadDraft(state, draftKey).text;
 
@@ -591,8 +643,8 @@ export const TerminalScreen: React.FC<TerminalScreenProps> = ({ client, onQuit }
     const slashOpen =
         tui.overlay === "none" && shouldShowSlashMenu(draftText, tui.slashMenuDismissed);
     const slashMatches = useMemo(
-        () => (slashOpen ? filterSlashCommands(draftText, "tui") : []),
-        [slashOpen, draftText],
+        () => (slashOpen ? filterSlashCommands(draftText, "tui", state.server.skills) : []),
+        [slashOpen, draftText, state.server.skills],
     );
     const slashWindow = sliceWindow(slashMatches, tui.slashMenuIndex, SLASH_WINDOW);
 
@@ -684,19 +736,20 @@ export const TerminalScreen: React.FC<TerminalScreenProps> = ({ client, onQuit }
         });
     };
 
-    useInput((input, key) => {
-        if (tui.mouseEnabled) {
-            const rawMouse = input.startsWith("\x1b") ? input.slice(1) : input;
-            const sgrMouse = /^\[?<(\d+);(\d+);(\d+)([Mm])$/u.exec(rawMouse);
-            if (sgrMouse) {
-                const btn = Number.parseInt(sgrMouse[1]!, 10);
-                if (btn === 64) {
-                    if (offset + 3 >= maxOffset) loadOlderHistory();
-                    dispatchTui({ type: "scroll_by", delta: 3, maxOffset });
-                } else if (btn === 65) {
-                    dispatchTui({ type: "scroll_by", delta: -3, maxOffset });
+    useInput((rawInput, key) => {
+        let input = rawInput;
+        if (tui.mouseEnabled && input) {
+            const parsedMouse = parseSgrMouseChunk(input);
+            if (parsedMouse.buttons.length > 0) {
+                let delta = 0;
+                for (const btn of parsedMouse.buttons) {
+                    if (btn === 64) delta += 3;
+                    else if (btn === 65) delta -= 3;
                 }
-                return;
+                if (delta > 0 && offset + delta >= maxOffset) loadOlderHistory();
+                if (delta !== 0) dispatchTui({ type: "scroll_by", delta, maxOffset });
+                input = parsedMouse.remainder;
+                if (!input) return;
             }
         }
         if (key.ctrl && input === "c") return onQuit();
@@ -775,12 +828,14 @@ export const TerminalScreen: React.FC<TerminalScreenProps> = ({ client, onQuit }
             return;
         }
 
-        if (activeInteraction && !draftText) {
-            if (activeInteraction.kind === "approval") {
-                const decision = APPROVAL_KEYS[input.toLowerCase()];
-                if (decision)
-                    return void resolvePendingInteraction(activeInteraction, { decision }, ctx);
-            } else if (/^[1-9]$/u.test(input)) {
+        if (activeInteraction?.kind === "approval" && key.meta && !key.ctrl) {
+            const decision = APPROVAL_KEYS[input.toLowerCase()];
+            if (decision)
+                return void resolvePendingInteraction(activeInteraction, { decision }, ctx);
+        }
+
+        if (activeInteraction?.kind === "question" && !draftText && !key.ctrl && !key.meta) {
+            if (/^[1-9]$/u.test(input)) {
                 const opt = currentQuestion?.options?.[Number.parseInt(input, 10) - 1];
                 if (currentQuestion && opt) {
                     const val = opt.value ?? opt.label;
@@ -812,8 +867,18 @@ export const TerminalScreen: React.FC<TerminalScreenProps> = ({ client, onQuit }
                 });
             if (key.tab) {
                 const picked = slashMatches[tui.slashMenuIndex] ?? slashMatches[0];
-                if (picked) setDraft(`/${picked.name} `, picked.name.length + 2);
+                if (picked) setDraft(`${picked.command} `, picked.command.length + 1);
                 return;
+            }
+            if (key.return) {
+                const picked = slashMatches[tui.slashMenuIndex] ?? slashMatches[0];
+                if (picked) {
+                    if (draftText.trim() !== picked.command && /^\/\S+\s+</u.test(picked.usage)) {
+                        setDraft(`${picked.command} `, picked.command.length + 1);
+                        return;
+                    }
+                    return void dispatchComposerSubmit(picked.command, ctx);
+                }
             }
         }
 
@@ -955,7 +1020,7 @@ export const TerminalScreen: React.FC<TerminalScreenProps> = ({ client, onQuit }
                     ) : (
                         slashWindow.slice.map((c, i) => (
                             <Text
-                                key={c.name}
+                                key={`${c.kind}:${c.name}`}
                                 inverse={slashWindow.start + i === tui.slashMenuIndex}
                             >
                                 {c.usage.padEnd(36)} {c.description}

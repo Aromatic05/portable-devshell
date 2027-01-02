@@ -34,19 +34,7 @@ export type ConnectionState = "connecting" | "connected" | "reconnecting" | "dis
 export type TranscriptLoadMode = "replace" | "prepend";
 export type DraftAttachmentStatus = "uploading" | "ready" | "error";
 export type WorkspacePanelKind =
-    | "launcher"
-    | "browser"
-    | "terminal"
-    | "files"
-    | "diff"
-    | "tasks"
-    | "devices"
-    | "subagents"
-    | "side-chat";
-export interface WorkspaceSheetTabItem {
-    readonly id: string;
-    readonly kind: WorkspacePanelKind;
-}
+    "browser" | "terminal" | "files" | "diff" | "tasks" | "subagents" | "side-chat";
 export type UiOverlay =
     "none" | "settings" | "palette" | "shortcuts" | "new_thread" | "inbox" | "session_details";
 
@@ -135,8 +123,6 @@ export interface OptimisticMessage {
 export interface WorkspaceSheetState {
     readonly open: boolean;
     readonly activeTab: WorkspacePanelKind;
-    readonly tabs: readonly WorkspaceSheetTabItem[];
-    readonly activeTabId?: string;
     readonly widthPx: number;
     readonly wide?: boolean;
     readonly selectedSubagentId?: string;
@@ -149,7 +135,6 @@ export interface SessionDiffUiState {
     readonly comments: readonly DiffComment[];
     readonly commitMsg: string;
     readonly commentDraftByFile: Readonly<Record<string, string>>;
-    readonly commentLineByFile: Readonly<Record<string, number>>;
 }
 
 export interface SessionFilesUiState {
@@ -305,14 +290,12 @@ export const EMPTY_SESSION_DIFF_UI: SessionDiffUiState = {
     comments: [],
     commitMsg: "",
     commentDraftByFile: {},
-    commentLineByFile: {},
 };
 export const EMPTY_SESSION_FILES_UI: SessionFilesUiState = { cwd: "", filter: "", entries: [] };
 const DEFAULT_SHEET_WIDTH_PX = 420;
 export const createDefaultSheetState = (widthPx = DEFAULT_SHEET_WIDTH_PX): WorkspaceSheetState => ({
     open: false,
     activeTab: "files",
-    tabs: [],
     widthPx,
 });
 
@@ -442,17 +425,13 @@ function boundItemsWindow(
     items: readonly StepItem[],
     hasMore: boolean,
     maxItems: number,
-    trimFrom: "oldest" | "newest",
+    trimOldest: boolean,
 ): ThreadItemsWindow {
-    const trimmed = items.length > maxItems;
-    const bounded = trimmed
-        ? trimFrom === "oldest"
-            ? items.slice(-maxItems)
-            : items.slice(0, maxItems)
-        : items;
+    const trimmed = trimOldest && items.length > maxItems;
+    const bounded = trimmed ? items.slice(-maxItems) : items;
     return {
         items: bounded,
-        hasMore: hasMore || (trimmed && trimFrom === "oldest"),
+        hasMore: hasMore || trimmed,
         ...(bounded.length ? { oldestSeq: bounded[0]!.seq, newestSeq: bounded.at(-1)!.seq } : {}),
     };
 }
@@ -525,7 +504,7 @@ function upsertItem(
         mergeById(prev?.items ?? [], [item], cmpItems),
         prev?.hasMore ?? false,
         maxItems,
-        "oldest",
+        true,
     );
     const turnId = item.kind !== "user_message" ? item.turnId : undefined;
     return evictUnsubscribed(
@@ -567,14 +546,20 @@ function pruneUi(
     };
 }
 
-function clearOptimisticEntry(ui: UiSlice, threadId: string, text: string): UiSlice {
+function clearOptimisticEntry(
+    ui: UiSlice,
+    threadId: string,
+    text: string,
+    allowFallback = true,
+): UiSlice {
     const cur = ui.optimisticByThread[threadId];
     if (!cur || cur.length === 0) return ui;
     const incoming = text.trim();
     const matchIdx = cur.findIndex((m) => {
         const candidate = m.text.trim();
-        return candidate === incoming || (candidate.length > 0 && incoming.endsWith(candidate));
+        return candidate === incoming || (candidate.length > 0 && incoming.includes(candidate));
     });
+    if (matchIdx === -1 && !allowFallback) return ui;
     const dropIdx = matchIdx !== -1 ? matchIdx : 0;
     const next = cur.filter((_, idx) => idx !== dropIdx);
     return {
@@ -658,6 +643,9 @@ function applyBootstrap(state: ClientState, snap: BootstrapSnapshot): ClientStat
         if (q.driverInstanceId in drivers) quotas[quotaKey(q.driverInstanceId, q.accountKey)] = q;
     }
     const keepThread = (id: string) => id in threads;
+    const subscribedThreadIds = state.server.subscribedThreadIds.filter(keepThread);
+    const subSet = new Set(subscribedThreadIds);
+    const keepCached = (id: string) => subSet.has(id);
     return {
         server: {
             revision: snap.revision,
@@ -675,11 +663,11 @@ function applyBootstrap(state: ClientState, snap: BootstrapSnapshot): ClientStat
             pendingInteractions: indexById(
                 snap.pendingInteractions.filter((i) => i.status === "pending"),
             ),
-            itemsByThread: filterRecord(state.server.itemsByThread, keepThread),
-            turnsByThread: filterRecord(state.server.turnsByThread, keepThread),
+            itemsByThread: filterRecord(state.server.itemsByThread, keepCached),
+            turnsByThread: filterRecord(state.server.turnsByThread, keepCached),
             streamingByThread: {},
-            subscribedThreadIds: state.server.subscribedThreadIds.filter(keepThread),
-            threadLruOrder: state.server.threadLruOrder.filter(keepThread),
+            subscribedThreadIds,
+            threadLruOrder: state.server.threadLruOrder.filter(keepCached),
         },
         ui: pruneUi(state.ui, keepThread, (id) => id in sessions),
     };
@@ -894,6 +882,10 @@ function applyChangeEvent(
                         thread && thread.sessionId in s.sessions
                             ? upsertById(s.threads, thread)
                             : s.threads,
+                    pendingInteractions: filterRecord(
+                        s.pendingInteractions,
+                        (_id, i) => i.threadId !== tid,
+                    ),
                     itemsByThread: {
                         ...s.itemsByThread,
                         [tid]: { items: [], hasMore: false },
@@ -912,27 +904,48 @@ function applyChangeEvent(
             const tid = thread?.id ?? readStr(p, "threadId", "id");
             if (!tid) return base;
             const cutoff = obj && typeof obj.cutoffSeq === "number" ? obj.cutoffSeq : undefined;
+            const deletedTurnIds = new Set(readStrArr(p, "deletedTurnIds"));
             const win = s.itemsByThread[tid];
-            return patchServer(base, {
-                threads:
-                    thread && thread.sessionId in s.sessions
-                        ? upsertById(s.threads, thread)
-                        : s.threads,
-                ...(win && cutoff !== undefined
-                    ? {
-                          itemsByThread: {
-                              ...s.itemsByThread,
-                              [tid]: boundItemsWindow(
-                                  win.items.filter((i) => i.seq <= cutoff),
-                                  win.hasMore,
-                                  maxItems,
-                                  "oldest",
-                              ),
-                          },
-                      }
-                    : {}),
-                streamingByThread: omitKey(s.streamingByThread, tid),
-            });
+            const prevTurns = s.turnsByThread[tid];
+            return {
+                server: {
+                    ...s,
+                    threads:
+                        thread && thread.sessionId in s.sessions
+                            ? upsertById(s.threads, thread)
+                            : s.threads,
+                    pendingInteractions: filterRecord(
+                        s.pendingInteractions,
+                        (_id, i) => i.threadId !== tid,
+                    ),
+                    ...(win && cutoff !== undefined
+                        ? {
+                              itemsByThread: {
+                                  ...s.itemsByThread,
+                                  [tid]: boundItemsWindow(
+                                      win.items.filter((i) => i.seq <= cutoff),
+                                      win.hasMore,
+                                      maxItems,
+                                      true,
+                                  ),
+                              },
+                          }
+                        : {}),
+                    ...(prevTurns && deletedTurnIds.size > 0
+                        ? {
+                              turnsByThread: {
+                                  ...s.turnsByThread,
+                                  [tid]: prevTurns.filter((t) => !deletedTurnIds.has(t.id)),
+                              },
+                          }
+                        : {}),
+                    streamingByThread: omitKey(s.streamingByThread, tid),
+                },
+                ui: {
+                    ...base.ui,
+                    optimisticByThread: omitKey(base.ui.optimisticByThread, tid),
+                },
+            };
         }
         case "thread.deleted": {
             const tid = readStr(p, "threadId", "id");
@@ -977,7 +990,12 @@ function applyChangeEvent(
                 const embedded = obj.item;
                 server = upsertItem(server, embedded, maxCached, maxItems);
                 ui = clearOptimisticForUserItem(ui, embedded);
-            } else if (event.kind === "turn.queued" && turn) {
+            } else if (
+                turn &&
+                (event.kind === "turn.queued" ||
+                    event.kind === "turn.failed" ||
+                    event.kind === "turn.aborted")
+            ) {
                 ui = clearOptimisticEntry(ui, turn.threadId, turn.prompt);
             }
             return { server, ui };
@@ -989,23 +1007,28 @@ function applyChangeEvent(
             const turnId = turn?.id ?? readStr(p, "turnId", "id");
             if (!tid || !turnId) return base;
             const prev = s.turnsByThread[tid];
-            return patchServer(base, {
-                ...(prev
-                    ? {
-                          turnsByThread: {
-                              ...s.turnsByThread,
-                              [tid]: prev.filter((t) => t.id !== turnId),
-                          },
-                      }
-                    : {}),
-                streamingByThread: pruneStreaming(
-                    s.streamingByThread,
-                    tid,
-                    (_id, b) => b.turnId === turnId,
-                    (id) => id === turnId,
-                    true,
-                ),
-            });
+            const ui = turn ? clearOptimisticEntry(base.ui, tid, turn.prompt, false) : base.ui;
+            return {
+                server: {
+                    ...s,
+                    ...(prev
+                        ? {
+                              turnsByThread: {
+                                  ...s.turnsByThread,
+                                  [tid]: prev.filter((t) => t.id !== turnId),
+                              },
+                          }
+                        : {}),
+                    streamingByThread: pruneStreaming(
+                        s.streamingByThread,
+                        tid,
+                        (_id, b) => b.turnId === turnId,
+                        (id) => id === turnId,
+                        true,
+                    ),
+                },
+                ui,
+            };
         }
         case "item.created":
         case "item.updated": {
@@ -1013,10 +1036,7 @@ function applyChangeEvent(
             if (!item) return base;
             return {
                 server: upsertItem(s, item, maxCached, maxItems),
-                ui:
-                    event.kind === "item.created"
-                        ? clearOptimisticForUserItem(base.ui, item)
-                        : base.ui,
+                ui: clearOptimisticForUserItem(base.ui, item),
             };
         }
         case "item.deleted": {
@@ -1031,7 +1051,7 @@ function applyChangeEvent(
                         win.items.filter((i) => i.id !== itemId),
                         win.hasMore,
                         maxItems,
-                        "oldest",
+                        true,
                     ),
                 },
                 streamingByThread: pruneStreaming(
@@ -1280,7 +1300,7 @@ function applyTranscriptPage(
         mergeById(mode === "replace" ? [] : (prevWin?.items ?? []), page.items, cmpItems),
         page.hasMore,
         maxItems,
-        mode === "prepend" ? "newest" : "oldest",
+        mode !== "prepend",
     );
     const nextTurns = mergeById(
         mode === "replace" ? [] : (state.server.turnsByThread[page.threadId] ?? []),
@@ -1492,25 +1512,11 @@ function reduceClientState(
                 u.sheetBySession[action.sessionId] ??
                 createDefaultSheetState(options.defaultSheetWidthPx);
             const p = action.patch;
-            const tabs = p.tabs ?? cur.tabs;
-            let activeTabId = "activeTabId" in p ? p.activeTabId : cur.activeTabId;
-            let activeTab = p.activeTab ?? cur.activeTab;
-
-            if (!("activeTabId" in p) && p.activeTab !== undefined) {
-                activeTabId = tabs.find((t) => t.kind === p.activeTab)?.id;
-            } else if (activeTabId !== undefined) {
-                const matched = tabs.find((t) => t.id === activeTabId) ?? tabs.at(-1);
-                activeTabId = matched?.id;
-                if (matched) activeTab = matched.kind;
-            }
-
             let next: WorkspaceSheetState = {
                 open: p.open ?? cur.open,
-                activeTab,
-                tabs,
+                activeTab: p.activeTab ?? cur.activeTab,
                 widthPx: p.widthPx ?? cur.widthPx,
             };
-            next = setOpt(next, "activeTabId", activeTabId);
             next = setOpt(next, "wide", "wide" in p ? p.wide : cur.wide);
             next = setOpt(
                 next,
@@ -1526,8 +1532,6 @@ function reduceClientState(
                 action.sessionId in u.sheetBySession &&
                 cur.open === next.open &&
                 cur.activeTab === next.activeTab &&
-                cur.tabs === next.tabs &&
-                cur.activeTabId === next.activeTabId &&
                 cur.widthPx === next.widthPx &&
                 cur.wide === next.wide &&
                 cur.selectedSubagentId === next.selectedSubagentId &&

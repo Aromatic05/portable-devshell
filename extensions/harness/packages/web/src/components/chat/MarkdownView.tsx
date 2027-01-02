@@ -1,7 +1,14 @@
-import { memo, useEffect, useMemo, useRef } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 
-import { useHarness, useI18n } from "../../context/HarnessContext.js";
-import { escapeHtml, renderMarkdownToHtml, renderMermaidSvg } from "../../lib/markdown.js";
+import { useHarnessClient, useHarnessSelector, useI18n } from "../../context/HarnessContext.js";
+import {
+    escapeHtml,
+    isKatexLoaded,
+    loadKatex,
+    renderMarkdownToHtml,
+    renderMermaidSvg,
+} from "../../lib/markdown.js";
+import { resolveTheme } from "../../lib/theme.js";
 import styles from "../../styles/Chat.module.css";
 
 export interface MarkdownViewProps {
@@ -122,11 +129,29 @@ export const MarkdownView = memo(function MarkdownView({
     sessionId,
     compact = false,
 }: MarkdownViewProps) {
-    const { resolvedTheme, openFileInSheet } = useHarness();
+    const { openFileInSheet } = useHarnessClient();
+    const resolvedTheme = useHarnessSelector((s) => resolveTheme(s.server.settings.theme));
     const { t } = useI18n();
     const containerRef = useRef<HTMLDivElement | null>(null);
+    const [katexReady, setKatexReady] = useState(isKatexLoaded);
     const copyLabel = t("Copy");
-    const rendered = useMemo(() => renderMarkdownToHtml(content, copyLabel), [content, copyLabel]);
+    const rendered = useMemo(() => {
+        void katexReady;
+        return renderMarkdownToHtml(content, copyLabel);
+    }, [content, copyLabel, katexReady]);
+
+    useEffect(() => {
+        if (!rendered.hasMath || katexReady) return undefined;
+        let cancelled = false;
+        void loadKatex()
+            .then(() => {
+                if (!cancelled) setKatexReady(true);
+            })
+            .catch(() => {});
+        return () => {
+            cancelled = true;
+        };
+    }, [rendered.hasMath, katexReady]);
 
     useEffect(() => {
         const container = containerRef.current;
@@ -139,7 +164,7 @@ export const MarkdownView = memo(function MarkdownView({
                 if (cancelled || !slot.isConnected) return;
                 slot.innerHTML = res.ok
                     ? res.svg
-                    : `<div class="harness-mermaid-err">${escapeHtml(t("mermaidError"))}: ${escapeHtml(res.error)}</div><pre class="harness-mermaid-fallback"><code>${escapeHtml(block.source)}</code></pre>`;
+                    : `<div class="harness-mermaid-err">${escapeHtml(t("Mermaid render failed; showing source"))}: ${escapeHtml(res.error)}</div><pre class="harness-mermaid-fallback"><code>${escapeHtml(block.source)}</code></pre>`;
             });
         }
         return () => {
@@ -159,25 +184,28 @@ export const MarkdownView = memo(function MarkdownView({
         if (!container) return;
         const openFileEl = (fileLink: HTMLElement) => {
             if (!sessionId) return;
-            const path = (fileLink.dataset.fileHref ?? "")
-                .replace(/^file:\/\//u, "")
-                .replace(/#.*$/u, "")
-                .replace(/:\d+(?::\d+)?$/u, "");
+            const raw = (fileLink.dataset.fileHref ?? "").replace(/^file:\/\//u, "");
+            // Preserve :line / #Lline suffixes; only strip non-line hash fragments
+            const path = /#L\d+(?:-L?\d+)?$/iu.test(raw) ? raw : raw.replace(/#.*$/u, "");
             if (path) openFileInSheet(sessionId, path);
         };
         const onClick = (ev: MouseEvent) => {
             const target = ev.target as HTMLElement | null;
             if (!target) return;
-            const copyBtn = target.closest<HTMLButtonElement>("[data-copy-code]");
+            const copyBtn = target.closest<HTMLButtonElement>(
+                ".harness-code-header > button.harness-code-copy",
+            );
             if (copyBtn) {
-                void navigator.clipboard
-                    ?.writeText(decodeURIComponent(copyBtn.dataset.copyCode ?? ""))
-                    .then(() => {
-                        copyBtn.textContent = t("Copied");
-                        window.setTimeout(() => {
-                            if (copyBtn.isConnected) copyBtn.textContent = t("Copy");
-                        }, 1400);
-                    });
+                const codeEl = copyBtn
+                    .closest(".harness-code-block")
+                    ?.querySelector<HTMLElement>("pre > code");
+                const codeText = codeEl?.textContent ?? "";
+                void navigator.clipboard?.writeText(codeText).then(() => {
+                    copyBtn.textContent = t("Copied");
+                    window.setTimeout(() => {
+                        if (copyBtn.isConnected) copyBtn.textContent = t("Copy");
+                    }, 1400);
+                });
                 return;
             }
             const fileLink = target.closest<HTMLElement>("[data-file-href]");
@@ -199,7 +227,7 @@ export const MarkdownView = memo(function MarkdownView({
                 return;
             const placeholder = document.createElement("div");
             placeholder.className = "harness-media-unsupported";
-            placeholder.textContent = `⚠ ${t("unsupportedMedia")}: ${img.alt || img.src}`;
+            placeholder.textContent = `⚠ ${t("Unsupported media format")}: ${img.alt || img.src}`;
             img.replaceWith(placeholder);
         };
         container.addEventListener("click", onClick);

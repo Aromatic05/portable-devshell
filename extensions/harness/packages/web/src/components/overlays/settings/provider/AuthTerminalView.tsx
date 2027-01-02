@@ -1,9 +1,15 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
+import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
 
-import { useHarness, useI18n } from "../../../../context/HarnessContext.js";
+import {
+    useHarnessClient,
+    useHarnessSelector,
+    useI18n,
+} from "../../../../context/HarnessContext.js";
 import { buildAuthTerminalWsUrl } from "../../../../lib/endpoint.js";
+import { resolveTheme } from "../../../../lib/theme.js";
 import styles from "../../../../styles/Overlays.module.css";
 import { Btn, Tag } from "../../../ui/Primitives.js";
 
@@ -18,7 +24,8 @@ export function AuthTerminalView({
     readonly onClose: () => void;
     readonly onExited?: (code: number | null) => void;
 }) {
-    const { endpoint, resolvedTheme } = useHarness();
+    const { endpoint } = useHarnessClient();
+    const resolvedTheme = useHarnessSelector((s) => resolveTheme(s.server.settings.theme));
     const { t } = useI18n();
     const hostRef = useRef<HTMLDivElement | null>(null);
     const onExitedRef = useRef(onExited);

@@ -27,7 +27,6 @@ import {
     type UiSlice,
     type WorkspacePanelKind,
     type WorkspaceSheetState,
-    type WorkspaceSheetTabItem,
 } from "../state/ClientStore.js";
 import { selectDraftCanSend, selectSessionSheet, selectThreadDraft } from "../state/ReadModel.js";
 import {
@@ -108,7 +107,6 @@ export class HarnessClient {
     >();
     private localAttSeq = 0;
     private optimisticSeq = 0;
-    private sheetTabSeq = 0;
 
     constructor(options: HarnessClientOptions) {
         const { store, storeOptions, fetchImpl, ...transportOptions } = options;
@@ -142,6 +140,8 @@ export class HarnessClient {
 
     readonly connect = (): void => this.transport.connect();
     readonly disconnect = (reason?: string): void => this.transport.disconnect(reason);
+    readonly syncNow = (opts?: { readonly forceBootstrap?: boolean }): Promise<void> =>
+        this.transport.syncNow(opts);
     readonly dispose = (): void => {
         for (const { controller } of this.uploadCtrls.values()) controller.abort();
         this.uploadCtrls.clear();
@@ -214,83 +214,8 @@ export class HarnessClient {
         void this.store.dispatch({ type: "ui/remove_optimistic", threadId, id });
     readonly setSheetState = (sessionId: string, patch: Partial<WorkspaceSheetState>): void =>
         void this.store.dispatch({ type: "ui/set_sheet", sessionId, patch });
-    readonly openSheetPanel = (sessionId: string, kind: WorkspacePanelKind): void => {
-        const sheet = selectSessionSheet(this.store.getState(), sessionId);
-        const existing = sheet.tabs.find((t) => t.kind === kind);
-        if (existing) {
-            this.setSheetState(sessionId, {
-                open: true,
-                activeTabId: existing.id,
-                activeTab: existing.kind,
-            });
-            return;
-        }
-        const active = sheet.activeTabId
-            ? sheet.tabs.find((t) => t.id === sheet.activeTabId)
-            : undefined;
-        if (active?.kind === "launcher") {
-            const tabs = sheet.tabs.map((t) => (t.id === active.id ? { ...t, kind } : t));
-            this.setSheetState(sessionId, {
-                open: true,
-                tabs,
-                activeTabId: active.id,
-                activeTab: kind,
-            });
-            return;
-        }
-        const tab: WorkspaceSheetTabItem = { id: `tab_${++this.sheetTabSeq}_${kind}`, kind };
-        this.setSheetState(sessionId, {
-            open: true,
-            tabs: [...sheet.tabs, tab],
-            activeTabId: tab.id,
-            activeTab: kind,
-        });
-    };
-    readonly addLauncherTab = (sessionId: string): WorkspaceSheetTabItem => {
-        const sheet = selectSessionSheet(this.store.getState(), sessionId);
-        const tab: WorkspaceSheetTabItem = {
-            id: `tab_${++this.sheetTabSeq}_launcher`,
-            kind: "launcher",
-        };
-        this.setSheetState(sessionId, {
-            open: true,
-            tabs: [...sheet.tabs, tab],
-            activeTabId: tab.id,
-            activeTab: "launcher",
-        });
-        return tab;
-    };
-    readonly selectSheetTab = (sessionId: string, tabId: string): void => {
-        const sheet = selectSessionSheet(this.store.getState(), sessionId);
-        const tab = sheet.tabs.find((t) => t.id === tabId);
-        if (tab) {
-            this.setSheetState(sessionId, {
-                open: true,
-                activeTabId: tab.id,
-                activeTab: tab.kind,
-            });
-        }
-    };
-    readonly closeSheetTab = (sessionId: string, tabId: string): void => {
-        const sheet = selectSessionSheet(this.store.getState(), sessionId);
-        const idx = sheet.tabs.findIndex((t) => t.id === tabId);
-        if (idx === -1) return;
-        const remaining = sheet.tabs.filter((t) => t.id !== tabId);
-        if (remaining.length === 0) {
-            this.setSheetState(sessionId, { open: false, tabs: [], activeTabId: undefined });
-            return;
-        }
-        if (sheet.activeTabId === tabId) {
-            const next = remaining[Math.min(idx, remaining.length - 1)]!;
-            this.setSheetState(sessionId, {
-                tabs: remaining,
-                activeTabId: next.id,
-                activeTab: next.kind,
-            });
-        } else {
-            this.setSheetState(sessionId, { tabs: remaining });
-        }
-    };
+    readonly openSheetPanel = (sessionId: string, kind: WorkspacePanelKind): void =>
+        this.setSheetState(sessionId, { open: true, activeTab: kind });
     readonly toggleSheetWide = (sessionId: string): void => {
         const sheet = selectSessionSheet(this.store.getState(), sessionId);
         this.setSheetState(sessionId, { wide: !sheet.wide });

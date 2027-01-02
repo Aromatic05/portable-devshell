@@ -24,6 +24,7 @@ export interface ThreadPaneProps {
     readonly scrollContainerRef?: React.MutableRefObject<HTMLDivElement | null>;
     readonly onAskInSideChat?: (text: string) => void;
     readonly onOpenSubagents?: (subagentId?: string) => void;
+    readonly onOpenTerminal?: () => void;
 }
 
 /**
@@ -42,6 +43,7 @@ export function ThreadPane({
     scrollContainerRef,
     onAskInSideChat,
     onOpenSubagents,
+    onOpenTerminal,
 }: ThreadPaneProps) {
     const slice = useHarnessSelector(
         (s) => ({
@@ -136,6 +138,7 @@ export function ThreadPane({
                     threadId={threadId}
                     surface={surface}
                     compact={surface !== "main"}
+                    onOpenTerminal={onOpenTerminal}
                 />
             )}
         </div>

@@ -1,24 +1,34 @@
 import DOMPurify from "dompurify";
-import hljs from "highlight.js";
-import katex from "katex";
+import hljs from "highlight.js/lib/common";
 import { Marked, type TokenizerAndRendererExtension } from "marked";
 import markedCjkFriendly from "marked-cjk-friendly";
-import mermaid from "mermaid";
 
 import type { ResolvedTheme } from "./theme.js";
 
+type KatexModule = typeof import("katex").default;
+
 let lastMermaidTheme: ResolvedTheme | undefined;
 let mermaidSeq = 0;
+let mathNonceSeq = 0;
+let activeMathNonce = 0;
+let loadedKatex: KatexModule | null = null;
+let katexLoadPromise: Promise<KatexModule> | null = null;
 
-export function ensureMermaidTheme(theme: ResolvedTheme): void {
-    if (lastMermaidTheme === theme) return;
-    lastMermaidTheme = theme;
-    mermaid.initialize({
-        startOnLoad: false,
-        securityLevel: "strict",
-        theme: theme === "dark" ? "dark" : "default",
-        fontFamily: "var(--font-sans)",
-    });
+export const isKatexLoaded = (): boolean => loadedKatex !== null;
+
+export function loadKatex(): Promise<KatexModule> {
+    if (loadedKatex) return Promise.resolve(loadedKatex);
+    katexLoadPromise ??= Promise.all([import("katex"), import("katex/dist/katex.min.css")])
+        .then(([mod]) => {
+            loadedKatex = mod.default;
+            markdownCache.clear();
+            return loadedKatex;
+        })
+        .catch((err) => {
+            katexLoadPromise = null;
+            throw err;
+        });
+    return katexLoadPromise;
 }
 
 export async function renderMermaidSvg(
@@ -28,9 +38,18 @@ export async function renderMermaidSvg(
     { readonly ok: true; readonly svg: string } | { readonly ok: false; readonly error: string }
 > {
     try {
-        ensureMermaidTheme(theme);
+        const { default: mermaid } = await import("mermaid");
+        if (lastMermaidTheme !== theme) {
+            lastMermaidTheme = theme;
+            mermaid.initialize({
+                startOnLoad: false,
+                securityLevel: "strict",
+                theme: theme === "dark" ? "dark" : "default",
+                fontFamily: "var(--font-sans)",
+            });
+        }
         const { svg } = await mermaid.render(`harness_mmd_${++mermaidSeq}`, source.trim());
-        return { ok: true, svg };
+        return { ok: true, svg: DOMPurify.sanitize(svg, MERMAID_SVG_SANITIZE_CFG) };
     } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
@@ -44,8 +63,14 @@ export const escapeHtml = (s: string): string =>
         .replaceAll('"', "&quot;")
         .replaceAll("'", "&#39;");
 
+const FORBID_ACTIVE_TAGS = ["script", "iframe", "object", "embed"];
+const FORBID_TAGS = ["style", ...FORBID_ACTIVE_TAGS];
+
 const HTML_SANITIZE_CFG = {
     USE_PROFILES: { html: true, mathMl: true },
+    ALLOW_DATA_ATTR: false,
+    FORBID_TAGS,
+    FORBID_ATTR: ["style"],
     ADD_TAGS: ["video", "audio", "source", "svg", "path", "line", "rect", "g"],
     ADD_ATTR: [
         "target",
@@ -53,7 +78,6 @@ const HTML_SANITIZE_CFG = {
         "loading",
         "controls",
         "aria-hidden",
-        "data-copy-code",
         "data-mermaid-id",
         "data-file-href",
         "data-media-url",
@@ -71,10 +95,21 @@ const HTML_SANITIZE_CFG = {
         "fill",
         "stroke",
         "stroke-width",
-        "style",
     ],
 };
-const SVG_SANITIZE_CFG = { USE_PROFILES: { html: true, svg: true, svgFilters: true } };
+
+const SVG_SANITIZE_CFG = {
+    USE_PROFILES: { html: true, svg: true, svgFilters: true },
+    ALLOW_DATA_ATTR: false,
+    FORBID_TAGS,
+    FORBID_ATTR: ["style"],
+};
+
+// Mermaid strict mode emits #id-scoped <style> and inline node styles; strip only active/embedded tags.
+const MERMAID_SVG_SANITIZE_CFG = {
+    USE_PROFILES: { html: true, svg: true, svgFilters: true },
+    FORBID_TAGS: FORBID_ACTIVE_TAGS,
+};
 
 export const sanitizeHtml = (html: string, allowSvg = false): string =>
     DOMPurify.sanitize(html, allowSvg ? SVG_SANITIZE_CFG : HTML_SANITIZE_CFG);
@@ -138,11 +173,15 @@ export function classifyMediaUrl(
 }
 
 function renderKatexSafe(tex: string, displayMode: boolean): string {
+    if (!loadedKatex) {
+        return `<code class="harness-math-pending">${escapeHtml(tex)}</code>`;
+    }
     try {
-        return katex.renderToString(tex.trim(), {
+        return loadedKatex.renderToString(tex.trim(), {
             displayMode,
             throwOnError: false,
             strict: "ignore",
+            trust: false,
         });
     } catch {
         return `<code>${escapeHtml(tex)}</code>`;
@@ -151,6 +190,12 @@ function renderKatexSafe(tex: string, displayMode: boolean): string {
 
 const BLOCK_MATH_RE = /^(?:\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\])(?:\n+|$)/u;
 const INLINE_MATH_RE = /^(?:\\\(([^\n]+?)\\\)|\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d))/u;
+
+interface MathSlotEntry {
+    readonly marker: string;
+    readonly tex: string;
+    readonly displayMode: boolean;
+}
 
 const MATH_EXTS: readonly TokenizerAndRendererExtension[] = [
     {
@@ -163,8 +208,11 @@ const MATH_EXTS: readonly TokenizerAndRendererExtension[] = [
                 ? { type: "blockMath", raw: m[0], text: (m[1] ?? m[2] ?? "").trim() }
                 : undefined;
         },
-        renderer: (tok) =>
-            `<div class="harness-math-block">${renderKatexSafe(String(tok.text ?? ""), true)}</div>\n`,
+        renderer(tok) {
+            const marker = `\uE000HM_${activeMathNonce}_${activeMathSlots.length}\uE001`;
+            activeMathSlots.push({ marker, tex: String(tok.text ?? ""), displayMode: true });
+            return `<div class="harness-math-block">${marker}</div>\n`;
+        },
     },
     {
         name: "inlineMath",
@@ -176,16 +224,22 @@ const MATH_EXTS: readonly TokenizerAndRendererExtension[] = [
                 ? { type: "inlineMath", raw: m[0], text: (m[1] ?? m[2] ?? "").trim() }
                 : undefined;
         },
-        renderer: (tok) => renderKatexSafe(String(tok.text ?? ""), false),
+        renderer(tok) {
+            const marker = `\uE000HM_${activeMathNonce}_${activeMathSlots.length}\uE001`;
+            activeMathSlots.push({ marker, tex: String(tok.text ?? ""), displayMode: false });
+            return marker;
+        },
     },
 ];
 
 export interface RenderedMarkdownResult {
     readonly html: string;
+    readonly hasMath: boolean;
     readonly mermaidBlocks: readonly { readonly id: string; readonly source: string }[];
 }
 
 let activeMermaidBlocks: { readonly id: string; readonly source: string }[] = [];
+let activeMathSlots: MathSlotEntry[] = [];
 let activeCopyLabel = "Copy";
 
 const SHARED_MARKED = new Marked(markedCjkFriendly());
@@ -201,7 +255,7 @@ SHARED_MARKED.use({
                 return `<div class="harness-mermaid-slot" data-mermaid-id="${id}"></div>`;
             }
             const lbl = norm || "text";
-            return `<div class="harness-code-block"><div class="harness-code-header"><span class="harness-code-lang">${escapeHtml(lbl)}</span><button type="button" class="harness-code-copy" data-copy-code="${encodeURIComponent(text)}">${escapeHtml(activeCopyLabel)}</button></div><pre><code class="hljs language-${escapeHtml(lbl)}">${highlightCodeHtml(text, norm)}</code></pre></div>`;
+            return `<div class="harness-code-block"><div class="harness-code-header"><span class="harness-code-lang">${escapeHtml(lbl)}</span><button type="button" class="harness-code-copy">${escapeHtml(activeCopyLabel)}</button></div><pre><code class="hljs language-${escapeHtml(lbl)}">${highlightCodeHtml(text, norm)}</code></pre></div>`;
         },
         image({ href, title, text }) {
             const url = href ?? "";
@@ -229,24 +283,38 @@ SHARED_MARKED.use({
 
 export function renderMarkdownToHtml(source: string, copyLabel = "Copy"): RenderedMarkdownResult {
     const cacheable = source.length <= CACHE_MAX_SOURCE_CHARS;
-    const cacheKey = cacheable ? `${copyLabel}\0${source}` : "";
+    const cacheKey = cacheable ? `${copyLabel}\0${loadedKatex ? "k1" : "k0"}\0${source}` : "";
     if (cacheable) {
         const hit = cacheGet(markdownCache, cacheKey);
         if (hit !== undefined) return hit;
     }
     const mermaidBlocks: { readonly id: string; readonly source: string }[] = [];
+    const mathSlots: MathSlotEntry[] = [];
     const prevBlocks = activeMermaidBlocks;
+    const prevMathSlots = activeMathSlots;
     const prevCopyLabel = activeCopyLabel;
+    const prevMathNonce = activeMathNonce;
     activeMermaidBlocks = mermaidBlocks;
+    activeMathSlots = mathSlots;
     activeCopyLabel = copyLabel;
+    activeMathNonce = ++mathNonceSeq;
     let html: string;
     try {
         html = sanitizeHtml(SHARED_MARKED.parse(source, { async: false }), false);
     } finally {
         activeMermaidBlocks = prevBlocks;
+        activeMathSlots = prevMathSlots;
         activeCopyLabel = prevCopyLabel;
+        activeMathNonce = prevMathNonce;
     }
-    const result: RenderedMarkdownResult = { html, mermaidBlocks };
+    for (const slot of mathSlots) {
+        html = html.replace(slot.marker, () => renderKatexSafe(slot.tex, slot.displayMode));
+    }
+    const result: RenderedMarkdownResult = {
+        html,
+        hasMath: mathSlots.length > 0,
+        mermaidBlocks,
+    };
     if (cacheable) cacheSet(markdownCache, cacheKey, result);
     return result;
 }

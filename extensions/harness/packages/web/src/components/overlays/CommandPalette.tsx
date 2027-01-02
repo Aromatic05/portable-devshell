@@ -1,4 +1,5 @@
 import {
+    isMainEraThread,
     selectActiveSession,
     selectActiveThread,
     type SearchQueryResult,
@@ -6,12 +7,14 @@ import {
 import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import {
-    useHarness,
-    useHarnessState,
+    shallowEqual,
+    useHarnessClient,
+    useHarnessSelector,
     useI18n,
     useRunAction,
 } from "../../context/HarnessContext.js";
 import { compactPreview, exportTranscript } from "../../lib/format.js";
+import { resolveTheme } from "../../lib/theme.js";
 import styles from "../../styles/Overlays.module.css";
 import { Dialog } from "../ui/Dialog.js";
 import * as Ic from "../ui/Icons.js";
@@ -31,8 +34,19 @@ interface PaletteItem {
 }
 
 export function CommandPalette({ onClose }: { readonly onClose: () => void }) {
-    const { client, openSettings, openNewThread, resolvedTheme } = useHarness();
-    const state = useHarnessState();
+    const { client, openSettings, openNewThread } = useHarnessClient();
+    const { session, activeThread, projects, sessions, threads, resolvedTheme } =
+        useHarnessSelector(
+            (state) => ({
+                session: selectActiveSession(state),
+                activeThread: selectActiveThread(state),
+                projects: state.server.projects,
+                sessions: state.server.sessions,
+                threads: state.server.threads,
+                resolvedTheme: resolveTheme(state.server.settings.theme),
+            }),
+            shallowEqual,
+        );
     const { t } = useI18n();
     const runAction = useRunAction();
 
@@ -43,8 +57,6 @@ export function CommandPalette({ onClose }: { readonly onClose: () => void }) {
         readonly results?: SearchQueryResult;
     }>({ query: "", idx: 0, searching: false });
 
-    const session = selectActiveSession(state);
-    const activeThread = selectActiveThread(state);
     const rawQ = ui.query.trim();
     const isActionMode = rawQ.startsWith(">");
     const q = (isActionMode ? rawQ.slice(1) : rawQ).trim().toLowerCase();
@@ -58,7 +70,7 @@ export function CommandPalette({ onClose }: { readonly onClose: () => void }) {
             return;
         }
         let alive = true;
-        setUi((p) => ({ ...p, searching: true }));
+        setUi((p) => ({ ...p, results: undefined, searching: true }));
         const timer = window.setTimeout(() => {
             void client.search
                 .query({ query: rawQ, includeMemories: true, limit: 25 })
@@ -66,7 +78,11 @@ export function CommandPalette({ onClose }: { readonly onClose: () => void }) {
                     (results) =>
                         alive && setUi((p) => ({ ...p, results, searching: false, idx: 0 })),
                 )
-                .catch(() => alive && setUi((p) => ({ ...p, searching: false })));
+                .catch(
+                    () =>
+                        alive &&
+                        setUi((p) => ({ ...p, results: undefined, searching: false, idx: 0 })),
+                );
         }, 160);
         return () => {
             alive = false;
@@ -251,7 +267,7 @@ export function CommandPalette({ onClose }: { readonly onClose: () => void }) {
                 : actions;
         }
         const out: PaletteItem[] = [];
-        for (const p of Object.values(state.server.projects)) {
+        for (const p of Object.values(projects)) {
             if (p.name.toLowerCase().includes(q) || p.path.toLowerCase().includes(q)) {
                 out.push({
                     id: `p:${p.id}`,
@@ -266,9 +282,9 @@ export function CommandPalette({ onClose }: { readonly onClose: () => void }) {
                 });
             }
         }
-        for (const s of Object.values(state.server.sessions)) {
+        for (const s of Object.values(sessions)) {
             if (s.title.toLowerCase().includes(q)) {
-                const proj = state.server.projects[s.projectId];
+                const proj = projects[s.projectId];
                 out.push({
                     id: `s:${s.id}`,
                     group: t("Sessions"),
@@ -290,7 +306,18 @@ export function CommandPalette({ onClose }: { readonly onClose: () => void }) {
             }
         }
         for (const hit of ui.results?.items ?? []) {
-            const s = state.server.sessions[hit.sessionId];
+            const s = sessions[hit.sessionId];
+            const hitThread = threads[hit.item.threadId];
+            const isHistoricalEra = Boolean(
+                hitThread &&
+                isMainEraThread(hitThread) &&
+                s?.activeThreadId &&
+                hitThread.id !== s.activeThreadId,
+            );
+            const targetThreadId =
+                !hitThread || isMainEraThread(hitThread)
+                    ? (s?.activeThreadId ?? hit.item.threadId)
+                    : hit.item.threadId;
             out.push({
                 id: `m:${hit.item.id}`,
                 group: t("Message"),
@@ -299,14 +326,20 @@ export function CommandPalette({ onClose }: { readonly onClose: () => void }) {
                 previewTitle: s?.title ?? hit.sessionId,
                 previewBody: hit.snippet ?? "",
                 icon: <Ic.MessageSquareIcon size={14} />,
-                run: () => (
+                run: () => {
                     client.navigate({
                         view: "chat",
                         sessionId: hit.sessionId,
-                        threadId: hit.item.threadId,
-                    }),
-                    onClose()
-                ),
+                        threadId: targetThreadId,
+                    });
+                    if (
+                        isHistoricalEra &&
+                        !client.store.getState().server.itemsByThread[hit.item.threadId]
+                    ) {
+                        void client.loadThreadTranscript(hit.item.threadId).catch(() => {});
+                    }
+                    onClose();
+                },
             });
         }
         for (const mem of ui.results?.memories ?? []) {
@@ -330,8 +363,9 @@ export function CommandPalette({ onClose }: { readonly onClose: () => void }) {
         openNewThread,
         openSettings,
         q,
-        state.server.projects,
-        state.server.sessions,
+        projects,
+        sessions,
+        threads,
         t,
         ui.results,
     ]);
