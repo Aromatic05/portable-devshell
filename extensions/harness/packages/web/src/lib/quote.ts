@@ -13,9 +13,10 @@ export function formatLineRange(startLine: number, endLine: number, compact = fa
     return compact ? `L${startLine}-${endLine}` : `L${startLine}-L${endLine}`;
 }
 
-export function formatFencedQuote(raw: string, lang = ""): string {
-    const truncated = raw.length > MAX_QUOTE_CHARS && raw.slice(MAX_QUOTE_CHARS).trim().length > 0;
-    const body = (truncated ? raw.slice(0, MAX_QUOTE_CHARS) : raw).trimEnd();
+export function formatFencedQuote(raw: string, lang = "", maxChars = MAX_QUOTE_CHARS): string {
+    const truncated =
+        Number.isFinite(maxChars) && raw.length > maxChars && raw.slice(maxChars).trim().length > 0;
+    const body = (truncated ? raw.slice(0, maxChars) : raw).trimEnd();
     const clipped = truncated ? `${body}\n… (truncated)` : body;
     let fenceLen = 3;
     for (const m of clipped.matchAll(/`{3,}/gu)) {

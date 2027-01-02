@@ -7,6 +7,7 @@ import type { Project, Session } from "@portable-devshell/harness-contracts";
 import { memo, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 
 import {
+    shallowEqual,
     useHarness,
     useHarnessSelector,
     useI18n,
@@ -119,18 +120,7 @@ export const Sidebar = memo(function Sidebar({ onCollapse, onCloseMobile }: Side
             pendingInteractions: st.server.pendingInteractions,
             connectionState: st.server.connectionState,
         }),
-        (a, b) =>
-            a.sidebar === b.sidebar &&
-            a.route === b.route &&
-            a.overlay === b.overlay &&
-            a.settingsTab === b.settingsTab &&
-            a.sessions === b.sessions &&
-            a.projects === b.projects &&
-            a.drivers === b.drivers &&
-            a.threads === b.threads &&
-            a.inbox === b.inbox &&
-            a.pendingInteractions === b.pendingInteractions &&
-            a.connectionState === b.connectionState,
+        shallowEqual,
     );
     const { locale, setLocale, t } = useI18n();
     const run = useRunAction();
@@ -701,22 +691,30 @@ export const Sidebar = memo(function Sidebar({ onCollapse, onCloseMobile }: Side
         return attention;
     }, [groupedProjects]);
 
-    const toggleBots = () => {
+    const toggleNavView = (view: "fleet" | "bots") => {
         client.navigate({
-            view: slice.route.view === "bots" ? "chat" : "bots",
+            view: slice.route.view === view ? "chat" : view,
             ...(slice.route.sessionId ? { sessionId: slice.route.sessionId } : {}),
             ...(slice.route.threadId ? { threadId: slice.route.threadId } : {}),
         });
         closeOnMobile();
     };
-    const toggleFleet = () => {
-        client.navigate({
-            view: slice.route.view === "fleet" ? "chat" : "fleet",
-            ...(slice.route.sessionId ? { sessionId: slice.route.sessionId } : {}),
-            ...(slice.route.threadId ? { threadId: slice.route.threadId } : {}),
-        });
-        closeOnMobile();
-    };
+    const navItems = [
+        {
+            view: "fleet" as const,
+            label: t("Fleet"),
+            icon: <Ic.LayersIcon size={15} />,
+            badge: fleetAttentionBadge,
+            variant: "amber" as const,
+        },
+        {
+            view: "bots" as const,
+            label: t("Bots"),
+            icon: <Ic.BotIcon size={15} />,
+            badge: botBadge,
+            variant: "blue" as const,
+        },
+    ];
     const totalVisible = visibleGroups.reduce((n, g) => n + g.sessions.length, 0);
     const connAlertCls =
         connectionState === "connecting" || connectionState === "reconnecting"
@@ -827,26 +825,18 @@ export const Sidebar = memo(function Sidebar({ onCollapse, onCloseMobile }: Side
                         )}
                     </div>
                     <nav className={s.sidebarNav}>
-                        <button
-                            type="button"
-                            className={`${s.sidebarNavItem}${slice.route.view === "fleet" ? ` ${s.sidebarNavItemActive}` : ""}`}
-                            onClick={toggleFleet}
-                        >
-                            <Ic.LayersIcon size={15} />
-                            <span className="h-grow">{t("Fleet")}</span>
-                            {fleetAttentionBadge > 0 && (
-                                <Tag variant="amber">{fleetAttentionBadge}</Tag>
-                            )}
-                        </button>
-                        <button
-                            type="button"
-                            className={`${s.sidebarNavItem}${slice.route.view === "bots" ? ` ${s.sidebarNavItemActive}` : ""}`}
-                            onClick={toggleBots}
-                        >
-                            <Ic.BotIcon size={15} />
-                            <span className="h-grow">{t("Bots")}</span>
-                            {botBadge > 0 && <Tag variant="blue">{botBadge}</Tag>}
-                        </button>
+                        {navItems.map((item) => (
+                            <button
+                                key={item.view}
+                                type="button"
+                                className={`${s.sidebarNavItem}${slice.route.view === item.view ? ` ${s.sidebarNavItemActive}` : ""}`}
+                                onClick={() => toggleNavView(item.view)}
+                            >
+                                {item.icon}
+                                <span className="h-grow">{item.label}</span>
+                                {item.badge > 0 && <Tag variant={item.variant}>{item.badge}</Tag>}
+                            </button>
+                        ))}
                     </nav>
                     <div className={s.sidebarSectionHead}>
                         <span className={s.sidebarSectionLabel}>{t("PROJECTS")}</span>

@@ -1,92 +1,26 @@
 import type {
-    BindingPolicy,
     BotProfile,
     BotRecord,
     ChannelBinding,
     ChannelChatType,
     ChannelReplyMode,
-    DiscoveredChat,
-    SessionBotPolicy,
 } from "@portable-devshell/harness-contracts";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 
-import { useHarness, useI18n, useRunAction } from "../../context/HarnessContext.js";
+import { useHarnessClient, useI18n, useRunAction } from "../../context/HarnessContext.js";
 import shell from "../../styles/Shell.module.css";
 import { MessageSquareIcon, PlusIcon, RefreshIcon } from "../ui/Icons.js";
-import { Btn, SearchBox, SelectMenu, Tag, type SelectMenuOption } from "../ui/Primitives.js";
+import { Btn, SearchBox, SelectMenu, type SelectMenuOption } from "../ui/Primitives.js";
 import { BindingCreatorForm } from "./BindingCreatorForm.js";
-import { BindingIsolationBadges, BindingPolicyEditor } from "./BindingPolicyEditor.js";
-
-type PresetId = "group_chat" | "group_readonly" | "group_notify" | "dm_owner";
-
-const CONNECT_PRESETS: readonly {
-    readonly id: PresetId;
-    readonly label: string;
-    readonly replyMode: ChannelReplyMode;
-    readonly inboundEnabled: boolean;
-    readonly outboundEnabled: boolean;
-    readonly bindingPolicy: BindingPolicy;
-    readonly sessionPolicy: SessionBotPolicy;
-}[] = [
-    {
-        id: "group_chat",
-        label: "Group Chat (0 tools, @mention)",
-        replyMode: "explicit_only",
-        inboundEnabled: true,
-        outboundEnabled: true,
-        bindingPolicy: {
-            toolProfile: "none",
-            approvalProfile: "ask",
-            requireMention: true,
-            longMessageMode: "auto",
-            enableGroupContext: true,
-        },
-        sessionPolicy: { toolProfile: "none", allowProjectMemory: false },
-    },
-    {
-        id: "group_readonly",
-        label: "Dev Q&A Group (read-only)",
-        replyMode: "explicit_only",
-        inboundEnabled: true,
-        outboundEnabled: true,
-        bindingPolicy: {
-            toolProfile: "readonly",
-            approvalProfile: "ask",
-            requireMention: true,
-            longMessageMode: "forward",
-            enableGroupContext: true,
-        },
-        sessionPolicy: { toolProfile: "readonly", allowProjectMemory: false },
-    },
-    {
-        id: "group_notify",
-        label: "Alert Group (outbound only)",
-        replyMode: "explicit_only",
-        inboundEnabled: false,
-        outboundEnabled: true,
-        bindingPolicy: {
-            toolProfile: "none",
-            approvalProfile: "ask",
-            requireMention: true,
-            longMessageMode: "card",
-            enableGroupContext: false,
-        },
-        sessionPolicy: { toolProfile: "none", allowProjectMemory: false },
-    },
-    {
-        id: "dm_owner",
-        label: "Owner Ops DM (workspace tools)",
-        replyMode: "explicit_only",
-        inboundEnabled: true,
-        outboundEnabled: true,
-        bindingPolicy: {
-            toolProfile: "workspace",
-            approvalProfile: "workspace-auto",
-            longMessageMode: "auto",
-        },
-        sessionPolicy: { toolProfile: "full", allowCrossChannelSend: true },
-    },
-];
+import { BindingControls, ChatIdentityRow } from "./BindingPolicyEditor.js";
+import {
+    BINDING_PRESETS,
+    cfgList,
+    sanitizeBindingPolicy,
+    type BindingPatch,
+    type BindingPresetId,
+} from "./botConfigUtils.js";
+import { useDiscoveredChats } from "./useChannelState.js";
 
 type FilterKind = "all" | "connected" | "unconnected" | "blocked";
 
@@ -124,29 +58,16 @@ export function ChannelChatsPanel({
     readonly sessionTitles: Readonly<Record<string, string>>;
     readonly replyModeOptions: readonly SelectMenuOption<ChannelReplyMode>[];
     readonly onToggleBlockedChat: (chatId: string, block: boolean) => void;
-    readonly onUpdateBinding: (
-        bindingId: string,
-        patch: {
-            readonly sessionId?: string;
-            readonly chatType?: ChannelChatType;
-            readonly replyMode?: ChannelReplyMode;
-            readonly inboundEnabled?: boolean;
-            readonly outboundEnabled?: boolean;
-            readonly profileId?: string | null;
-            readonly policy?: BindingPolicy;
-        },
-    ) => void;
+    readonly onUpdateBinding: (bindingId: string, patch: BindingPatch) => void;
     readonly onDeleteBinding: (bindingId: string) => void;
     readonly onOpenSession: (sessionId: string) => void;
     readonly onOpenChat: (sessionId: string) => void;
     readonly onReload: () => Promise<void>;
 }) {
-    const { client } = useHarness();
+    const { client } = useHarnessClient();
     const { t } = useI18n();
     const run = useRunAction();
 
-    const [discovered, setDiscovered] = useState<readonly DiscoveredChat[]>([]);
-    const [loading, setLoading] = useState(false);
     const [query, setQuery] = useState("");
     const [filter, setFilter] = useState<FilterKind>("all");
     const [connectingKey, setConnectingKey] = useState<string | null>(null);
@@ -154,28 +75,12 @@ export function ChannelChatsPanel({
         "new_session",
     );
     const [targetSessionId, setTargetSessionId] = useState<string>(sessionChoices[0]?.value ?? "");
-    const [presetId, setPresetId] = useState<PresetId>("group_chat");
+    const [presetId, setPresetId] = useState<BindingPresetId>("group_chat");
     const [profileId, setProfileId] = useState<string>("");
     const [manualOpen, setManualOpen] = useState(false);
 
     const canDiscover = bot.platform === "onebot" || bot.platform === "matrix";
-
-    const loadDiscovered = useCallback(async () => {
-        if (!canDiscover) return;
-        setLoading(true);
-        try {
-            const list = await client.channels.discoverChats({ botId: bot.id });
-            setDiscovered(list);
-        } catch {
-            setDiscovered([]);
-        } finally {
-            setLoading(false);
-        }
-    }, [bot.id, canDiscover, client]);
-
-    useEffect(() => {
-        void loadDiscovered();
-    }, [loadDiscovered]);
+    const { discovered, loading, reload: loadDiscovered } = useDiscoveredChats(bot.id, canDiscover);
 
     const blockedSet = useMemo(() => new Set(blockedChatIds), [blockedChatIds]);
 
@@ -198,24 +103,25 @@ export function ChannelChatsPanel({
         for (const c of discovered) {
             const key = makeKey(c.chatType, c.externalChatId, "");
             const prev = map.get(key);
-            if (prev) {
-                map.set(key, {
-                    ...prev,
-                    title: c.title || prev.title,
-                    memberCount: c.memberCount,
-                    encrypted: c.encrypted,
-                });
-            } else {
-                map.set(key, {
-                    key,
-                    chatType: c.chatType,
-                    externalChatId: c.externalChatId,
-                    title: c.title || c.externalChatId,
-                    memberCount: c.memberCount,
-                    encrypted: c.encrypted,
-                    blocked: blockedSet.has(c.externalChatId),
-                });
-            }
+            map.set(
+                key,
+                prev
+                    ? {
+                          ...prev,
+                          title: c.title || prev.title,
+                          memberCount: c.memberCount,
+                          encrypted: c.encrypted,
+                      }
+                    : {
+                          key,
+                          chatType: c.chatType,
+                          externalChatId: c.externalChatId,
+                          title: c.title || c.externalChatId,
+                          memberCount: c.memberCount,
+                          encrypted: c.encrypted,
+                          blocked: blockedSet.has(c.externalChatId),
+                      },
+            );
         }
         for (const cid of blockedChatIds) {
             const defaultType: ChannelChatType = bot.platform === "matrix" ? "room" : "group";
@@ -232,8 +138,7 @@ export function ChannelChatsPanel({
         }
         return Array.from(map.values()).sort((a, b) => {
             const rank = (x: UnifiedChatItem) => (x.binding ? 0 : x.blocked ? 2 : 1);
-            const diff = rank(a) - rank(b);
-            return diff !== 0 ? diff : a.title.localeCompare(b.title);
+            return rank(a) - rank(b) || a.title.localeCompare(b.title);
         });
     }, [bindings, discovered, blockedChatIds, blockedSet, bot.platform]);
 
@@ -259,7 +164,7 @@ export function ChannelChatsPanel({
     };
 
     const confirmConnect = (item: UnifiedChatItem) => {
-        const preset = CONNECT_PRESETS.find((p) => p.id === presetId) ?? CONNECT_PRESETS[0]!;
+        const preset = BINDING_PRESETS.find((p) => p.id === presetId) ?? BINDING_PRESETS[0]!;
         void run(async () => {
             let sid = targetSessionId;
             let createdSessionId: string | null = null;
@@ -280,10 +185,6 @@ export function ChannelChatsPanel({
                     policy: preset.sessionPolicy,
                 });
             }
-            const cleanPolicy: BindingPolicy =
-                bot.platform !== "onebot" && preset.bindingPolicy.longMessageMode === "forward"
-                    ? { ...preset.bindingPolicy, longMessageMode: "auto" }
-                    : preset.bindingPolicy;
             try {
                 // Validate & create binding FIRST so channel allowlist is never mutated on a rejected bind.
                 await client.channels.createBinding({
@@ -296,7 +197,7 @@ export function ChannelChatsPanel({
                     inboundEnabled: preset.inboundEnabled,
                     outboundEnabled: preset.outboundEnabled,
                     ...(profileId ? { profileId } : {}),
-                    policy: cleanPolicy,
+                    policy: sanitizeBindingPolicy(preset.bindingPolicy, bot.platform),
                 });
             } catch (err) {
                 if (createdSessionId) {
@@ -304,14 +205,9 @@ export function ChannelChatsPanel({
                 }
                 throw err;
             }
-            // Only update channel allowlist / principal access AFTER binding succeeds.
             if (item.chatType !== "dm") {
-                const curAllowed = Array.isArray(bot.config.allowedChatIds)
-                    ? (bot.config.allowedChatIds as readonly unknown[]).map(String).filter(Boolean)
-                    : [];
-                const curBlocked = Array.isArray(bot.config.blockedChatIds)
-                    ? (bot.config.blockedChatIds as readonly unknown[]).map(String).filter(Boolean)
-                    : [];
+                const curAllowed = cfgList(bot.config, "allowedChatIds");
+                const curBlocked = cfgList(bot.config, "blockedChatIds");
                 if (
                     !curAllowed.includes(item.externalChatId) ||
                     curBlocked.includes(item.externalChatId) ||
@@ -332,7 +228,6 @@ export function ChannelChatsPanel({
                     });
                 }
             } else if (bot.platform === "onebot") {
-                // Ensure discovered QQ friend can send inbound DMs when dmPolicy is allowlist/pairing.
                 const existingPrincipals = await client.channels
                     .listPrincipals({ botId: bot.id })
                     .catch(() => []);
@@ -437,31 +332,15 @@ export function ChannelChatsPanel({
                         return (
                             <div key={item.key} className={shell.botsBindingCard}>
                                 <div className={shell.botsBindingTop}>
-                                    <div className={shell.botsFlatTitleRow}>
-                                        <Tag variant={item.chatType === "dm" ? "blue" : "amber"}>
-                                            {t(
-                                                item.chatType === "dm"
-                                                    ? "Private Chat"
-                                                    : item.chatType === "room"
-                                                      ? "Room"
-                                                      : "Group",
-                                            )}
-                                        </Tag>
-                                        <span className={shell.botsFlatTitle}>{item.title}</span>
-                                        {item.memberCount !== undefined && (
-                                            <span className={shell.botsFlatMeta}>
-                                                {`${item.memberCount}人`}
-                                            </span>
-                                        )}
-                                        {item.encrypted && <Tag variant="emerald">E2EE</Tag>}
-                                        {item.blocked && (
-                                            <Tag variant="rose">{t("Blacklisted")}</Tag>
-                                        )}
-                                        <span className={`${shell.botsFlatMeta} h-mono`}>
-                                            {item.externalChatId}
-                                        </span>
-                                        {b && <BindingIsolationBadges binding={b} />}
-                                    </div>
+                                    <ChatIdentityRow
+                                        chatType={item.chatType}
+                                        title={item.title}
+                                        memberCount={item.memberCount}
+                                        encrypted={item.encrypted}
+                                        blocked={item.blocked}
+                                        externalChatId={item.externalChatId}
+                                        binding={b}
+                                    />
                                     <div className={shell.botsInlineRow}>
                                         {b ? (
                                             <>
@@ -563,7 +442,7 @@ export function ChannelChatsPanel({
                                             <div className={shell.botsBindSelect}>
                                                 <SelectMenu
                                                     value={presetId}
-                                                    options={CONNECT_PRESETS.filter((p) =>
+                                                    options={BINDING_PRESETS.filter((p) =>
                                                         item.chatType === "dm"
                                                             ? p.id === "dm_owner" ||
                                                               p.id === "group_chat"
@@ -572,7 +451,9 @@ export function ChannelChatsPanel({
                                                         value: p.id,
                                                         label: t(p.label),
                                                     }))}
-                                                    onChange={(v) => setPresetId(v as PresetId)}
+                                                    onChange={(v) =>
+                                                        setPresetId(v as BindingPresetId)
+                                                    }
                                                 />
                                             </div>
                                             {profiles.length > 0 && (
@@ -605,35 +486,14 @@ export function ChannelChatsPanel({
                                 )}
 
                                 {b && (
-                                    <>
-                                        <div className={shell.botsBindRow}>
-                                            <div className={shell.botsBindSelect}>
-                                                <SelectMenu
-                                                    value={b.sessionId}
-                                                    options={[...sessionChoices]}
-                                                    onChange={(v) =>
-                                                        onUpdateBinding(b.id, { sessionId: v })
-                                                    }
-                                                />
-                                            </div>
-                                            <div className={shell.botsBindSelect}>
-                                                <SelectMenu
-                                                    value={b.replyMode ?? "explicit_only"}
-                                                    options={[...replyModeOptions]}
-                                                    onChange={(v) =>
-                                                        onUpdateBinding(b.id, { replyMode: v })
-                                                    }
-                                                />
-                                            </div>
-                                        </div>
-                                        <BindingPolicyEditor
-                                            key={`${b.id}:${b.bindingVersion ?? 1}`}
-                                            binding={b}
-                                            platform={bot.platform}
-                                            profiles={profiles}
-                                            onSave={(patch) => onUpdateBinding(b.id, patch)}
-                                        />
-                                    </>
+                                    <BindingControls
+                                        binding={b}
+                                        platform={bot.platform}
+                                        profiles={profiles}
+                                        replyModeOptions={replyModeOptions}
+                                        sessionChoices={sessionChoices}
+                                        onUpdate={(patch) => onUpdateBinding(b.id, patch)}
+                                    />
                                 )}
                             </div>
                         );

@@ -8,9 +8,10 @@ import type {
     BotQuotaUsage,
     MatrixE2eeStatus,
 } from "@portable-devshell/harness-contracts";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 
-import { useHarness, useI18n, useRunAction } from "../../context/HarnessContext.js";
+import { useHarnessClient, useI18n, useRunAction } from "../../context/HarnessContext.js";
+import { formatTokens } from "../../lib/format.js";
 import shell from "../../styles/Shell.module.css";
 import { PlusIcon, RefreshIcon, TrashIcon } from "../ui/Icons.js";
 import {
@@ -23,13 +24,7 @@ import {
     Textarea,
     type BadgeVariant,
 } from "../ui/Primitives.js";
-
-function fmtTok(n?: number): string {
-    const v = n ?? 0;
-    if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
-    if (v >= 1_000) return `${(v / 1_000).toFixed(1)}k`;
-    return String(v);
-}
+import { useSeqAsync } from "./useChannelState.js";
 
 function statusVariant(status: string): BadgeVariant {
     if (status === "delivered" || status === "completed") return "emerald";
@@ -45,7 +40,7 @@ export function BotProfilesPanel({
     readonly profiles: readonly BotProfile[];
     readonly onReload: () => Promise<void>;
 }) {
-    const { client } = useHarness();
+    const { client } = useHarnessClient();
     const { t } = useI18n();
     const run = useRunAction();
 
@@ -201,7 +196,7 @@ export function PrincipalCapabilitiesEditor({
     readonly principal: BotPrincipalRecord;
     readonly onUpdated: () => Promise<void>;
 }) {
-    const { client } = useHarness();
+    const { client } = useHarnessClient();
     const { t } = useI18n();
     const run = useRunAction();
 
@@ -216,10 +211,7 @@ export function PrincipalCapabilitiesEditor({
                 role: principal.role,
                 displayName: principal.displayName ?? null,
                 enabled: principal.enabled,
-                capabilities: {
-                    ...(principal.capabilities ?? {}),
-                    [key]: val,
-                },
+                capabilities: { ...(principal.capabilities ?? {}), [key]: val },
             });
             await onUpdated();
         });
@@ -238,6 +230,11 @@ export function PrincipalCapabilitiesEditor({
         </div>
     );
 }
+
+const INITIAL_AUDIT = {
+    inbox: [] as readonly BotInboxRecord[],
+    quota: null as BotQuotaUsage | null,
+};
 
 export function ChannelAuditAndQuotaPanel({
     botId,
@@ -262,30 +259,20 @@ export function ChannelAuditAndQuotaPanel({
     readonly onReloadOutbox: () => void;
     readonly onRedeliver: (outboxId: string) => void;
 }) {
-    const { client } = useHarness();
+    const { client } = useHarnessClient();
     const { t } = useI18n();
     const [tab, setTab] = useState<"inbox" | "outbox">("inbox");
-    const [inbox, setInbox] = useState<readonly BotInboxRecord[]>([]);
-    const [quota, setQuota] = useState<BotQuotaUsage | null>(null);
-    const [loading, setLoading] = useState(false);
 
     const loadAudit = useCallback(async () => {
-        setLoading(true);
-        try {
-            const [inRows, q] = await Promise.all([
-                client.channels.listInbox({ botId, limit: 30 }),
-                client.channels.getQuotaUsage({ botId }),
-            ]);
-            setInbox(inRows);
-            setQuota(q);
-        } finally {
-            setLoading(false);
-        }
+        const [inbox, quota] = await Promise.all([
+            client.channels.listInbox({ botId, limit: 30 }).catch(() => [] as BotInboxRecord[]),
+            client.channels.getQuotaUsage({ botId }).catch(() => null),
+        ]);
+        return { inbox, quota };
     }, [botId, client]);
 
-    useEffect(() => {
-        void loadAudit();
-    }, [loadAudit, channelRevision]);
+    const { data, loading, reload } = useSeqAsync(loadAudit, INITIAL_AUDIT, true, channelRevision);
+    const { inbox, quota } = data;
 
     return (
         <div className={shell.botsDetailSection} data-testid="channel-audit-quota-panel">
@@ -299,10 +286,10 @@ export function ChannelAuditAndQuotaPanel({
                     </div>
                     <div className={shell.botsInlineRow} style={{ flexWrap: "wrap", gap: 8 }}>
                         <span className={`${shell.botsFlatMeta} h-mono`}>
-                            {`${t("Tokens")}: ${fmtTok(quota.botTokensUsed)}${quota.botTokenLimit ? ` / ${fmtTok(quota.botTokenLimit)}` : ` (${t("Unlimited")})`}`}
+                            {`${t("Tokens")}: ${formatTokens(quota.botTokensUsed)}${quota.botTokenLimit ? ` / ${formatTokens(quota.botTokenLimit)}` : ` (${t("Unlimited")})`}`}
                         </span>
                         <span className={`${shell.botsFlatMeta} h-mono`}>
-                            {`in ${fmtTok(quota.botInputTokens)} · out ${fmtTok(quota.botOutputTokens)}${quota.botCachedTokens ? ` · cached ${fmtTok(quota.botCachedTokens)}` : ""}`}
+                            {`in ${formatTokens(quota.botInputTokens)} · out ${formatTokens(quota.botOutputTokens)}${quota.botCachedTokens ? ` · cached ${formatTokens(quota.botCachedTokens)}` : ""}`}
                         </span>
                     </div>
                     {typeof quota.botTokenLimit === "number" && quota.botTokenLimit > 0 && (
@@ -330,7 +317,7 @@ export function ChannelAuditAndQuotaPanel({
                         <div className={shell.botsInlineRow} style={{ flexWrap: "wrap", gap: 6 }}>
                             {quota.byChat.slice(0, 6).map((c) => (
                                 <Tag key={c.externalChatId} mono>
-                                    {`${c.externalChatId}: ${c.used}${c.limit ? `/${c.limit}` : ""}t · ${fmtTok(c.tokensUsed)}${c.tokenLimit ? `/${fmtTok(c.tokenLimit)}` : ""}`}
+                                    {`${c.externalChatId}: ${c.used}${c.limit ? `/${c.limit}` : ""}t · ${formatTokens(c.tokensUsed)}${c.tokenLimit ? `/${formatTokens(c.tokenLimit)}` : ""}`}
                                 </Tag>
                             ))}
                         </div>
@@ -361,7 +348,7 @@ export function ChannelAuditAndQuotaPanel({
                     icon={<RefreshIcon size={12} />}
                     disabled={loading || outboxLoading}
                     onClick={() => {
-                        void loadAudit();
+                        void reload();
                         onReloadOutbox();
                     }}
                 >
@@ -486,30 +473,25 @@ export function MatrixE2eePanel({
     readonly botId: string;
     readonly channelRevision?: number;
 }) {
-    const { client } = useHarness();
+    const { client } = useHarnessClient();
     const { t } = useI18n();
     const run = useRunAction();
-    const [status, setStatus] = useState<MatrixE2eeStatus | null>(null);
-    const [loading, setLoading] = useState(false);
 
-    const load = useCallback(async () => {
-        setLoading(true);
-        try {
-            setStatus(await client.channels.getE2eeStatus({ botId }));
-        } finally {
-            setLoading(false);
-        }
-    }, [botId, client]);
-
-    useEffect(() => {
-        void load();
-    }, [load, channelRevision]);
+    const load = useCallback(
+        () => client.channels.getE2eeStatus({ botId }).catch(() => null),
+        [botId, client],
+    );
+    const {
+        data: status,
+        loading,
+        reload,
+    } = useSeqAsync<MatrixE2eeStatus | null>(load, null, true, channelRevision);
 
     const resolve = (transactionId: string, accept: boolean) => {
         void run(
             async () => {
                 await client.channels.resolveVerification({ botId, transactionId, accept });
-                await load();
+                await reload();
             },
             t(accept ? "Verification confirmed" : "Verification cancelled"),
         );
@@ -528,7 +510,7 @@ export function MatrixE2eePanel({
                     size="xs"
                     icon={<RefreshIcon size={12} />}
                     disabled={loading}
-                    onClick={() => void load()}
+                    onClick={() => void reload()}
                 >
                     {t("Refresh")}
                 </Btn>

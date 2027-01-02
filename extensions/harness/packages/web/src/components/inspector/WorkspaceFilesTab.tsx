@@ -6,13 +6,14 @@ import type { WorkspaceFileEntry } from "@portable-devshell/harness-contracts";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 
 import {
+    shallowEqual,
     useHarness,
     useHarnessSelector,
     useI18n,
     useRunAction,
 } from "../../context/HarnessContext.js";
 import { formatBytes } from "../../lib/format.js";
-import { highlightCodeHtml, sanitizeHtml } from "../../lib/markdown.js";
+import { guessLanguageFromPath, highlightCodeHtml, sanitizeHtml } from "../../lib/markdown.js";
 import {
     countLines,
     focusComposerInput,
@@ -27,22 +28,6 @@ import * as I from "../ui/Icons.js";
 import { Btn, CopyButton, IconBtn, SearchBox, Tag } from "../ui/Primitives.js";
 
 const PREVIEW_CAP = 180_000;
-
-const FILES_EXT: Readonly<Record<string, string>> = Object.fromEntries(
-    "ts,tsx,mts,cts:typescript|js,jsx,mjs,cjs:javascript|json:json|css:css|scss:scss|html,htm,xml,svg:xml|md,markdown:markdown|py:python|rs:rust|go:go|sh,bash,zsh:bash|yml,yaml:yaml|toml:ini|sql:sql|c,h:c|cpp,hpp:cpp|java:java|rb:ruby|php:php"
-        .split("|")
-        .flatMap((g) => {
-            const [exts, lang] = g.split(":");
-            return exts!.split(",").map((e) => [e, lang!]);
-        }),
-);
-
-function guessFileLanguage(path: string): string | undefined {
-    const leaf = path.split("/").pop()?.toLowerCase() ?? "";
-    if (leaf === "dockerfile") return "dockerfile";
-    const dot = leaf.lastIndexOf(".");
-    return dot > 0 ? FILES_EXT[leaf.slice(dot + 1)] : undefined;
-}
 
 const sortFiles = (list: readonly WorkspaceFileEntry[]) =>
     [...list].sort(
@@ -88,23 +73,16 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
     readonly threadId?: string;
 }) {
     const { client, notify, requestedFileBySession, clearRequestedFile } = useHarness();
-    const { projName, projPath, filesUi, tid } = useHarnessSelector(
-        (st) => {
-            const sess = st.server.sessions[sessionId];
-            const proj = sess ? st.server.projects[sess.projectId] : undefined;
-            return {
-                projName: proj?.name,
-                projPath: proj?.path,
-                filesUi: selectSessionWorkspace(st, sessionId).files,
-                tid: threadId ?? sess?.activeThreadId,
-            };
-        },
-        (a, b) =>
-            a.projName === b.projName &&
-            a.projPath === b.projPath &&
-            a.filesUi === b.filesUi &&
-            a.tid === b.tid,
-    );
+    const { projName, projPath, filesUi, tid } = useHarnessSelector((st) => {
+        const sess = st.server.sessions[sessionId];
+        const proj = sess ? st.server.projects[sess.projectId] : undefined;
+        return {
+            projName: proj?.name,
+            projPath: proj?.path,
+            filesUi: selectSessionWorkspace(st, sessionId).files,
+            tid: threadId ?? sess?.activeThreadId,
+        };
+    }, shallowEqual);
     const { t } = useI18n();
     const runAction = useRunAction();
 
@@ -351,7 +329,7 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
     const quoteOpenFile = (tab: OpenFileTab, selection: SelectedLineRange | null) => {
         if (!tid) return;
         const cleanPath = tab.path.replace(/^(?:\.\/)+/u, "");
-        const lang = guessFileLanguage(cleanPath) ?? "";
+        const lang = guessLanguageFromPath(cleanPath) ?? "";
         const rangeLabel = selection
             ? formatLineRange(selection.startLine, selection.endLine)
             : formatLineRange(1, countLines(tab.content));
@@ -377,7 +355,7 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
             activeTab.content.length > PREVIEW_CAP
                 ? activeTab.content.slice(0, PREVIEW_CAP)
                 : activeTab.content;
-        return highlightCodeHtml(txt, guessFileLanguage(activeTab.path));
+        return highlightCodeHtml(txt, guessLanguageFromPath(activeTab.path));
     }, [activeTab]);
 
     const canSelectFile = Boolean(activeTab && !activeTab.editing);

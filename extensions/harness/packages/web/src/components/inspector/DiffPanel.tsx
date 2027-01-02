@@ -691,30 +691,15 @@ export const DiffPanel = memo(function DiffPanel({
         },
         [busy, refresh],
     );
-    const stage = useCallback(
-        (paths?: readonly string[]) =>
-            runRefresh(
+    const setStaged = useCallback(
+        (unstage: boolean, paths?: readonly string[]) => {
+            const req = { ...latestRef.current.tgt, ...(paths ? { paths } : {}) };
+            return runRefresh(
                 "st",
-                () =>
-                    client.workspace.gitStage({
-                        ...latestRef.current.tgt,
-                        ...(paths ? { paths } : {}),
-                    }),
-                paths ? undefined : t("Staged all changes."),
-            ),
-        [client.workspace, runRefresh, t],
-    );
-    const unstage = useCallback(
-        (paths?: readonly string[]) =>
-            runRefresh(
-                "st",
-                () =>
-                    client.workspace.gitUnstage({
-                        ...latestRef.current.tgt,
-                        ...(paths ? { paths } : {}),
-                    }),
-                paths ? undefined : t("Unstaged all changes."),
-            ),
+                () => (unstage ? client.workspace.gitUnstage(req) : client.workspace.gitStage(req)),
+                paths ? undefined : t(unstage ? "Unstaged all changes." : "Staged all changes."),
+            );
+        },
         [client.workspace, runRefresh, t],
     );
     const genMsg = async () => {
@@ -874,7 +859,7 @@ export const DiffPanel = memo(function DiffPanel({
                         : { ...v, target: next },
                 ),
             cancelTarget: () => pView({ target: undefined }),
-            stageFile: (path, staged) => void (staged ? unstage([path]) : stage([path])),
+            stageFile: (path, staged) => void setStaged(staged, [path]),
             discardFile: (path) =>
                 void runRefresh(
                     "dc",
@@ -987,9 +972,8 @@ export const DiffPanel = memo(function DiffPanel({
             runAction,
             runRefresh,
             sessionId,
-            stage,
+            setStaged,
             t,
-            unstage,
         ],
     );
 
@@ -1141,7 +1125,7 @@ export const DiffPanel = memo(function DiffPanel({
                                     size="xs"
                                     variant="secondary"
                                     disabled={Boolean(view.busy)}
-                                    onClick={() => void stage()}
+                                    onClick={() => void setStaged(false)}
                                 >
                                     {t("Stage All")}
                                 </Btn>
@@ -1150,7 +1134,7 @@ export const DiffPanel = memo(function DiffPanel({
                                         size="xs"
                                         variant="ghost"
                                         disabled={Boolean(view.busy)}
-                                        onClick={() => void unstage()}
+                                        onClick={() => void setStaged(true)}
                                     >
                                         {t("Unstage all")}
                                     </Btn>

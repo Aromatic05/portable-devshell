@@ -1,17 +1,9 @@
-import type {
-    BotPairingChallenge,
-    BotPlatform,
-    BotProfile,
-    BotRecord,
-    ChannelBinding,
-    JsonObject,
-    SessionPersona,
-    TriggerRecord,
-} from "@portable-devshell/harness-contracts";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import type { BotRecord, SessionPersona } from "@portable-devshell/harness-contracts";
+import { useEffect, useMemo, useState } from "react";
 
 import {
-    useHarness,
+    shallowEqual,
+    useHarnessClient,
     useHarnessSelector,
     useI18n,
     useRunAction,
@@ -20,35 +12,21 @@ import { resolveFriendlyModelLabel } from "../../lib/format.js";
 import shell from "../../styles/Shell.module.css";
 import { ChevronRightIcon, PanelLeftIcon, PlusIcon, SettingsIcon } from "../ui/Icons.js";
 import { Btn, Dot, IconBtn, Switch, Tag } from "../ui/Primitives.js";
+import {
+    botDotStatus,
+    cfgStr,
+    openSessionChat,
+    platformLabel,
+    toolProfileMeta,
+} from "./botConfigUtils.js";
 import { BotProfilesPanel } from "./BotOpsPanels.js";
-
-function cfgStr(cfg: JsonObject | undefined, ...keys: string[]): string {
-    for (const k of keys) {
-        const v = cfg?.[k];
-        if (typeof v === "string" && v.trim()) return v.trim();
-    }
-    return "";
-}
-
-function botDotStatus(bot: BotRecord): string {
-    if (!bot.enabled) return "idle";
-    if (bot.status === "error" || bot.lastError) return "failed";
-    if (bot.status === "unconfigured") return "waiting";
-    return "completed";
-}
-
-function platformLabel(platform: BotPlatform): string {
-    if (platform === "telegram") return "Telegram";
-    if (platform === "matrix") return "Matrix";
-    if (platform === "onebot") return "OneBot v11";
-    return "Webhook";
-}
+import { useChannelState } from "./useChannelState.js";
 
 export function BotsView({
     sidebarOpen,
     onToggleSidebar,
 }: { readonly sidebarOpen?: boolean; readonly onToggleSidebar?: () => void } = {}) {
-    const { client } = useHarness();
+    const { client } = useHarnessClient();
     const { t } = useI18n();
     const run = useRunAction();
 
@@ -61,20 +39,11 @@ export function BotsView({
             threads: st.server.threads,
             channelRevision: st.server.channelRevision,
         }),
-        (a, b) =>
-            a.activeTab === b.activeTab &&
-            a.projects === b.projects &&
-            a.drivers === b.drivers &&
-            a.sessions === b.sessions &&
-            a.threads === b.threads &&
-            a.channelRevision === b.channelRevision,
+        shallowEqual,
     );
 
-    const [bots, setBots] = useState<readonly BotRecord[]>([]);
-    const [bindings, setBindings] = useState<readonly ChannelBinding[]>([]);
-    const [profiles, setProfiles] = useState<readonly BotProfile[]>([]);
-    const [allPairings, setAllPairings] = useState<readonly BotPairingChallenge[]>([]);
-    const [triggers, setTriggers] = useState<readonly TriggerRecord[]>([]);
+    const { bots, bindings, profiles, allPairings, triggers, botById, reloadChannelState } =
+        useChannelState({ channelRevision: slice.channelRevision });
     const [personas, setPersonas] = useState<Record<string, SessionPersona>>({});
 
     const aliveSessions = useMemo(
@@ -92,22 +61,6 @@ export function BotsView({
                 .join(","),
         [aliveSessions],
     );
-
-    const reloadChannelState = useCallback(async () => {
-        const [nextBots, nextBindings, nextPairings, nextProfiles, nextTriggers] =
-            await Promise.all([
-                client.channels.listBots().catch(() => [] as BotRecord[]),
-                client.channels.listBindings().catch(() => [] as ChannelBinding[]),
-                client.channels.listPairings({}).catch(() => [] as BotPairingChallenge[]),
-                client.channels.listProfiles().catch(() => [] as BotProfile[]),
-                client.automation.listTriggers().catch(() => [] as TriggerRecord[]),
-            ]);
-        setBots(nextBots);
-        setBindings(nextBindings);
-        setAllPairings(nextPairings);
-        setProfiles(nextProfiles);
-        setTriggers(nextTriggers);
-    }, [client]);
 
     useEffect(() => {
         let alive = true;
@@ -131,12 +84,6 @@ export function BotsView({
         };
     }, [client, sessionIdsKey, reloadChannelState]);
 
-    useEffect(() => {
-        if (slice.channelRevision > 0) void reloadChannelState();
-    }, [slice.channelRevision, reloadChannelState]);
-
-    const botById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
-
     const botSessions = useMemo(() => {
         const linked = new Set<string>();
         for (const b of bindings) linked.add(b.sessionId);
@@ -150,17 +97,13 @@ export function BotsView({
         );
     }, [aliveSessions, personas, bindings, triggers, bots]);
 
-    const openChat = (sessionId: string) => {
-        const sess = slice.sessions[sessionId];
-        if (!sess) return;
-        if (sess.activeThreadId) {
-            void client.loadThreadTranscript(sess.activeThreadId).catch(() => {});
+    const openChat = (sessionId: string) => openSessionChat(client, slice.sessions[sessionId]);
+
+    const onRowKeyDown = (action: () => void) => (e: React.KeyboardEvent) => {
+        if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            action();
         }
-        client.navigate({
-            view: "chat",
-            sessionId: sess.id,
-            ...(sess.activeThreadId ? { threadId: sess.activeThreadId } : {}),
-        });
     };
 
     const toggleChannelEnabled = (bot: BotRecord, enabled: boolean) => {
@@ -223,7 +166,6 @@ export function BotsView({
 
             <div className={shell.botsScroll}>
                 <div className={shell.botsInner}>
-                    {/* Clicking any Bot Session row opens its live Chat directly; Settings opens as a wide modal */}
                     {slice.activeTab === "bots" && (
                         <>
                             <div className={shell.botsSectionIntro}>
@@ -272,6 +214,7 @@ export function BotsView({
                                             (b) => b.sessionId === s.id,
                                         );
                                         const tp = personas[s.id]?.policy?.toolProfile;
+                                        const tpMeta = tp ? toolProfileMeta(tp) : null;
                                         const wsLabel = proj?.isScratch
                                             ? t("Session isolated")
                                             : (proj?.name ?? t("Session isolated"));
@@ -287,39 +230,16 @@ export function BotsView({
                                                 tabIndex={0}
                                                 className={shell.botsFlatRow}
                                                 onClick={() => openChat(s.id)}
-                                                onKeyDown={(e) => {
-                                                    if (e.key === "Enter" || e.key === " ") {
-                                                        e.preventDefault();
-                                                        openChat(s.id);
-                                                    }
-                                                }}
+                                                onKeyDown={onRowKeyDown(() => openChat(s.id))}
                                             >
                                                 <div className={shell.botsFlatMain}>
                                                     <div className={shell.botsFlatTitleRow}>
                                                         <span className={shell.botsFlatTitle}>
                                                             {s.title}
                                                         </span>
-                                                        {tp && (
-                                                            <Tag
-                                                                variant={
-                                                                    tp === "none"
-                                                                        ? "emerald"
-                                                                        : tp === "readonly"
-                                                                          ? "blue"
-                                                                          : tp === "workspace"
-                                                                            ? "amber"
-                                                                            : "rose"
-                                                                }
-                                                            >
-                                                                {t(
-                                                                    tp === "none"
-                                                                        ? "Chat only (0 tools)"
-                                                                        : tp === "readonly"
-                                                                          ? "Read-only tools"
-                                                                          : tp === "workspace"
-                                                                            ? "Workspace tools"
-                                                                            : "Full tools",
-                                                                )}
+                                                        {tpMeta && (
+                                                            <Tag variant={tpMeta.variant}>
+                                                                {t(tpMeta.label)}
                                                             </Tag>
                                                         )}
                                                     </div>
@@ -371,7 +291,6 @@ export function BotsView({
                         </>
                     )}
 
-                    {/* Clicking any Channel row opens its wide Multi-Tab Settings Modal */}
                     {slice.activeTab === "channels" && (
                         <>
                             <div className={shell.botsSectionIntro}>
@@ -422,29 +341,20 @@ export function BotsView({
                                             bList.length > 0
                                                 ? `${t("{n} bindings", { n: bList.length })} → ${targetNames.slice(0, 2).join(", ")}${targetNames.length > 2 ? ` +${targetNames.length - 2}` : ""}`
                                                 : t("Not connected to any chat yet");
+                                        const openChannel = () =>
+                                            client.setBotsIntent({
+                                                kind: "channel",
+                                                id: bot.id,
+                                                subTab: "chats",
+                                            });
                                         return (
                                             <div
                                                 key={bot.id}
                                                 role="button"
                                                 tabIndex={0}
                                                 className={shell.botsFlatRow}
-                                                onClick={() =>
-                                                    client.setBotsIntent({
-                                                        kind: "channel",
-                                                        id: bot.id,
-                                                        subTab: "chats",
-                                                    })
-                                                }
-                                                onKeyDown={(e) => {
-                                                    if (e.key === "Enter" || e.key === " ") {
-                                                        e.preventDefault();
-                                                        client.setBotsIntent({
-                                                            kind: "channel",
-                                                            id: bot.id,
-                                                            subTab: "chats",
-                                                        });
-                                                    }
-                                                }}
+                                                onClick={openChannel}
+                                                onKeyDown={onRowKeyDown(openChannel)}
                                             >
                                                 <div className={shell.botsFlatMain}>
                                                     <div className={shell.botsFlatTitleRow}>
@@ -481,13 +391,7 @@ export function BotsView({
                                                         variant="ghost"
                                                         size="xs"
                                                         icon={<SettingsIcon size={12} />}
-                                                        onClick={() =>
-                                                            client.setBotsIntent({
-                                                                kind: "channel",
-                                                                id: bot.id,
-                                                                subTab: "chats",
-                                                            })
-                                                        }
+                                                        onClick={openChannel}
                                                     >
                                                         {t("Settings")}
                                                     </Btn>
@@ -505,7 +409,12 @@ export function BotsView({
                     )}
 
                     {slice.activeTab === "profiles" && (
-                        <BotProfilesPanel profiles={profiles} onReload={reloadChannelState} />
+                        <BotProfilesPanel
+                            profiles={profiles}
+                            onReload={async () => {
+                                await reloadChannelState();
+                            }}
+                        />
                     )}
                 </div>
             </div>

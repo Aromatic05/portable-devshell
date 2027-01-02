@@ -15,6 +15,7 @@ import { ToastStack } from "./components/ui/Primitives.js";
 import { RenderErrorBoundary } from "./components/ui/RenderErrorBoundary.js";
 import {
     HarnessProvider,
+    shallowEqual,
     useHarness,
     useHarnessClient,
     useHarnessSelector,
@@ -134,33 +135,35 @@ function HarnessToasts() {
 
 function AppShell() {
     const { client, endpoint, openSettings, openNewThread } = useHarnessClient();
-    const { route, overlay, botsIntent, activeSessionId, activeSheet, chatWidth } =
-        useHarnessSelector(
-            (s) => {
-                const activeSession = selectActiveSession(s);
-                const sheet = activeSession ? selectSessionSheet(s, activeSession.id) : undefined;
-                return {
-                    route: s.ui.route,
-                    overlay: s.ui.overlay,
-                    botsIntent: s.ui.botsIntent,
-                    activeSessionId: activeSession?.id,
-                    activeSheet: sheet,
-                    chatWidth: s.server.settings.chatWidth ?? "comfortable",
-                };
-            },
-            (a, b) =>
-                a.route.view === b.route.view &&
-                a.route.sessionId === b.route.sessionId &&
-                a.route.threadId === b.route.threadId &&
-                a.overlay === b.overlay &&
-                a.botsIntent === b.botsIntent &&
-                a.activeSessionId === b.activeSessionId &&
-                a.chatWidth === b.chatWidth &&
-                a.activeSheet?.open === b.activeSheet?.open &&
-                a.activeSheet?.activeTab === b.activeSheet?.activeTab &&
-                a.activeSheet?.wide === b.activeSheet?.wide &&
-                a.activeSheet?.widthPx === b.activeSheet?.widthPx,
-        );
+    const {
+        routeView,
+        routeSessionId,
+        routeThreadId,
+        overlay,
+        botsIntent,
+        activeSessionId,
+        activeSheetOpen,
+        activeSheetTab,
+        activeSheetWide,
+        activeSheetWidthPx,
+        chatWidth,
+    } = useHarnessSelector((s) => {
+        const activeSession = selectActiveSession(s);
+        const sheet = activeSession ? selectSessionSheet(s, activeSession.id) : undefined;
+        return {
+            routeView: s.ui.route.view,
+            routeSessionId: s.ui.route.sessionId,
+            routeThreadId: s.ui.route.threadId,
+            overlay: s.ui.overlay,
+            botsIntent: s.ui.botsIntent,
+            activeSessionId: activeSession?.id,
+            activeSheetOpen: sheet?.open,
+            activeSheetTab: sheet?.activeTab,
+            activeSheetWide: sheet?.wide,
+            activeSheetWidthPx: sheet?.widthPx,
+            chatWidth: s.server.settings.chatWidth ?? "comfortable",
+        };
+    }, shallowEqual);
     const { t } = useI18n();
     const [shell, setShell] = useState<ShellUiState>(createInitialShellState);
 
@@ -172,7 +175,7 @@ function AppShell() {
         readonly edge: boolean;
     } | null>(null);
 
-    const sheetOpen = Boolean(activeSessionId && activeSheet?.open && route.view === "chat");
+    const sheetOpen = Boolean(activeSessionId && activeSheetOpen && routeView === "chat");
 
     // Restore initial URL route or auto-select first alive session ONCE on bootstrap
     useEffect(() => {
@@ -291,20 +294,20 @@ function AppShell() {
         const qs = new URLSearchParams();
         if (endpoint.token) qs.set("token", endpoint.token);
         let pathname = window.location.pathname;
-        if (route.view === "bots" || route.view === "fleet") {
-            if (usePathRoutes) pathname = `${basePath}/${route.view}`;
-            else qs.set("view", route.view);
-        } else if (route.sessionId) {
-            const sess = s.server.sessions[route.sessionId];
+        if (routeView === "bots" || routeView === "fleet") {
+            if (usePathRoutes) pathname = `${basePath}/${routeView}`;
+            else qs.set("view", routeView);
+        } else if (routeSessionId) {
+            const sess = s.server.sessions[routeSessionId];
             const proj = sess ? s.server.projects[sess.projectId] : undefined;
-            const tid = route.threadId ?? sess?.activeThreadId ?? route.sessionId;
+            const tid = routeThreadId ?? sess?.activeThreadId ?? routeSessionId;
             if (usePathRoutes) {
                 const slug = proj ? projectSlug(proj.name, proj.id) : "p";
                 pathname = `${basePath}/${encodeURIComponent(slug)}/${encodeURIComponent(tid)}`;
             } else {
-                qs.set("session", route.sessionId);
-                if (route.threadId && route.threadId !== sess?.activeThreadId)
-                    qs.set("thread", route.threadId);
+                qs.set("session", routeSessionId);
+                if (routeThreadId && routeThreadId !== sess?.activeThreadId)
+                    qs.set("thread", routeThreadId);
             }
         } else if (usePathRoutes) {
             pathname = basePath;
@@ -325,7 +328,7 @@ function AppShell() {
             }
         }
         prevUrlRef.current = nextUrl;
-    }, [client, endpoint.basePath, endpoint.token, route.view, route.sessionId, route.threadId]);
+    }, [client, endpoint.basePath, endpoint.token, routeView, routeSessionId, routeThreadId]);
 
     // Global keyboard shortcuts (IME & defaultPrevented safe)
     useEffect(() => {
@@ -351,7 +354,7 @@ function AppShell() {
                 e.preventDefault();
                 client.setOverlay(overlay === "palette" ? "none" : "palette");
             } else if (overlay === "none" && mod && !e.altKey && !e.shiftKey && key === "f") {
-                if (route.view === "chat" && activeSessionId) {
+                if (routeView === "chat" && activeSessionId) {
                     e.preventDefault();
                     setShell((prev) => ({ ...prev, findOpen: true }));
                 }
@@ -365,17 +368,17 @@ function AppShell() {
                 !e.shiftKey &&
                 (key === "j" || e.key === "`")
             ) {
-                if (route.view === "chat" && activeSessionId) {
+                if (routeView === "chat" && activeSessionId) {
                     e.preventDefault();
                     setShell((prev) => ({ ...prev, terminalOpen: !prev.terminalOpen }));
                 }
             } else if (overlay === "none" && mod && e.shiftKey && !e.altKey && key === "e") {
-                if (route.view === "chat" && activeSessionId) {
+                if (routeView === "chat" && activeSessionId) {
                     e.preventDefault();
-                    if (activeSheet?.open) {
+                    if (activeSheetOpen) {
                         client.setSheetState(activeSessionId, { open: false });
                     } else {
-                        client.openSheetPanel(activeSessionId, activeSheet?.activeTab ?? "files");
+                        client.openSheetPanel(activeSessionId, activeSheetTab ?? "files");
                     }
                 }
             } else if (mod && !e.altKey && e.key === ",") {
@@ -400,7 +403,16 @@ function AppShell() {
         };
         window.addEventListener("keydown", onKeyDown);
         return () => window.removeEventListener("keydown", onKeyDown);
-    }, [client, openNewThread, openSettings, activeSessionId, activeSheet, overlay, route.view]);
+    }, [
+        client,
+        openNewThread,
+        openSettings,
+        activeSessionId,
+        activeSheetOpen,
+        activeSheetTab,
+        overlay,
+        routeView,
+    ]);
 
     // Mobile touch swipe gestures: left-edge <= 28px swipe right opens sidebar; swipe left closes
     useEffect(() => {
@@ -479,13 +491,14 @@ function AppShell() {
         [client, activeSessionId],
     );
 
-    const clampedSheetWidth = activeSheet
-        ? clamp(
-              activeSheet.wide ? Math.max(activeSheet.widthPx, 640) : activeSheet.widthPx,
-              300,
-              typeof window === "undefined" ? 720 : Math.min(820, window.innerWidth * 0.65),
-          )
-        : 440;
+    const clampedSheetWidth =
+        activeSheetWidthPx !== undefined
+            ? clamp(
+                  activeSheetWide ? Math.max(activeSheetWidthPx, 640) : activeSheetWidthPx,
+                  300,
+                  typeof window === "undefined" ? 720 : Math.min(820, window.innerWidth * 0.65),
+              )
+            : 440;
 
     const closeSidebar = useCallback(
         () => setShell((prev) => ({ ...prev, sidebarOpen: false })),
@@ -540,14 +553,14 @@ function AppShell() {
 
             <main className={shellStyles.mainWrap}>
                 <RenderErrorBoundary fallbackTitle={t("Main View Error")}>
-                    {route.view === "bots" ? (
+                    {routeView === "bots" ? (
                         <Suspense fallback={null}>
                             <BotsView
                                 sidebarOpen={shell.sidebarOpen}
                                 onToggleSidebar={toggleSidebar}
                             />
                         </Suspense>
-                    ) : route.view === "fleet" ? (
+                    ) : routeView === "fleet" ? (
                         <Suspense fallback={null}>
                             <FleetBoardView
                                 sidebarOpen={shell.sidebarOpen}

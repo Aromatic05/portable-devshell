@@ -17,7 +17,7 @@ import type {
     Turn,
 } from "@portable-devshell/harness-contracts";
 
-import { getLocale, translate, type Locale } from "./i18n.js";
+import { getLocale, translate, type Locale, type Translator } from "./i18n.js";
 
 const MAP: Record<string, Record<string, string>> = {
     apprS: { auto: "auto", "workspace-auto": "workspace", plan: "plan", ask: "ask" },
@@ -56,6 +56,127 @@ export const formatExecutionModeLabel = (
 ) => translate(l, (st === "long" ? MAP.execL : MAP.execS)[m] ?? "Off");
 export const formatReasoningEffortLabel = (e?: ReasoningEffort, l = getLocale()) =>
     translate(l, e ? (MAP.reas[e] ?? e) : "Default");
+
+export const estimateTokens = (text: string): number => Math.ceil(text.length / 4);
+export const formatCharTokenEstimate = (text: string, t: Translator): string =>
+    t("{chars} chars · ~{tokens} tokens", { chars: text.length, tokens: estimateTokens(text) });
+export const formatApproxTokens = (text: string, t: Translator): string =>
+    t("~{tokens} tokens", { tokens: estimateTokens(text) });
+
+export interface PolicyOption<T extends string> {
+    readonly value: T;
+    readonly label: string;
+    readonly danger?: boolean;
+}
+
+export function buildApprovalProfileOptions(
+    t: Translator,
+    opts?: {
+        readonly includeInherit?: false;
+        readonly style?: "default" | "descriptive" | "recommended" | "binding";
+    },
+): readonly PolicyOption<ApprovalProfile>[];
+export function buildApprovalProfileOptions(
+    t: Translator,
+    opts: {
+        readonly includeInherit: true;
+        readonly style?: "default" | "descriptive" | "recommended" | "binding";
+    },
+): readonly PolicyOption<ApprovalProfile | "">[];
+export function buildApprovalProfileOptions(
+    t: Translator,
+    opts?: {
+        readonly includeInherit?: boolean;
+        readonly style?: "default" | "descriptive" | "recommended" | "binding";
+    },
+): readonly PolicyOption<ApprovalProfile | "">[] {
+    const style = opts?.style ?? "default";
+    const base: readonly PolicyOption<ApprovalProfile>[] =
+        style === "descriptive"
+            ? [
+                  { value: "workspace-auto", label: t("Workspace Auto (Recommended)") },
+                  { value: "ask", label: t("Ask before actions") },
+                  { value: "plan", label: t("Plan only (Read-only)") },
+                  { value: "auto", label: t("Full Access") },
+              ]
+            : style === "recommended"
+              ? [
+                    {
+                        value: "workspace-auto",
+                        label: `${formatApprovalProfileLabel("workspace-auto")} (${t("Recommended")})`,
+                    },
+                    { value: "ask", label: formatApprovalProfileLabel("ask") },
+                    { value: "plan", label: formatApprovalProfileLabel("plan") },
+                    { value: "auto", label: formatApprovalProfileLabel("auto") },
+                ]
+              : style === "binding"
+                ? [
+                      { value: "ask", label: t("Ask before actions") },
+                      { value: "workspace-auto", label: t("Workspace Auto") },
+                      { value: "plan", label: t("Plan only") },
+                      { value: "auto", label: t("Full Access") },
+                  ]
+                : [
+                      { value: "plan", label: t("Plan") },
+                      { value: "ask", label: t("Supervised") },
+                      { value: "workspace-auto", label: t("Workspace Auto") },
+                      { value: "auto", label: t("Full Access"), danger: true },
+                  ];
+    return opts?.includeInherit
+        ? [{ value: "", label: t("Inherit (Global Default)") }, ...base]
+        : base;
+}
+
+export function buildExecutionModeOptions(
+    t: Translator,
+    opts?: { readonly includeInherit?: false; readonly style?: "default" | "descriptive" },
+): readonly PolicyOption<ExecutionMode>[];
+export function buildExecutionModeOptions(
+    t: Translator,
+    opts: { readonly includeInherit: true; readonly style?: "default" | "descriptive" },
+): readonly PolicyOption<ExecutionMode | "">[];
+export function buildExecutionModeOptions(
+    t: Translator,
+    opts?: { readonly includeInherit?: boolean; readonly style?: "default" | "descriptive" },
+): readonly PolicyOption<ExecutionMode | "">[] {
+    const base: readonly PolicyOption<ExecutionMode>[] =
+        opts?.style === "descriptive"
+            ? [
+                  { value: "local-hybrid", label: t("Hybrid (Default)") },
+                  { value: "devshell-strict", label: t("Strict DevShell Sandbox") },
+                  { value: "local-only", label: t("Local Only (No DevShell)") },
+              ]
+            : [
+                  { value: "local-hybrid", label: t("Hybrid") },
+                  { value: "devshell-strict", label: t("Full DevShell") },
+                  { value: "local-only", label: t("No DevShell") },
+              ];
+    return opts?.includeInherit
+        ? [{ value: "", label: t("Inherit (Global Default)") }, ...base]
+        : base;
+}
+
+export function buildReasoningEffortOptions(
+    t: Translator,
+    opts?: { readonly includeDefault?: false },
+): readonly PolicyOption<ReasoningEffort>[];
+export function buildReasoningEffortOptions(
+    t: Translator,
+    opts: { readonly includeDefault: true },
+): readonly PolicyOption<ReasoningEffort | "">[];
+export function buildReasoningEffortOptions(
+    t: Translator,
+    opts?: { readonly includeDefault?: boolean },
+): readonly PolicyOption<ReasoningEffort | "">[] {
+    const base: readonly PolicyOption<ReasoningEffort>[] = [
+        { value: "low", label: t("Low") },
+        { value: "medium", label: t("Medium") },
+        { value: "high", label: t("High") },
+        { value: "xhigh", label: t("Extra High") },
+        { value: "max", label: t("Max") },
+    ];
+    return opts?.includeDefault ? [{ value: "", label: t("Default") }, ...base] : base;
+}
 
 export function collectDriverModels(d?: DriverInstanceConfig): readonly DriverModelInfo[] {
     if (!d) return [];

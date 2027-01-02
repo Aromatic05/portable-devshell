@@ -2,12 +2,14 @@ import {
     computeThreadElapsedMs,
     selectSessionSheet,
     selectSessionSubagents,
+    type ClientState,
     type SubagentNode,
 } from "@portable-devshell/harness-client-runtime";
 import type { ThreadStatus } from "@portable-devshell/harness-contracts";
 import { memo, useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 
 import {
+    shallowEqual,
     useHarnessClient,
     useHarnessSelector,
     useI18n,
@@ -54,26 +56,19 @@ export const SubagentsPanel = memo(function SubagentsPanel({
     readonly visible?: boolean;
 }) {
     const { client } = useHarnessClient();
-    const slice = useHarnessSelector(
-        (st) => {
-            const selectedSubagentId = selectSessionSheet(st, sessionId).selectedSubagentId;
-            const selItems = selectedSubagentId
-                ? st.server.itemsByThread[selectedSubagentId]
-                : undefined;
-            return {
-                state: st,
-                threads: st.server.threads,
-                drivers: st.server.drivers,
-                selectedSubagentId,
-                selectedLastItemAt: selItems?.items.at(-1)?.createdAt,
-            };
-        },
-        (a, b) =>
-            a.threads === b.threads &&
-            a.drivers === b.drivers &&
-            a.selectedSubagentId === b.selectedSubagentId &&
-            a.selectedLastItemAt === b.selectedLastItemAt,
-    );
+    const slice = useHarnessSelector((st) => {
+        const selectedSubagentId = selectSessionSheet(st, sessionId).selectedSubagentId;
+        const selItems = selectedSubagentId
+            ? st.server.itemsByThread[selectedSubagentId]
+            : undefined;
+        return {
+            threads: st.server.threads,
+            threadsBySession: st.server.threadsBySession,
+            drivers: st.server.drivers,
+            selectedSubagentId,
+            selectedLastItemAt: selItems?.items.at(-1)?.createdAt,
+        };
+    }, shallowEqual);
     const { t } = useI18n();
     const runAction = useRunAction();
 
@@ -89,8 +84,17 @@ export const SubagentsPanel = memo(function SubagentsPanel({
     useEffect(() => () => dragCleanRef.current?.(), []);
 
     const nodes = useMemo(
-        () => selectSessionSubagents(slice.state, sessionId),
-        [slice.state, sessionId],
+        () =>
+            selectSessionSubagents(
+                {
+                    server: {
+                        threads: slice.threads,
+                        threadsBySession: slice.threadsBySession,
+                    },
+                } as ClientState,
+                sessionId,
+            ),
+        [slice.threads, slice.threadsBySession, sessionId],
     );
     const platformNodes = useMemo(() => nodes.filter((n) => n.backingKind === "owned"), [nodes]);
     const nativeNodes = useMemo(() => nodes.filter((n) => n.backingKind === "projected"), [nodes]);

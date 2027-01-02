@@ -7,6 +7,7 @@ import type {
 } from "@portable-devshell/harness-contracts";
 
 import type { ParsedDiffLine } from "../../lib/format.js";
+import { formatFencedQuote } from "../../lib/quote.js";
 
 export const CHECKPOINT_REF_PREFIX = "refs/harness/checkpoints/";
 const VIEWED_STORAGE_KEY = "harness:diff-viewed:v1";
@@ -146,12 +147,11 @@ export function formatReviewCommentsPrompt(comments: readonly DiffComment[]): st
         .map((c) => {
             const loc = `${c.filePath}:${formatLineRangeLabel(c.lineStart, c.lineEnd)}`;
             const side = c.side ? ` (${c.side})` : "";
-            const fence = c.excerpt?.includes("```") ? "````" : "```";
             const excerpt = c.excerpt
-                ? `\n  ${fence}\n${c.excerpt
+                ? `\n${formatFencedQuote(c.excerpt)
                       .split(/\r?\n/u)
                       .map((l) => `  ${l}`)
-                      .join("\n")}\n  ${fence}`
+                      .join("\n")}`
                 : "";
             return `- ${loc}${side} — ${c.body}${excerpt}`;
         })
@@ -184,9 +184,7 @@ export function formatFailedCiFixPrompt(
         checkNames ? `Failed checks: ${checkNames}` : undefined,
         `Workflow run ID: ${runId}${truncNote}`,
         "",
-        "```",
-        logs.trim(),
-        "```",
+        formatFencedQuote(logs.trim(), "", Number.POSITIVE_INFINITY),
         "",
         "Diagnose the root cause from the failed CI log above, implement a clean fix, and run the relevant checks locally to verify.",
     ]

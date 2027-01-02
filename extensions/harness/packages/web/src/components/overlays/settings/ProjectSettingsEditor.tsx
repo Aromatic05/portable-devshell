@@ -14,9 +14,14 @@ import {
     useI18n,
     useRunAction,
 } from "../../../context/HarnessContext.js";
-import { collectDriverModels, type InstanceInfo } from "../../../lib/format.js";
+import {
+    buildApprovalProfileOptions,
+    buildExecutionModeOptions,
+    collectDriverModels,
+    formatCharTokenEstimate,
+    type InstanceInfo,
+} from "../../../lib/format.js";
 import styles from "../../../styles/Overlays.module.css";
-import { ArrowLeftIcon } from "../../ui/Icons.js";
 import {
     Btn,
     ConfirmButton,
@@ -27,9 +32,9 @@ import {
     SelectMenu,
     Switch,
     Tag,
-    Textarea,
 } from "../../ui/Primitives.js";
 import { MemoryPanel } from "./MemoryPanel.js";
+import { SettingsTextEditor } from "./SettingsTextEditor.js";
 
 export type ProjectSubTab = "general" | "instructions" | "memory" | "permissions" | "danger";
 
@@ -306,16 +311,10 @@ export function ProjectSettingsEditor({
                                 <SelectMenu
                                     value={approvalVal}
                                     ariaLabel={t("Default Approval Policy")}
-                                    options={[
-                                        { value: "", label: t("Inherit (Global Default)") },
-                                        {
-                                            value: "workspace-auto",
-                                            label: t("Workspace Auto (Recommended)"),
-                                        },
-                                        { value: "ask", label: t("Ask before actions") },
-                                        { value: "plan", label: t("Plan only (Read-only)") },
-                                        { value: "auto", label: t("Full Access") },
-                                    ]}
+                                    options={buildApprovalProfileOptions(t, {
+                                        includeInherit: true,
+                                        style: "descriptive",
+                                    })}
                                     onChange={(approvalDraft) => setUi({ approvalDraft })}
                                 />
                             </Field>
@@ -338,18 +337,10 @@ export function ProjectSettingsEditor({
                                 <SelectMenu
                                     value={execVal}
                                     ariaLabel={t("Tool Execution Mode")}
-                                    options={[
-                                        { value: "", label: t("Inherit (Global Default)") },
-                                        { value: "local-hybrid", label: t("Hybrid (Default)") },
-                                        {
-                                            value: "devshell-strict",
-                                            label: t("Strict DevShell Sandbox"),
-                                        },
-                                        {
-                                            value: "local-only",
-                                            label: t("Local Only (No DevShell)"),
-                                        },
-                                    ]}
+                                    options={buildExecutionModeOptions(t, {
+                                        includeInherit: true,
+                                        style: "descriptive",
+                                    })}
                                     onChange={(execModeDraft) => setUi({ execModeDraft })}
                                 />
                             </Field>
@@ -380,99 +371,58 @@ export function ProjectSettingsEditor({
 
             {ui.subTab === "instructions" &&
                 (editingInstructions ? (
-                    <div className={styles.editorView}>
-                        <div className={styles.editorHeader}>
-                            <Btn
-                                size="xs"
-                                variant="ghost"
-                                icon={<ArrowLeftIcon size={13} />}
-                                onClick={() => {
-                                    setUi({ instructionsDraft: undefined });
-                                    setEditingInstructions(false);
-                                }}
-                            >
-                                {t("Back")}
-                            </Btn>
-                            <h3 className={styles.editorTitle}>
-                                {t("Edit Project Instructions — {name}", { name: project.name })}
-                            </h3>
-                            <div className={styles.row}>
-                                <Btn
-                                    size="xs"
-                                    variant="ghost"
-                                    onClick={() => {
-                                        setUi({ instructionsDraft: undefined });
-                                        setEditingInstructions(false);
-                                    }}
-                                >
-                                    {t("Cancel")}
-                                </Btn>
-                                <Btn
-                                    size="xs"
-                                    variant="primary"
-                                    onClick={() =>
-                                        void run(async () => {
-                                            await client.projects.update({
-                                                projectId: project.id,
-                                                instructions: instrVal,
-                                            });
-                                            setUi({ instructionsDraft: undefined });
-                                            setEditingInstructions(false);
-                                        }, t("Instructions saved"))
-                                    }
-                                >
-                                    {t("Save Instructions")}
-                                </Btn>
+                    <SettingsTextEditor
+                        title={t("Edit Project Instructions — {name}", { name: project.name })}
+                        banner={t(
+                            "Injected into every agent turn inside {name}. Describe repository architecture, testing rules, or domain conventions.",
+                            { name: project.name },
+                        )}
+                        fieldLabel={t("Project System Instructions (Markdown)")}
+                        fieldHint={t(
+                            "Markdown supported. Applied only to sessions in this project.",
+                        )}
+                        value={instrVal}
+                        placeholder={t(
+                            "Describe architecture constraints, testing rules, or domain conventions...",
+                        )}
+                        tall
+                        saveLabel={t("Save Instructions")}
+                        onChange={(instructionsDraft) => setUi({ instructionsDraft })}
+                        onCancel={() => {
+                            setUi({ instructionsDraft: undefined });
+                            setEditingInstructions(false);
+                        }}
+                        onSave={() =>
+                            void run(async () => {
+                                await client.projects.update({
+                                    projectId: project.id,
+                                    instructions: instrVal,
+                                });
+                                setUi({ instructionsDraft: undefined });
+                                setEditingInstructions(false);
+                            }, t("Instructions saved"))
+                        }
+                        beforeField={
+                            <div className={styles.row} style={{ flexWrap: "wrap" }}>
+                                {SNIPPETS.map(([lbl, body]) => (
+                                    <Btn
+                                        key={lbl}
+                                        size="xs"
+                                        variant="ghost"
+                                        onClick={() =>
+                                            setUi({
+                                                instructionsDraft: instrVal
+                                                    ? `${instrVal}\n${body}`
+                                                    : body,
+                                            })
+                                        }
+                                    >
+                                        +{t(lbl)}
+                                    </Btn>
+                                ))}
                             </div>
-                        </div>
-                        <div className={styles.editorBanner}>
-                            {t(
-                                "Injected into every agent turn inside {name}. Describe repository architecture, testing rules, or domain conventions.",
-                                { name: project.name },
-                            )}
-                        </div>
-                        <div className={styles.row} style={{ flexWrap: "wrap" }}>
-                            {SNIPPETS.map(([lbl, body]) => (
-                                <Btn
-                                    key={lbl}
-                                    size="xs"
-                                    variant="ghost"
-                                    onClick={() =>
-                                        setUi({
-                                            instructionsDraft: instrVal
-                                                ? `${instrVal}\n${body}`
-                                                : body,
-                                        })
-                                    }
-                                >
-                                    +{t(lbl)}
-                                </Btn>
-                            ))}
-                        </div>
-                        <Field
-                            label={t("Project System Instructions (Markdown)")}
-                            hint={t(
-                                "Markdown supported. Applied only to sessions in this project.",
-                            )}
-                        >
-                            <Textarea
-                                className={styles.longTextEditorTall}
-                                value={instrVal}
-                                placeholder={t(
-                                    "Describe architecture constraints, testing rules, or domain conventions...",
-                                )}
-                                onChange={(e) => setUi({ instructionsDraft: e.target.value })}
-                            />
-                        </Field>
-                        <div className="h-between">
-                            <span className={`${styles.muted} h-mono`}>
-                                {t("{chars} chars · ~{tokens} tokens", {
-                                    chars: instrVal.length,
-                                    tokens: Math.ceil(instrVal.length / 4),
-                                })}
-                            </span>
-                        </div>
-                    </div>
+                        }
+                    />
                 ) : (
                     <section className={styles.flatPane}>
                         <div className={styles.flatPaneHead}>
@@ -481,10 +431,7 @@ export function ProjectSettingsEditor({
                                     {t("Project System Instructions (Markdown)")}
                                 </h3>
                                 <span className={`${styles.muted} h-mono`}>
-                                    {t("{chars} chars · ~{tokens} tokens", {
-                                        chars: (project.instructions ?? "").length,
-                                        tokens: Math.ceil((project.instructions ?? "").length / 4),
-                                    })}
+                                    {formatCharTokenEstimate(project.instructions ?? "", t)}
                                 </span>
                             </div>
                             <Btn

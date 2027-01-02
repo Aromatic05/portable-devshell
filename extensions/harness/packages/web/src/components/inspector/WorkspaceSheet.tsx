@@ -18,6 +18,7 @@ import {
 } from "react";
 
 import {
+    shallowEqual,
     useHarnessClient,
     useHarnessSelector,
     useI18n,
@@ -348,33 +349,30 @@ export const WorkspaceSheet = memo(function WorkspaceSheet({
     readonly threadId?: string;
 }) {
     const { client } = useHarnessClient();
-    const { sid, tid, sheet, diffCount } = useHarnessSelector(
+    const { sid, tid, sheetOpen, sheetWide, sheetActiveTab, diffCount } = useHarnessSelector(
         (st) => {
             const resolvedSid = sessionId ?? st.ui.route.sessionId;
+            const sheet = resolvedSid ? selectSessionSheet(st, resolvedSid) : undefined;
             return {
                 sid: resolvedSid,
                 tid:
                     threadId ??
                     (resolvedSid ? st.server.sessions[resolvedSid]?.activeThreadId : undefined),
-                sheet: resolvedSid ? selectSessionSheet(st, resolvedSid) : undefined,
+                sheetOpen: sheet?.open,
+                sheetWide: sheet?.wide,
+                sheetActiveTab: sheet?.activeTab,
                 diffCount: resolvedSid
                     ? selectSessionWorkspace(st, resolvedSid).diff.files.length
                     : 0,
             };
         },
-        (a, b) =>
-            a.sid === b.sid &&
-            a.tid === b.tid &&
-            a.diffCount === b.diffCount &&
-            a.sheet?.open === b.sheet?.open &&
-            a.sheet?.wide === b.sheet?.wide &&
-            a.sheet?.activeTab === b.sheet?.activeTab,
+        shallowEqual,
     );
     const { t } = useI18n();
     const dragCleanRef = useRef<(() => void) | undefined>(undefined);
     useEffect(() => () => dragCleanRef.current?.(), []);
 
-    const activeMode = resolveSheetMode(sheet?.activeTab);
+    const activeMode = resolveSheetMode(sheetActiveTab);
     const [mountedModes, setMountedModes] = useState<readonly SheetMode[]>(() => [activeMode]);
     const [hasPorts, setHasPorts] = useState(false);
     const [isNarrow, setIsNarrow] = useState(() =>
@@ -398,7 +396,7 @@ export const WorkspaceSheet = memo(function WorkspaceSheet({
     }, [activeMode]);
 
     useEffect(() => {
-        if (!sid || !sheet?.open) return undefined;
+        if (!sid || !sheetOpen) return undefined;
         let alive = true;
         void client.workspace
             .listPorts({ sessionId: sid })
@@ -409,9 +407,9 @@ export const WorkspaceSheet = memo(function WorkspaceSheet({
         return () => {
             alive = false;
         };
-    }, [client.workspace, sheet?.open, sid]);
+    }, [client.workspace, sheetOpen, sid]);
 
-    if (!sid || !sheet) return null;
+    if (!sid) return null;
 
     const startDrag = (e: PointerEvent<HTMLDivElement>) => {
         if (e.button !== 0) return;
@@ -493,7 +491,7 @@ export const WorkspaceSheet = memo(function WorkspaceSheet({
                 <div className={s.sheetHeaderActions}>
                     {!isNarrow && (
                         <IconBtn
-                            label={t(sheet.wide ? "Restore sheet width" : "Expand sheet width")}
+                            label={t(sheetWide ? "Restore sheet width" : "Expand sheet width")}
                             onClick={() => client.toggleSheetWide(sid)}
                         >
                             <I.MaximizeIcon size={13} />

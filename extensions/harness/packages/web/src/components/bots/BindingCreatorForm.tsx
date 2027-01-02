@@ -6,80 +6,20 @@ import type {
     ChannelReplyMode,
     DiscoveredChat,
 } from "@portable-devshell/harness-contracts";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 
-import { useHarness, useI18n, useRunAction } from "../../context/HarnessContext.js";
+import { useHarnessClient, useI18n, useRunAction } from "../../context/HarnessContext.js";
 import shell from "../../styles/Shell.module.css";
 import { RefreshIcon } from "../ui/Icons.js";
-import { Btn, Input, SelectMenu, Tag, type SelectMenuOption } from "../ui/Primitives.js";
-
-type BindingPresetId = "group_chat" | "group_readonly" | "group_notify" | "dm_owner";
-
-const PRESETS: readonly {
-    readonly id: BindingPresetId;
-    readonly label: string;
-    readonly chatType: ChannelChatType;
-    readonly replyMode: ChannelReplyMode;
-    readonly inboundEnabled: boolean;
-    readonly outboundEnabled: boolean;
-    readonly policy: BindingPolicy;
-}[] = [
-    {
-        id: "group_chat",
-        label: "Group Chat (0 tools, @mention)",
-        chatType: "group",
-        replyMode: "explicit_only",
-        inboundEnabled: true,
-        outboundEnabled: true,
-        policy: {
-            toolProfile: "none",
-            approvalProfile: "ask",
-            requireMention: true,
-            longMessageMode: "auto",
-            enableGroupContext: true,
-        },
-    },
-    {
-        id: "group_readonly",
-        label: "Dev Q&A Group (read-only)",
-        chatType: "group",
-        replyMode: "explicit_only",
-        inboundEnabled: true,
-        outboundEnabled: true,
-        policy: {
-            toolProfile: "readonly",
-            approvalProfile: "ask",
-            requireMention: true,
-            longMessageMode: "forward",
-            enableGroupContext: true,
-        },
-    },
-    {
-        id: "group_notify",
-        label: "Alert Group (outbound only)",
-        chatType: "group",
-        replyMode: "explicit_only",
-        inboundEnabled: false,
-        outboundEnabled: true,
-        policy: {
-            toolProfile: "none",
-            requireMention: true,
-        },
-    },
-    {
-        id: "dm_owner",
-        label: "Owner Private DM (workspace)",
-        chatType: "dm",
-        replyMode: "explicit_only",
-        inboundEnabled: true,
-        outboundEnabled: true,
-        policy: {
-            toolProfile: "workspace",
-            approvalProfile: "workspace-auto",
-            longMessageMode: "auto",
-        },
-    },
-];
+import { Btn, Input, SelectMenu, type SelectMenuOption } from "../ui/Primitives.js";
+import { ChatIdentityRow } from "./BindingPolicyEditor.js";
+import {
+    BINDING_PRESETS,
+    getReplyModeOptions,
+    sanitizeBindingPolicy,
+    type BindingPresetId,
+} from "./botConfigUtils.js";
+import { useDiscoveredChats } from "./useChannelState.js";
 
 export function BindingCreatorForm({
     fixedBotId,
@@ -96,7 +36,7 @@ export function BindingCreatorForm({
     readonly profiles: readonly BotProfile[];
     readonly onCreated: () => Promise<void> | void;
 }) {
-    const { client } = useHarness();
+    const { client } = useHarnessClient();
     const { t } = useI18n();
     const run = useRunAction();
 
@@ -108,34 +48,17 @@ export function BindingCreatorForm({
     const [replyMode, setReplyMode] = useState<ChannelReplyMode>("explicit_only");
     const [presetId, setPresetId] = useState<BindingPresetId>("dm_owner");
     const [profileId, setProfileId] = useState("");
-    const [discovered, setDiscovered] = useState<readonly DiscoveredChat[]>([]);
-    const [discovering, setDiscovering] = useState(false);
     const [filter, setFilter] = useState("");
 
     const activeBotId = fixedBotId || botId;
     const activeBot = bots.find((b) => b.id === activeBotId);
     const canDiscover = activeBot?.platform === "onebot" || activeBot?.platform === "matrix";
 
-    const loadDiscovered = async (targetBotId: string) => {
-        if (!targetBotId) return;
-        setDiscovering(true);
-        try {
-            const list = await client.channels.discoverChats({ botId: targetBotId });
-            setDiscovered(list);
-        } catch {
-            setDiscovered([]);
-        } finally {
-            setDiscovering(false);
-        }
-    };
-
-    useEffect(() => {
-        if (canDiscover && activeBotId) {
-            void loadDiscovered(activeBotId);
-        } else {
-            setDiscovered([]);
-        }
-    }, [activeBotId, canDiscover]);
+    const {
+        discovered,
+        loading: discovering,
+        reload: reloadDiscovered,
+    } = useDiscoveredChats(activeBotId, canDiscover);
 
     const filteredChats = useMemo(() => {
         const q = filter.trim().toLowerCase();
@@ -150,7 +73,7 @@ export function BindingCreatorForm({
 
     const applyPreset = (id: BindingPresetId) => {
         setPresetId(id);
-        const p = PRESETS.find((x) => x.id === id);
+        const p = BINDING_PRESETS.find((x) => x.id === id);
         if (!p) return;
         setChatType(
             p.chatType === "group" && activeBot?.platform === "matrix" ? "room" : p.chatType,
@@ -169,15 +92,11 @@ export function BindingCreatorForm({
         const targetBot = fixedBotId || botId;
         const targetSession = fixedSessionId || sessionId;
         if (!targetBot || !targetSession || !chatId.trim()) return;
-        const preset = PRESETS.find((p) => p.id === presetId);
-        const rawPolicy: BindingPolicy = preset?.policy ?? {
+        const preset = BINDING_PRESETS.find((p) => p.id === presetId);
+        const rawPolicy: BindingPolicy = preset?.bindingPolicy ?? {
             toolProfile: chatType === "dm" ? "workspace" : "none",
             requireMention: chatType !== "dm",
         };
-        const effectivePolicy: BindingPolicy =
-            activeBot?.platform !== "onebot" && rawPolicy.longMessageMode === "forward"
-                ? { ...rawPolicy, longMessageMode: "auto" }
-                : rawPolicy;
         void run(async () => {
             await client.channels.createBinding({
                 botId: targetBot,
@@ -188,7 +107,7 @@ export function BindingCreatorForm({
                 replyMode,
                 inboundEnabled: preset?.inboundEnabled ?? true,
                 outboundEnabled: preset?.outboundEnabled ?? true,
-                policy: effectivePolicy,
+                policy: sanitizeBindingPolicy(rawPolicy, activeBot?.platform),
                 ...(profileId ? { profileId } : {}),
                 enabled: true,
             });
@@ -209,7 +128,7 @@ export function BindingCreatorForm({
                                 value: b.id,
                                 label: `${b.name} (${b.platform})`,
                             }))}
-                            onChange={(v) => setBotId(v)}
+                            onChange={setBotId}
                         />
                     </div>
                 )}
@@ -218,14 +137,14 @@ export function BindingCreatorForm({
                         <SelectMenu
                             value={sessionId}
                             options={[...sessionChoices]}
-                            onChange={(v) => setSessionId(v)}
+                            onChange={setSessionId}
                         />
                     </div>
                 )}
                 <div className={shell.botsBindSelect}>
                     <SelectMenu
                         value={presetId}
-                        options={PRESETS.map((p) => ({ value: p.id, label: t(p.label) }))}
+                        options={BINDING_PRESETS.map((p) => ({ value: p.id, label: t(p.label) }))}
                         onChange={(v) => applyPreset(v as BindingPresetId)}
                     />
                 </div>
@@ -244,7 +163,7 @@ export function BindingCreatorForm({
                             size="xs"
                             icon={<RefreshIcon size={12} />}
                             disabled={discovering}
-                            onClick={() => void loadDiscovered(activeBotId)}
+                            onClick={() => void reloadDiscovered()}
                         >
                             {t(discovering ? "Loading..." : "Refresh List")}
                         </Btn>
@@ -263,24 +182,12 @@ export function BindingCreatorForm({
                                     onClick={() => pickChat(c)}
                                 >
                                     <div className={shell.botsFlatMain}>
-                                        <div className={shell.botsFlatTitleRow}>
-                                            <Tag variant={c.chatType === "dm" ? "blue" : "amber"}>
-                                                {t(
-                                                    c.chatType === "dm"
-                                                        ? "Private Chat"
-                                                        : c.chatType === "room"
-                                                          ? "Room"
-                                                          : "Group",
-                                                )}
-                                            </Tag>
-                                            <span className={shell.botsFlatTitle}>{c.title}</span>
-                                            {c.memberCount !== undefined && (
-                                                <span className={shell.botsFlatMeta}>
-                                                    {`${c.memberCount}人`}
-                                                </span>
-                                            )}
-                                            {c.encrypted && <Tag variant="emerald">E2EE</Tag>}
-                                        </div>
+                                        <ChatIdentityRow
+                                            chatType={c.chatType}
+                                            title={c.title}
+                                            memberCount={c.memberCount}
+                                            encrypted={c.encrypted}
+                                        />
                                         <span className={`${shell.botsFlatMeta} h-mono`}>
                                             {c.externalChatId}
                                         </span>
@@ -321,14 +228,7 @@ export function BindingCreatorForm({
                 <div className={shell.botsBindSelect}>
                     <SelectMenu
                         value={replyMode}
-                        options={[
-                            { value: "explicit_only", label: t("Explicit tool calls only") },
-                            {
-                                value: "fallback",
-                                label: t("Fallback (auto reply if no channel tool call)"),
-                            },
-                            { value: "auto", label: t("Always auto-reply") },
-                        ]}
+                        options={getReplyModeOptions(t)}
                         onChange={(v) => setReplyMode(v as ChannelReplyMode)}
                     />
                 </div>
@@ -340,7 +240,7 @@ export function BindingCreatorForm({
                                 { value: "", label: t("Default Persona") },
                                 ...profiles.map((p) => ({ value: p.id, label: p.name })),
                             ]}
-                            onChange={(v) => setProfileId(v)}
+                            onChange={setProfileId}
                         />
                     </div>
                 )}

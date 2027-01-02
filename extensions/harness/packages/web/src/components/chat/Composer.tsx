@@ -571,17 +571,13 @@ export function Composer({
         ? (ui.launchDriverId ?? project?.defaults?.driverInstanceId ?? defaultDriver?.id ?? "")
         : (pendingSwitchDriverId ?? threadDriverId ?? defaultDriver?.id ?? "");
     const effDriver = effDriverId ? drivers[effDriverId] : defaultDriver;
-    const effModel = isLaunchpad
-        ? (ui.launchModel ??
-          project?.defaults?.model ??
-          effDriver?.defaultModel ??
-          collectDriverModels(effDriver)[0]?.id ??
-          "")
-        : (pendingSwitchModel ??
-          threadModel ??
-          effDriver?.defaultModel ??
-          collectDriverModels(effDriver)[0]?.id ??
-          "");
+    const effModel =
+        (isLaunchpad
+            ? (ui.launchModel ?? project?.defaults?.model)
+            : (pendingSwitchModel ?? threadModel)) ??
+        effDriver?.defaultModel ??
+        collectDriverModels(effDriver)[0]?.id ??
+        "";
 
     const isOwned = isLaunchpad || threadBackingKind === "owned";
     const isProjectedReadOnly = !isLaunchpad && !threadCanInteract;
@@ -757,21 +753,24 @@ export function Composer({
         }
     };
 
-    const handleReasoning = (effort: ReasoningEffort) => {
-        if (isLaunchpad) patch({ launchReasoning: effort });
+    const updateOption = (
+        launchPatch: Partial<ComposerUiState>,
+        config: {
+            readonly reasoningEffort?: ReasoningEffort;
+            readonly approvalProfile?: ApprovalProfile;
+            readonly executionMode?: ExecutionMode;
+        },
+    ) => {
+        if (isLaunchpad) patch(launchPatch);
         else if (threadId && isOwned)
-            void runAction(() => client.threads.setConfig({ threadId, reasoningEffort: effort }));
+            void runAction(() => client.threads.setConfig({ threadId, ...config }));
     };
-    const handleApproval = (profile: ApprovalProfile) => {
-        if (isLaunchpad) patch({ launchApproval: profile });
-        else if (threadId && isOwned)
-            void runAction(() => client.threads.setConfig({ threadId, approvalProfile: profile }));
-    };
-    const handleExecMode = (execMode: ExecutionMode) => {
-        if (isLaunchpad) patch({ launchExecMode: execMode });
-        else if (threadId && isOwned)
-            void runAction(() => client.threads.setConfig({ threadId, executionMode: execMode }));
-    };
+    const handleReasoning = (reasoningEffort: ReasoningEffort) =>
+        updateOption({ launchReasoning: reasoningEffort }, { reasoningEffort });
+    const handleApproval = (approvalProfile: ApprovalProfile) =>
+        updateOption({ launchApproval: approvalProfile }, { approvalProfile });
+    const handleExecMode = (executionMode: ExecutionMode) =>
+        updateOption({ launchExecMode: executionMode }, { executionMode });
 
     const executeSlash = async (raw: string): Promise<boolean> => {
         const parsed = parseSlashCommand(raw, "web");
@@ -958,48 +957,36 @@ export function Composer({
         if (!canSend) return;
         flushDraftSync(text);
         const trimmed = text.trim();
-        if (isCreateOnSend && onCreateThread) {
+        if (usesLocalDraft) {
+            if (isLaunchpad && trimmed.startsWith("/") && (await executeSlash(trimmed))) return;
             patch({ sending: true });
             try {
                 await runAction(async () => {
-                    const createdThreadId = await onCreateThread();
-                    if (!createdThreadId) return;
+                    let targetThreadId: string | undefined;
+                    if (isCreateOnSend && onCreateThread) {
+                        targetThreadId = await onCreateThread();
+                    } else {
+                        const projectId = project?.id ?? (await client.projects.openScratch()).id;
+                        const created = await client.sessions.create({
+                            projectId,
+                            ...(effDriverId ? { driverInstanceId: effDriverId } : {}),
+                            ...(effModel ? { model: effModel } : {}),
+                            ...(effReasoning ? { reasoningEffort: effReasoning } : {}),
+                            executionMode: effExecMode,
+                            approvalProfile: effApproval,
+                            useWorktree: Boolean(ui.launchWorktree),
+                        });
+                        client.navigate({
+                            view: "chat",
+                            sessionId: created.session.id,
+                            threadId: created.thread.id,
+                        });
+                        targetThreadId = created.thread.id;
+                    }
+                    if (!targetThreadId) return;
                     const atts = ui.launchAttachments;
                     await client.threads.send({
-                        threadId: createdThreadId,
-                        prompt: trimmed,
-                        ...(atts.length > 0 ? { attachments: atts } : {}),
-                    });
-                    patch({ launchText: "", launchAttachments: [] });
-                });
-            } finally {
-                patch({ sending: false });
-            }
-            return;
-        }
-        if (isLaunchpad) {
-            if (trimmed.startsWith("/") && (await executeSlash(trimmed))) return;
-            patch({ sending: true });
-            try {
-                await runAction(async () => {
-                    const projectId = project?.id ?? (await client.projects.openScratch()).id;
-                    const created = await client.sessions.create({
-                        projectId,
-                        ...(effDriverId ? { driverInstanceId: effDriverId } : {}),
-                        ...(effModel ? { model: effModel } : {}),
-                        ...(effReasoning ? { reasoningEffort: effReasoning } : {}),
-                        executionMode: effExecMode,
-                        approvalProfile: effApproval,
-                        useWorktree: Boolean(ui.launchWorktree),
-                    });
-                    const atts = ui.launchAttachments;
-                    client.navigate({
-                        view: "chat",
-                        sessionId: created.session.id,
-                        threadId: created.thread.id,
-                    });
-                    await client.threads.send({
-                        threadId: created.thread.id,
+                        threadId: targetThreadId,
                         prompt: trimmed,
                         ...(atts.length > 0 ? { attachments: atts } : {}),
                     });
@@ -1159,6 +1146,39 @@ export function Composer({
     ]
         .filter(Boolean)
         .join(" ");
+
+    const hasText = text.trim().length > 0;
+    const stopBtn = (
+        <button
+            type="button"
+            className={`${styles.composerSendBtn} ${styles.composerStopBtn}`}
+            aria-label={t("Stop active run")}
+            title={t("Stop active run")}
+            onClick={handleStop}
+        >
+            <StopIcon size={12} />
+        </button>
+    );
+    const sendBtn = (
+        <button
+            type="button"
+            className={styles.composerSendBtn}
+            disabled={!canSend}
+            data-testid="composer-send-btn"
+            aria-label={isRunning ? t("Steer run") : t("Send message")}
+            title={t(
+                isRunning
+                    ? pref === "steer"
+                        ? "Steer active run ({key})"
+                        : "Queue follow-up ({key})"
+                    : "Send message ({key})",
+                { key: sendKey },
+            )}
+            onClick={() => void handleSend(false)}
+        >
+            <ArrowUpIcon size={15} />
+        </button>
+    );
 
     const textareaEl = (
         <textarea
@@ -1342,27 +1362,7 @@ export function Composer({
                                 <PlusIcon size={16} />
                             </IconBtn>
                             {textareaEl}
-                            {isRunning && !text.trim() ? (
-                                <button
-                                    type="button"
-                                    className={`${styles.composerSendBtn} ${styles.composerStopBtn}`}
-                                    aria-label={t("Stop active run")}
-                                    onClick={handleStop}
-                                >
-                                    <StopIcon size={12} />
-                                </button>
-                            ) : (
-                                <button
-                                    type="button"
-                                    className={styles.composerSendBtn}
-                                    disabled={!canSend}
-                                    data-testid="composer-send-btn"
-                                    aria-label={isRunning ? t("Steer run") : t("Send message")}
-                                    onClick={() => void handleSend(false)}
-                                >
-                                    <ArrowUpIcon size={15} />
-                                </button>
-                            )}
+                            {isRunning && !hasText ? stopBtn : sendBtn}
                         </div>
                     ) : (
                         <>
@@ -1439,39 +1439,8 @@ export function Composer({
                                             <span>{stashEntries.length}</span>
                                         </button>
                                     )}
-                                    {isRunning && (
-                                        <button
-                                            type="button"
-                                            className={`${styles.composerSendBtn} ${styles.composerStopBtn}`}
-                                            aria-label={t("Stop active run")}
-                                            title={t("Stop active run")}
-                                            onClick={handleStop}
-                                        >
-                                            <StopIcon size={12} />
-                                        </button>
-                                    )}
-                                    {(!isRunning || text.trim().length > 0) && (
-                                        <button
-                                            type="button"
-                                            className={styles.composerSendBtn}
-                                            disabled={!canSend}
-                                            data-testid="composer-send-btn"
-                                            aria-label={
-                                                isRunning ? t("Steer run") : t("Send message")
-                                            }
-                                            title={t(
-                                                isRunning
-                                                    ? pref === "steer"
-                                                        ? "Steer active run ({key})"
-                                                        : "Queue follow-up ({key})"
-                                                    : "Send message ({key})",
-                                                { key: sendKey },
-                                            )}
-                                            onClick={() => void handleSend(false)}
-                                        >
-                                            <ArrowUpIcon size={15} />
-                                        </button>
-                                    )}
+                                    {isRunning && stopBtn}
+                                    {(!isRunning || hasText) && sendBtn}
                                 </div>
                             </div>
                         </>

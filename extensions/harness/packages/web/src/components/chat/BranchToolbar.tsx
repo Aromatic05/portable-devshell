@@ -1,7 +1,12 @@
 import type { WorktreeInfo } from "@portable-devshell/harness-contracts";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 
-import { useHarness, useHarnessSelector, useI18n } from "../../context/HarnessContext.js";
+import {
+    shallowEqual,
+    useHarness,
+    useHarnessSelector,
+    useI18n,
+} from "../../context/HarnessContext.js";
 import { normalizeInstances, type InstanceInfo } from "../../lib/format.js";
 import styles from "../../styles/Chat.module.css";
 import * as Ic from "../ui/Icons.js";
@@ -58,17 +63,14 @@ export function BranchToolbar({
     popoverPlacement = "top",
 }: BranchToolbarProps) {
     const { client, notify } = useHarness();
-    const { thread, project, cachedGit } = useHarnessSelector(
-        (s) => {
-            const sess = s.server.sessions[sessionId];
-            return {
-                thread: s.server.threads[threadId],
-                project: sess ? s.server.projects[sess.projectId] : undefined,
-                cachedGit: s.ui.workspaceBySession[sessionId]?.diff?.status,
-            };
-        },
-        (a, b) => a.thread === b.thread && a.project === b.project && a.cachedGit === b.cachedGit,
-    );
+    const { thread, project, cachedGit } = useHarnessSelector((s) => {
+        const sess = s.server.sessions[sessionId];
+        return {
+            thread: s.server.threads[threadId],
+            project: sess ? s.server.projects[sess.projectId] : undefined,
+            cachedGit: s.ui.workspaceBySession[sessionId]?.diff?.status,
+        };
+    }, shallowEqual);
     const { t } = useI18n();
 
     const envRef = useRef<HTMLButtonElement | null>(null);

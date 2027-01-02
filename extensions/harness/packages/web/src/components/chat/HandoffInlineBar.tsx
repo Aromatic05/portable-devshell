@@ -2,6 +2,7 @@ import { selectThreadContext } from "@portable-devshell/harness-client-runtime";
 import type { DriverInstanceConfig, DriverKind } from "@portable-devshell/harness-contracts";
 
 import {
+    shallowEqual,
     useHarnessClient,
     useHarnessSelector,
     useI18n,
@@ -53,13 +54,7 @@ export function HandoffInlineBar({ sessionId, threadId, mode = "switch" }: Hando
                 autoHandoff: st.server.settings.autoHandoffOnCacheExpiry,
                 minTokens: st.server.settings.handoffMinTokens,
             }),
-            (a, b) =>
-                a.pendingSwitch === b.pendingSwitch &&
-                a.thread === b.thread &&
-                a.threadContext === b.threadContext &&
-                a.drivers === b.drivers &&
-                a.autoHandoff === b.autoHandoff &&
-                a.minTokens === b.minTokens,
+            shallowEqual,
         );
     const { locale, t } = useI18n();
     const runAction = useRunAction();
