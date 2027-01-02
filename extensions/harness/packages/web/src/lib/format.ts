@@ -498,6 +498,7 @@ export interface ParsedDiffLine {
     readonly newLine?: number;
     readonly content: string;
     readonly commentLine?: number;
+    readonly hunkIndex?: number;
 }
 type SplitCell = { readonly index: number; readonly line: ParsedDiffLine };
 type SplitRow = {
@@ -511,10 +512,12 @@ type ToolDiffLine = { readonly kind: "add" | "del" | "context" | "hunk"; readonl
 export function parseUnifiedPatch(patch: string): ParsedDiffLine[] {
     if (!patch.trim()) return [];
     const out: ParsedDiffLine[] = [];
+    let hunkIdx = 0;
     for (const file of parsePatch(patch)) {
         for (const h of file.hunks) {
             out.push({
                 kind: "hunk",
+                hunkIndex: hunkIdx++,
                 content: `@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`,
             });
             let ol = h.oldStart;

@@ -1,10 +1,24 @@
-import { dirname, isAbsolute, posix, resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { access } from "node:fs/promises";
+import { dirname, isAbsolute, join, posix, resolve } from "node:path";
 
-import type { DevShellPool, ExecCommandResult } from "@portable-devshell/harness-bridge-devshell";
-import type { GitDiffFile, GitStatusSnapshot } from "@portable-devshell/harness-contracts";
+import {
+    formatShellCommand,
+    type DevShellPool,
+    type ExecCommandResult,
+} from "@portable-devshell/harness-bridge-devshell";
+import {
+    compactObject,
+    type FailedCheckLogsResult,
+    type GitConflictOperation,
+    type GitDiffFile,
+    type GitStatusSnapshot,
+    type PrCheckItem,
+} from "@portable-devshell/harness-contracts";
 
 import { truncateUtf8Bytes } from "../../base/index.js";
 import {
+    assertRealPathInside,
     ensureDir,
     mergeTargetEnv,
     readWorkspaceFile,
@@ -32,6 +46,17 @@ const ALLOWED_CLONE_URL_RE =
     /^(?:(?:https?|ssh|git):\/\/[A-Za-z0-9[\]]|file:\/\/|[A-Za-z0-9._-]+@[A-Za-z0-9][A-Za-z0-9._-]*:)/u;
 const MAX_FILE_DIFF_BYTES = 256 * 1024;
 const MAX_TOTAL_DIFF_BYTES = 1024 * 1024;
+const MAX_FAILED_CI_LOG_BYTES = 12 * 1024;
+const CHECK_PASS_STATES = new Set(["SUCCESS", "SKIPPED", "NEUTRAL"]);
+const CHECK_FAIL_STATES = new Set([
+    "FAILURE",
+    "ERROR",
+    "TIMED_OUT",
+    "CANCELLED",
+    "ACTION_REQUIRED",
+    "STARTUP_FAILURE",
+    "STALE",
+]);
 
 function hasControlChars(value: string): boolean {
     for (let i = 0; i < value.length; i += 1) {
@@ -150,18 +175,29 @@ export async function runGit(
     pool: DevShellPool,
     target: WorkspaceTarget,
     args: readonly string[],
-    options: WorkspaceCallOptions & { readonly cwd?: string; readonly allowFailure?: boolean } = {},
+    options: WorkspaceCallOptions & {
+        readonly cwd?: string;
+        readonly allowFailure?: boolean;
+        readonly stdin?: string;
+    } = {},
 ): Promise<ExecCommandResult> {
-    const res = await pool.execCommand(
-        toExecTarget(target),
-        ["git", "-c", "core.quotepath=false", ...args],
-        {
-            cwd: options.cwd ?? target.path,
-            env: buildGitEnv(target, options.env),
-            signal: options.signal,
-            timeoutMs: options.timeoutMs,
-        },
-    );
+    const isLocal = pool.isLocalInstance(target.instance);
+    const fullArgs = ["git", "-c", "core.quotepath=false", ...args];
+    const cmd: string | readonly string[] =
+        !isLocal && options.stdin !== undefined
+            ? (() => {
+                  const delim = `__HARNESS_STDIN_${randomUUID().replace(/-/gu, "")}__`;
+                  const b64 = Buffer.from(options.stdin, "utf8").toString("base64");
+                  return `set -o pipefail; base64 -d <<'${delim}' | ${formatShellCommand(fullArgs)}\n${b64}\n${delim}\n`;
+              })()
+            : fullArgs;
+    const res = await pool.execCommand(toExecTarget(target), cmd, {
+        cwd: options.cwd ?? target.path,
+        env: buildGitEnv(target, options.env),
+        signal: options.signal,
+        timeoutMs: options.timeoutMs,
+        ...(isLocal && options.stdin !== undefined ? { stdin: options.stdin } : {}),
+    });
     if (!options.allowFailure && res.exitCode !== 0) {
         const msg =
             res.stderr.trim() || res.stdout.trim() || `git exited with code ${res.exitCode}`;
@@ -170,7 +206,7 @@ export async function runGit(
     return res;
 }
 
-async function getRepoPrefix(
+export async function getRepoPrefix(
     pool: DevShellPool,
     target: WorkspaceTarget,
     options: WorkspaceCallOptions,
@@ -180,6 +216,69 @@ async function getRepoPrefix(
         allowFailure: true,
     });
     return res.exitCode === 0 ? res.stdout.trim().replace(/^\/+/u, "") : "";
+}
+
+const CONFLICT_MARKERS: readonly (readonly [string, GitConflictOperation])[] = [
+    ["rebase-merge", "rebase"],
+    ["rebase-apply", "rebase"],
+    ["MERGE_HEAD", "merge"],
+    ["CHERRY_PICK_HEAD", "cherry-pick"],
+];
+
+export async function detectConflictOperation(
+    pool: DevShellPool,
+    target: WorkspaceTarget,
+    options: WorkspaceCallOptions = {},
+): Promise<GitConflictOperation | undefined> {
+    if (pool.isLocalInstance(target.instance)) {
+        const gitDirRes = await runGit(pool, target, ["rev-parse", "--git-dir"], {
+            ...options,
+            allowFailure: true,
+        });
+        const rawDir = gitDirRes.exitCode === 0 ? gitDirRes.stdout.trim() : "";
+        if (!rawDir) return undefined;
+        const absGitDir = isAbsolute(rawDir) ? rawDir : resolve(target.path, rawDir);
+        const hits = await Promise.all(
+            CONFLICT_MARKERS.map(([name]) =>
+                access(join(absGitDir, name)).then(
+                    () => true,
+                    () => false,
+                ),
+            ),
+        );
+        return CONFLICT_MARKERS.find((_, i) => hits[i])?.[1];
+    }
+
+    const res = await pool.execCommand(
+        toExecTarget(target),
+        'd=$(git rev-parse --git-dir 2>/dev/null) || exit 0; if [ -d "$d/rebase-merge" ] || [ -d "$d/rebase-apply" ]; then echo rebase; elif [ -f "$d/MERGE_HEAD" ]; then echo merge; elif [ -f "$d/CHERRY_PICK_HEAD" ]; then echo cherry-pick; fi',
+        {
+            cwd: target.path,
+            env: buildGitEnv(target, options.env),
+            signal: options.signal,
+            timeoutMs: options.timeoutMs ?? 10_000,
+        },
+    );
+    const op = res.stdout.trim();
+    return op === "rebase" || op === "merge" || op === "cherry-pick" ? op : undefined;
+}
+
+export async function runGitConflictAction(
+    pool: DevShellPool,
+    target: WorkspaceTarget,
+    action: "continue" | "abort",
+    options: WorkspaceCallOptions = {},
+): Promise<{ readonly operation: GitConflictOperation }> {
+    const operation = await detectConflictOperation(pool, target, options);
+    if (!operation) {
+        throw new Error("No active merge, rebase, or cherry-pick in progress.");
+    }
+    const flag = action === "continue" ? "--continue" : "--abort";
+    await runGit(pool, target, [operation, flag], {
+        ...options,
+        env: { GIT_EDITOR: "true", ...(options.env ?? {}) },
+    });
+    return { operation };
 }
 
 function stripRepoPrefix(repoRelPath: string, prefix: string): string | undefined {
@@ -211,15 +310,20 @@ export async function getGitStatus(
         return { isRepo: false, files: [] };
     }
 
-    const [prefix, statusRes, unstagedStatRes, stagedStatRes] = await Promise.all([
-        getRepoPrefix(pool, target, options),
-        runGit(pool, target, ["status", "--porcelain=v1", "-b", "-uall", "-z"], options),
-        runGit(pool, target, ["diff", "--numstat", "--", "."], { ...options, allowFailure: true }),
-        runGit(pool, target, ["diff", "--cached", "--numstat", "--", "."], {
-            ...options,
-            allowFailure: true,
-        }),
-    ]);
+    const [prefix, statusRes, unstagedStatRes, stagedStatRes, conflictOperation] =
+        await Promise.all([
+            getRepoPrefix(pool, target, options),
+            runGit(pool, target, ["status", "--porcelain=v1", "-b", "-uall", "-z"], options),
+            runGit(pool, target, ["diff", "--numstat", "--", "."], {
+                ...options,
+                allowFailure: true,
+            }),
+            runGit(pool, target, ["diff", "--cached", "--numstat", "--", "."], {
+                ...options,
+                allowFailure: true,
+            }),
+            detectConflictOperation(pool, target, options),
+        ]);
 
     const unstagedStats = stripMapPrefix(parseNumstat(unstagedStatRes.stdout), prefix);
     const stagedStats = stripMapPrefix(parseNumstat(stagedStatRes.stdout), prefix);
@@ -295,11 +399,12 @@ export async function getGitStatus(
         ...(upstream !== undefined ? { upstream } : {}),
         ...(ahead !== undefined ? { ahead } : {}),
         ...(behind !== undefined ? { behind } : {}),
+        ...(conflictOperation ? { conflictOperation } : {}),
         files,
     };
 }
 
-function buildUntrackedDiff(
+export function buildUntrackedDiff(
     relPath: string,
     content: string,
 ): {
@@ -425,6 +530,50 @@ export async function collectGitDiffSet(
     return files;
 }
 
+export async function collectUntrackedDiffFiles(
+    pool: DevShellPool,
+    target: WorkspaceTarget,
+    pathArgs: readonly string[],
+    options: WorkspaceCallOptions,
+    skipPaths?: ReadonlySet<string>,
+): Promise<GitDiffFile[]> {
+    const untrackedRes = await runGit(
+        pool,
+        target,
+        ["ls-files", "--others", "--exclude-standard", "-z", ...pathArgs],
+        { ...options, allowFailure: true },
+    );
+    const untrackedFiles: GitDiffFile[] = [];
+    for (const relPath of untrackedRes.stdout.split("\0").filter(Boolean)) {
+        if (skipPaths?.has(relPath)) continue;
+        const readRes = await readWorkspaceFile(pool, target, relPath, {
+            ...options,
+            maxBytes: MAX_FILE_DIFF_BYTES,
+        }).catch(() => undefined);
+        if (!readRes) {
+            untrackedFiles.push({
+                path: relPath,
+                status: "untracked",
+                staged: false,
+                additions: 0,
+                deletions: 0,
+            });
+            continue;
+        }
+        const synth = buildUntrackedDiff(relPath, readRes.content);
+        untrackedFiles.push({
+            path: relPath,
+            status: "untracked",
+            staged: false,
+            additions: synth.additions,
+            deletions: 0,
+            patch: synth.patch,
+            ...(readRes.truncated ? { truncated: true } : {}),
+        });
+    }
+    return untrackedFiles;
+}
+
 export async function getGitDiff(
     pool: DevShellPool,
     target: WorkspaceTarget,
@@ -468,7 +617,7 @@ export async function getGitDiff(
     }
 
     // Default "working" mode: staged + unstaged + synthesized untracked file diffs
-    const [stagedFiles, unstagedFiles, untrackedRes] = await Promise.all([
+    const [stagedFiles, unstagedFiles, untrackedFiles] = await Promise.all([
         collectGitDiffSet(
             pool,
             target,
@@ -479,40 +628,8 @@ export async function getGitDiff(
             options,
         ),
         collectGitDiffSet(pool, target, commonArgs, pathArgs, false, prefix, options),
-        runGit(pool, target, ["ls-files", "--others", "--exclude-standard", "-z", ...pathArgs], {
-            ...options,
-            allowFailure: true,
-        }),
+        collectUntrackedDiffFiles(pool, target, pathArgs, options),
     ]);
-
-    const untrackedFiles: GitDiffFile[] = [];
-    const untrackedPaths = untrackedRes.stdout.split("\0").filter(Boolean);
-    for (const relPath of untrackedPaths) {
-        const readRes = await readWorkspaceFile(pool, target, relPath, {
-            ...options,
-            maxBytes: MAX_FILE_DIFF_BYTES,
-        }).catch(() => undefined);
-        if (!readRes) {
-            untrackedFiles.push({
-                path: relPath,
-                status: "untracked",
-                staged: false,
-                additions: 0,
-                deletions: 0,
-            });
-            continue;
-        }
-        const synth = buildUntrackedDiff(relPath, readRes.content);
-        untrackedFiles.push({
-            path: relPath,
-            status: "untracked",
-            staged: false,
-            additions: synth.additions,
-            deletions: 0,
-            patch: synth.patch,
-            ...(readRes.truncated ? { truncated: true } : {}),
-        });
-    }
 
     return applyDiffCaps([...stagedFiles, ...unstagedFiles, ...untrackedFiles]);
 }
@@ -589,6 +706,188 @@ export async function discardGitChanges(
 
     await runGit(pool, target, ["clean", "-fd", "--", ...safePaths], options);
     return { discarded: safePaths };
+}
+
+const HUNK_HEADER_COUNTS_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u;
+const SYMLINK_MODE_RE =
+    /^(?:(?:old|new)(?: file)? mode|deleted file mode)\s+120\d{3}\b|^index\s+\S+\s+120\d{3}\b/u;
+const BINARY_PATCH_RE = /^(?:GIT binary patch|Binary files )\b/u;
+const GIT_C_ESCAPES: Readonly<Record<string, number>> = {
+    a: 7,
+    b: 8,
+    t: 9,
+    n: 10,
+    v: 11,
+    f: 12,
+    r: 13,
+    '"': 34,
+    "\\": 92,
+};
+
+function parseQuotedGitToken(raw: string): { readonly value: string; readonly rest: string } {
+    const bytes: number[] = [];
+    for (let i = 1; i < raw.length; i += 1) {
+        const ch = raw[i]!;
+        if (ch === '"')
+            return { value: Buffer.from(bytes).toString("utf8"), rest: raw.slice(i + 1) };
+        if (ch === "\\") {
+            const oct = raw.slice(i + 1, i + 4);
+            if (/^[0-7]{3}$/u.test(oct)) {
+                bytes.push(Number.parseInt(oct, 8));
+                i += 3;
+            } else {
+                const esc = raw[i + 1] !== undefined ? GIT_C_ESCAPES[raw[i + 1]!] : undefined;
+                if (esc === undefined)
+                    throw new Error("Invalid patch: unsupported escape sequence.");
+                bytes.push(esc);
+                i += 1;
+            }
+            continue;
+        }
+        for (const b of Buffer.from(ch, "utf8")) bytes.push(b);
+    }
+    throw new Error("Invalid patch: unterminated quoted path.");
+}
+
+function unquotePatchPath(raw: string, stripTimestamp: boolean): string {
+    if (!raw.startsWith('"')) return stripTimestamp ? raw.replace(/\t.*$/u, "") : raw;
+    const { value, rest } = parseQuotedGitToken(raw);
+    if (rest && (!stripTimestamp || !rest.startsWith("\t"))) {
+        throw new Error("Invalid patch: unexpected trailing characters after quoted path.");
+    }
+    return value;
+}
+
+function parseDiffGitLinePaths(body: string): readonly [string, string] {
+    if (body.startsWith('"')) {
+        const first = parseQuotedGitToken(body);
+        if (!first.rest.startsWith(" "))
+            throw new Error("Invalid patch: malformed diff --git header.");
+        return [first.value, unquotePatchPath(first.rest.slice(1), false)];
+    }
+    const m = /^(a\/.+?) (b\/.+|"b\/.+")$/u.exec(body);
+    if (!m) throw new Error("Invalid patch: malformed diff --git header.");
+    return [m[1]!, unquotePatchPath(m[2]!, false)];
+}
+
+function parsePatchForApply(
+    patch: string,
+    repoPrefix = "",
+): { readonly patch: string; readonly paths: readonly string[] } {
+    if (typeof patch !== "string" || !patch.trim()) {
+        throw new Error("Invalid patch: must be a non-empty unified diff.");
+    }
+    if (Buffer.byteLength(patch, "utf8") > MAX_TOTAL_DIFF_BYTES) {
+        throw new Error("Invalid patch: exceeds maximum allowed patch size.");
+    }
+    const normalized = patch.endsWith("\n") ? patch : `${patch}\n`;
+    const lines = normalized.replace(/\r\n/gu, "\n").split("\n");
+    if (lines.at(-1) === "") lines.pop();
+
+    const touched = new Set<string>();
+    const checkPath = (rawPath: string, expectedPrefix?: "a/" | "b/"): void => {
+        if (expectedPrefix && !rawPath.startsWith(expectedPrefix)) {
+            throw new Error(
+                `Invalid patch: path "${rawPath}" must use "${expectedPrefix}" prefix.`,
+            );
+        }
+        const validRepoPath = validateRelativeRepoPath(
+            expectedPrefix ? rawPath.slice(expectedPrefix.length) : rawPath,
+        );
+        if (repoPrefix && !validRepoPath.startsWith(repoPrefix)) {
+            throw new Error(
+                `Invalid patch: path "${validRepoPath}" is outside workspace prefix "${repoPrefix}".`,
+            );
+        }
+        touched.add(
+            repoPrefix
+                ? validateRelativeRepoPath(validRepoPath.slice(repoPrefix.length))
+                : validRepoPath,
+        );
+    };
+
+    let hunkCount = 0;
+    let oldLeft = 0;
+    let newLeft = 0;
+    for (const line of lines) {
+        if (oldLeft > 0 || newLeft > 0) {
+            if (line.startsWith("\\")) continue;
+            if (line.startsWith(" ")) {
+                oldLeft -= 1;
+                newLeft -= 1;
+            } else if (line.startsWith("-")) oldLeft -= 1;
+            else if (line.startsWith("+")) newLeft -= 1;
+            else throw new Error("Invalid patch: hunk line count mismatch.");
+            if (oldLeft < 0 || newLeft < 0)
+                throw new Error("Invalid patch: hunk line count mismatch.");
+            continue;
+        }
+        const hunkMatch = HUNK_HEADER_COUNTS_RE.exec(line);
+        if (hunkMatch) {
+            oldLeft = hunkMatch[2] === undefined ? 1 : Number(hunkMatch[2]);
+            newLeft = hunkMatch[4] === undefined ? 1 : Number(hunkMatch[4]);
+            hunkCount += 1;
+        } else if (SYMLINK_MODE_RE.test(line) || BINARY_PATCH_RE.test(line)) {
+            throw new Error("Invalid patch: binary and symlink patches are not supported.");
+        } else if (line.startsWith("diff --git ")) {
+            const [aPath, bPath] = parseDiffGitLinePaths(line.slice("diff --git ".length));
+            checkPath(aPath, "a/");
+            checkPath(bPath, "b/");
+        } else if (line.startsWith("--- ") || line.startsWith("+++ ")) {
+            const raw = unquotePatchPath(line.slice(4), true);
+            if (raw !== "/dev/null") checkPath(raw, line.startsWith("--- ") ? "a/" : "b/");
+        } else {
+            const rc = /^(?:rename|copy) (?:from|to) (.+)$/u.exec(line);
+            if (rc) checkPath(unquotePatchPath(rc[1]!, false));
+        }
+    }
+
+    if (oldLeft !== 0 || newLeft !== 0) throw new Error("Invalid patch: hunk line count mismatch.");
+    if (hunkCount === 0) throw new Error("Invalid patch: missing unified diff hunk header.");
+    if (touched.size === 0) throw new Error("Invalid patch: missing file path header.");
+    return { patch: normalized, paths: [...touched] };
+}
+
+export function validatePatchForApply(patch: string, repoPrefix = ""): string {
+    return parsePatchForApply(patch, repoPrefix).patch;
+}
+
+export async function applyGitPatch(
+    pool: DevShellPool,
+    target: WorkspaceTarget,
+    patch: string,
+    options: WorkspaceCallOptions & { readonly cached?: boolean; readonly reverse?: boolean } = {},
+): Promise<void> {
+    const prefix = await getRepoPrefix(pool, target, options);
+    const { patch: safePatch, paths } = parsePatchForApply(patch, prefix);
+    if (pool.isLocalInstance(target.instance)) {
+        for (const relPath of paths) {
+            const absPath = resolveTargetPath(true, target.path, relPath);
+            await assertRealPathInside(target.path, absPath, true);
+        }
+    }
+    const args = [
+        "apply",
+        "--unidiff-zero",
+        "--whitespace=nowarn",
+        ...(options.cached ? ["--cached"] : []),
+        ...(options.reverse ? ["--reverse"] : []),
+    ];
+    await runGit(pool, target, args, { ...options, stdin: safePatch });
+}
+
+export async function hasGitUpstream(
+    pool: DevShellPool,
+    target: WorkspaceTarget,
+    options: WorkspaceCallOptions = {},
+): Promise<boolean> {
+    const res = await runGit(
+        pool,
+        target,
+        ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+        { ...options, allowFailure: true },
+    );
+    return res.exitCode === 0 && res.stdout.trim().length > 0;
 }
 
 export async function stageGitFiles(
@@ -807,6 +1106,68 @@ export async function cloneGitRepo(
     return { path: destPath };
 }
 
+function isSafeHttpUrl(raw: string): boolean {
+    try {
+        const u = new URL(raw);
+        return u.protocol === "https:" || u.protocol === "http:";
+    } catch {
+        return false;
+    }
+}
+
+export function validatePrRef(prRef: string | number): string {
+    if (typeof prRef === "number") {
+        if (!Number.isInteger(prRef) || prRef < 1) {
+            throw new Error(`Invalid prRef "${prRef}": expected a positive integer.`);
+        }
+        return String(prRef);
+    }
+    const trimmed = prRef.trim();
+    if (!trimmed) throw new Error("Invalid prRef: must not be empty.");
+    if (trimmed.startsWith("-") || hasControlChars(trimmed) || /\s/u.test(trimmed)) {
+        throw new Error(`Invalid prRef "${prRef}".`);
+    }
+    if (/^[1-9]\d*$/u.test(trimmed)) return trimmed;
+    if (/^https?:\/\//iu.test(trimmed)) {
+        if (!isSafeHttpUrl(trimmed)) throw new Error(`Invalid PR URL "${prRef}".`);
+        return trimmed;
+    }
+    return validateGitRef("prRef", trimmed);
+}
+
+async function runGh(
+    pool: DevShellPool,
+    target: WorkspaceTarget,
+    args: readonly string[],
+    options: WorkspaceCallOptions & {
+        readonly allowFailure?: boolean;
+        readonly defaultTimeoutMs?: number;
+    } = {},
+): Promise<ExecCommandResult> {
+    let res: ExecCommandResult;
+    try {
+        res = await pool.execCommand(toExecTarget(target), ["gh", ...args], {
+            cwd: target.path,
+            env: buildGitEnv(target, options.env),
+            signal: options.signal,
+            timeoutMs: options.timeoutMs ?? options.defaultTimeoutMs ?? 30_000,
+        });
+    } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+            throw new Error("GitHub CLI (gh) is not installed or not available in PATH.");
+        }
+        throw err;
+    }
+    if (res.exitCode === 127 || /gh:.*not found|command not found/iu.test(res.stderr)) {
+        throw new Error("GitHub CLI (gh) is not installed or not available in PATH.");
+    }
+    if (!options.allowFailure && res.exitCode !== 0) {
+        const msg = res.stderr.trim() || res.stdout.trim() || `exit ${res.exitCode}`;
+        throw new Error(`gh ${args.slice(0, 2).join(" ")} failed: ${msg}`);
+    }
+    return res;
+}
+
 export async function createPullRequest(
     pool: DevShellPool,
     target: WorkspaceTarget,
@@ -818,42 +1179,76 @@ export async function createPullRequest(
         draft?: boolean;
     },
 ): Promise<PrStatusResult> {
+    const safeBase = input.base?.trim() ? validateGitRef("baseBranch", input.base) : undefined;
+    const safeHead = input.head?.trim() ? validateGitRef("headBranch", input.head) : undefined;
     const args = [
-        "gh",
         "pr",
         "create",
-        "--title",
-        input.title,
-        "--body",
-        input.body ?? "",
-        ...(input.base ? ["--base", input.base] : []),
-        ...(input.head ? ["--head", input.head] : []),
+        `--title=${input.title}`,
+        `--body=${input.body ?? ""}`,
+        ...(safeBase ? ["--base", safeBase] : []),
+        ...(safeHead ? ["--head", safeHead] : []),
         ...(input.draft ? ["--draft"] : []),
     ];
-    const createRes = await pool.execCommand(toExecTarget(target), args, {
-        cwd: target.path,
-        env: buildGitEnv(target, input.env),
-        signal: input.signal,
-        timeoutMs: input.timeoutMs ?? 60_000,
-    });
-    if (createRes.exitCode !== 0) {
-        throw new Error(
-            `gh pr create failed: ${createRes.stderr.trim() || createRes.stdout.trim() || `exit ${createRes.exitCode}`}`,
-        );
-    }
+    const createRes = await runGh(pool, target, args, { ...input, defaultTimeoutMs: 60_000 });
     const prUrl = createRes.stdout.trim().split(/\r?\n/u).pop()?.trim();
-    const status = await getPullRequestStatus(pool, target, prUrl || undefined, input);
+    const safePrUrl = prUrl && isSafeHttpUrl(prUrl) ? prUrl : undefined;
+    const status = await getPullRequestStatus(pool, target, safePrUrl, input);
     if (status) return status;
-    const numMatch = prUrl?.match(/\/pull\/(\d+)/u);
-    return {
+    const numMatch = safePrUrl?.match(/\/pull\/(\d+)/u);
+    return compactObject({
         number: numMatch ? Number(numMatch[1]) : 0,
-        url: prUrl ?? "",
+        url: safePrUrl ?? "",
         title: input.title,
-        state: "open",
-        ...(input.draft ? { isDraft: true } : {}),
-        ...(input.head ? { headBranch: input.head } : {}),
-        ...(input.base ? { baseBranch: input.base } : {}),
-    };
+        state: "open" as const,
+        isDraft: input.draft || undefined,
+        headBranch: safeHead,
+        baseBranch: safeBase,
+    }) as PrStatusResult;
+}
+
+export function parsePrChecks(raw: unknown): PrCheckItem[] {
+    if (!Array.isArray(raw)) return [];
+    const checks: PrCheckItem[] = [];
+    for (const item of raw) {
+        if (!item || typeof item !== "object") continue;
+        const rec = item as Record<string, unknown>;
+        const name =
+            (typeof rec.name === "string" && rec.name.trim()) ||
+            (typeof rec.context === "string" && rec.context.trim()) ||
+            "";
+        if (!name) continue;
+        const rawUrl =
+            (typeof rec.detailsUrl === "string" && rec.detailsUrl.trim()) ||
+            (typeof rec.targetUrl === "string" && rec.targetUrl.trim()) ||
+            undefined;
+        const detailsUrl = rawUrl && isSafeHttpUrl(rawUrl) ? rawUrl : undefined;
+        const runId = detailsUrl ? /\/actions\/runs\/(\d+)/u.exec(detailsUrl)?.[1] : undefined;
+        const conclusion =
+            (typeof rec.conclusion === "string" && rec.conclusion.trim()) ||
+            (typeof rec.state === "string" && rec.state.trim()) ||
+            undefined;
+        const upper = conclusion?.toUpperCase() ?? "";
+        const status: PrCheckItem["status"] = CHECK_PASS_STATES.has(upper)
+            ? "pass"
+            : CHECK_FAIL_STATES.has(upper)
+              ? "fail"
+              : "pending";
+        checks.push(compactObject({ name, status, conclusion, detailsUrl, runId }) as PrCheckItem);
+    }
+    return checks;
+}
+
+export function truncateUtf8Tail(
+    text: string,
+    maxBytes: number,
+): { readonly text: string; readonly truncated: boolean } {
+    const buf = Buffer.from(text, "utf8");
+    if (buf.byteLength <= maxBytes) return { text, truncated: false };
+    let start = buf.byteLength - maxBytes;
+    // Advance past any UTF-8 continuation bytes (10xxxxxx) so we never split a multi-byte char.
+    while (start < buf.byteLength && (buf[start]! & 0xc0) === 0x80) start += 1;
+    return { text: buf.subarray(start).toString("utf8"), truncated: true };
 }
 
 export async function getPullRequestStatus(
@@ -862,20 +1257,16 @@ export async function getPullRequestStatus(
     prRef?: string | number,
     options: WorkspaceCallOptions = {},
 ): Promise<PrStatusResult | null> {
+    const safePrRef =
+        prRef !== undefined && String(prRef).trim().length > 0 ? validatePrRef(prRef) : undefined;
     const args = [
-        "gh",
         "pr",
         "view",
-        ...(prRef !== undefined && String(prRef).trim().length > 0 ? [String(prRef).trim()] : []),
+        ...(safePrRef ? [safePrRef] : []),
         "--json",
-        "number,url,title,state,isDraft,mergeable,headRefName,baseRefName,reviewDecision",
+        "number,url,title,state,isDraft,mergeable,headRefName,baseRefName,reviewDecision,statusCheckRollup",
     ];
-    const res = await pool.execCommand(toExecTarget(target), args, {
-        cwd: target.path,
-        env: buildGitEnv(target, options.env),
-        signal: options.signal,
-        timeoutMs: options.timeoutMs ?? 30_000,
-    });
+    const res = await runGh(pool, target, args, { ...options, allowFailure: true });
     if (res.exitCode !== 0) {
         if (
             /no pull requests found|could not resolve to a PullRequest/iu.test(
@@ -888,29 +1279,90 @@ export async function getPullRequestStatus(
             `gh pr view failed: ${res.stderr.trim() || res.stdout.trim() || `exit ${res.exitCode}`}`,
         );
     }
-    const parsed = JSON.parse(res.stdout) as Record<string, unknown>;
+    let parsed: Record<string, unknown>;
+    try {
+        parsed = JSON.parse(res.stdout) as Record<string, unknown>;
+    } catch {
+        throw new Error("gh pr view returned invalid JSON.");
+    }
     const rawState = String(parsed.state ?? "OPEN").toUpperCase();
     const state: PrStatusResult["state"] =
         rawState === "MERGED" ? "merged" : rawState === "CLOSED" ? "closed" : "open";
-    return {
+    const checks = parsePrChecks(parsed.statusCheckRollup);
+    const nonEmpty = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+    return compactObject({
         number: Number(parsed.number ?? 0),
         url: String(parsed.url ?? ""),
         title: String(parsed.title ?? ""),
         state,
-        ...(typeof parsed.isDraft === "boolean" ? { isDraft: parsed.isDraft } : {}),
-        ...(typeof parsed.mergeable === "string" && parsed.mergeable
-            ? { mergeable: parsed.mergeable }
-            : {}),
-        ...(typeof parsed.headRefName === "string" && parsed.headRefName
-            ? { headBranch: parsed.headRefName }
-            : {}),
-        ...(typeof parsed.baseRefName === "string" && parsed.baseRefName
-            ? { baseBranch: parsed.baseRefName }
-            : {}),
-        ...(typeof parsed.reviewDecision === "string" && parsed.reviewDecision
-            ? { reviewDecision: parsed.reviewDecision }
-            : {}),
-    };
+        isDraft: typeof parsed.isDraft === "boolean" ? parsed.isDraft : undefined,
+        mergeable: nonEmpty(parsed.mergeable),
+        headBranch: nonEmpty(parsed.headRefName),
+        baseBranch: nonEmpty(parsed.baseRefName),
+        reviewDecision: nonEmpty(parsed.reviewDecision),
+        checks: checks.length > 0 ? checks : undefined,
+    }) as PrStatusResult;
+}
+
+export async function getFailedCheckLogs(
+    pool: DevShellPool,
+    target: WorkspaceTarget,
+    input: { readonly runId?: string; readonly prNumber?: number } = {},
+    options: WorkspaceCallOptions = {},
+): Promise<FailedCheckLogsResult> {
+    if (input.prNumber !== undefined && (!Number.isInteger(input.prNumber) || input.prNumber < 1)) {
+        throw new Error(`Invalid prNumber "${input.prNumber}": expected a positive integer.`);
+    }
+    let runId = input.runId?.trim();
+    if (runId && !/^[1-9]\d*$/u.test(runId)) {
+        throw new Error(`Invalid runId "${input.runId}": expected a positive workflow run ID.`);
+    }
+    if (!runId) {
+        const pr = await getPullRequestStatus(pool, target, input.prNumber, options);
+        runId = pr?.checks?.find((c) => c.status === "fail" && c.runId)?.runId;
+        if (!runId) {
+            let safeBranch: string | undefined;
+            if (pr?.headBranch) {
+                try {
+                    safeBranch = validateGitRef("branch", pr.headBranch);
+                } catch {
+                    /* ignore */
+                }
+            }
+            const listRes = await runGh(
+                pool,
+                target,
+                [
+                    "run",
+                    "list",
+                    "--status",
+                    "failure",
+                    "--limit",
+                    "1",
+                    ...(safeBranch ? ["--branch", safeBranch] : []),
+                    "--json",
+                    "databaseId",
+                ],
+                { ...options, allowFailure: true, defaultTimeoutMs: 20_000 },
+            );
+            if (listRes.exitCode === 0) {
+                try {
+                    const dbId = (
+                        JSON.parse(listRes.stdout || "[]") as { databaseId?: number }[]
+                    )[0]?.databaseId;
+                    if (typeof dbId === "number" && Number.isInteger(dbId) && dbId > 0)
+                        runId = String(dbId);
+                } catch {
+                    /* ignore malformed JSON */
+                }
+            }
+        }
+    }
+    if (!runId) throw new Error("No failed CI workflow run found.");
+    const res = await runGh(pool, target, ["run", "view", runId, "--log-failed"], options);
+    const raw = res.stdout.trim() ? res.stdout : res.stderr;
+    const capped = truncateUtf8Tail(raw, MAX_FAILED_CI_LOG_BYTES);
+    return { runId, logs: capped.text, truncated: capped.truncated };
 }
 
 export function parseBranchHeader(header: string): {

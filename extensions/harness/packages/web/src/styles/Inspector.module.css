@@ -296,6 +296,83 @@
     color: var(--accent-blue-text);
     background: var(--accent-blue-soft);
 }
+.diffHunkRow {
+    justify-content: space-between;
+    align-items: center;
+}
+.diffSplitHunkBar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.diffLineSelected {
+    background: var(--accent-blue-soft);
+    box-shadow: inset 2px 0 0 var(--accent-blue);
+}
+.commentExcerpt {
+    margin: 0;
+    padding: 5px 8px;
+    max-height: 112px;
+    overflow: auto;
+    border-radius: var(--radius-xs);
+    background: var(--bg-code);
+    border: 1px solid var(--border-hairline);
+    font: 11px/1.45 var(--font-mono);
+    color: var(--text-secondary);
+    white-space: pre;
+}
+.viewedToggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 6px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-hairline);
+    font: 11px var(--font-sans);
+    color: var(--text-muted);
+    cursor: pointer;
+    user-select: none;
+}
+.viewedToggle input {
+    margin: 0;
+    accent-color: var(--accent-emerald);
+    cursor: pointer;
+}
+.viewedToggleOn {
+    color: var(--accent-emerald-text);
+    border-color: var(--accent-emerald-border);
+    background: var(--accent-emerald-soft);
+}
+.conflictBanner {
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--accent-rose-border);
+    background: var(--accent-rose-soft);
+    color: var(--accent-rose-text);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    flex-shrink: 0;
+}
+.prChecksBar {
+    margin-top: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.prCheckPills {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+.prCheckLink {
+    text-decoration: none;
+}
 .diffSplitTable {
     width: 100%;
     border-collapse: collapse;

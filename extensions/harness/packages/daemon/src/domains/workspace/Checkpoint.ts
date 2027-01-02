@@ -6,7 +6,14 @@ import type { DevShellPool } from "@portable-devshell/harness-bridge-devshell";
 import type { CheckpointInfo } from "@portable-devshell/harness-contracts";
 
 import { toExecTarget } from "./Files.js";
-import { applyDiffCaps, collectGitDiffSet, runGit, validateGitRef } from "./Git.js";
+import {
+    applyDiffCaps,
+    collectGitDiffSet,
+    collectUntrackedDiffFiles,
+    getRepoPrefix,
+    runGit,
+    validateGitRef,
+} from "./Git.js";
 import type { GitDiffResult, WorkspaceCallOptions, WorkspaceTarget } from "./Types.js";
 
 const CHECKPOINT_REF_ROOT = "refs/harness/checkpoints";
@@ -225,27 +232,34 @@ export async function diffWorkspaceCheckpoints(
     pool: DevShellPool,
     target: WorkspaceTarget,
     fromRef: string,
-    toRef: string,
-    options: WorkspaceCallOptions = {},
+    toRef?: string,
+    options: WorkspaceCallOptions & { readonly ignoreWhitespace?: boolean } = {},
 ): Promise<GitDiffResult> {
     const safeFrom = validateCheckpointRef(fromRef);
-    const safeTo = validateCheckpointRef(toRef);
+    const safeTo = toRef?.trim() ? validateCheckpointRef(toRef) : undefined;
+    const prefix = await getRepoPrefix(pool, target, options);
+    const baseArgs = [
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        ...(options.ignoreWhitespace ? ["-w"] : []),
+        safeFrom,
+        ...(safeTo ? [safeTo] : []),
+    ];
     const files = await collectGitDiffSet(
         pool,
         target,
-        [
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-            safeFrom,
-            safeTo,
-        ],
-        [],
+        baseArgs,
+        ["--", "."],
         false,
-        "",
+        prefix,
         options,
     );
+    if (!safeTo) {
+        const seen = new Set(files.map((f) => f.path));
+        files.push(...(await collectUntrackedDiffFiles(pool, target, ["--", "."], options, seen)));
+    }
     return applyDiffCaps(files);
 }

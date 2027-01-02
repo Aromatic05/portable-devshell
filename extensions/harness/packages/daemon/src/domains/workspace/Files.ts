@@ -80,7 +80,7 @@ export function resolveTargetPath(isLocal: boolean, root: string, targetPath?: s
     return candidate;
 }
 
-async function assertRealPathInside(
+export async function assertRealPathInside(
     absRoot: string,
     absPath: string,
     allowMissingLeaf = false,

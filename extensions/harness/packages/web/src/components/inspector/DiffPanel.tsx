@@ -4,13 +4,15 @@ import type {
     DiffComment,
     GitDiffFile,
     LinkedPr,
+    PrCheckItem,
+    StackedGitActionKind,
 } from "@portable-devshell/harness-contracts";
 import {
-    Fragment,
     memo,
     useCallback,
     useEffect,
     useMemo,
+    useRef,
     useState,
     type KeyboardEvent,
     type ReactNode,
@@ -23,13 +25,7 @@ import {
     useI18n,
     useRunAction,
 } from "../../context/HarnessContext.js";
-import {
-    buildSplitDiffRows,
-    formatRelativeTime,
-    parseUnifiedPatch,
-    type ParsedDiffLine,
-} from "../../lib/format.js";
-import { highlightCodeHtml, sanitizeHtml } from "../../lib/markdown.js";
+import { formatRelativeTime } from "../../lib/format.js";
 import s from "../../styles/Inspector.module.css";
 import * as I from "../ui/Icons.js";
 import {
@@ -46,8 +42,19 @@ import {
     type BadgeVariant,
     type SelectMenuOption,
 } from "../ui/Primitives.js";
-
-const MAX_INITIAL_DIFF_LINES = 400;
+import { GitConflictBanner, PrChecksBar, StackedCommitControls } from "./DiffBanners.js";
+import { DiffFileBody, type CommentTarget, type DiffDragState } from "./DiffFileBody.js";
+import {
+    computeFilePatchHash,
+    formatConflictResolvePrompt,
+    formatFailedCiFixPrompt,
+    formatLineRangeLabel,
+    formatReviewCommentsPrompt,
+    isCheckpointRef,
+    isSafeHttpUrl,
+    loadViewedMap,
+    saveViewedMap,
+} from "./DiffUtils.js";
 
 const DIFF_STATUS_BADGE: Readonly<Record<GitDiffFile["status"], readonly [string, BadgeVariant]>> =
     {
@@ -57,28 +64,6 @@ const DIFF_STATUS_BADGE: Readonly<Record<GitDiffFile["status"], readonly [string
         deleted: ["D", "rose"],
         renamed: ["R", "blue"],
     };
-
-const DIFF_EXT: Readonly<Record<string, string>> = Object.fromEntries(
-    "ts,tsx:typescript|js,jsx:javascript|json:json|css:css|html,xml:xml|md:markdown|py:python|rs:rust|go:go|sh:bash|yml,yaml:yaml|toml:ini|sql:sql|c:c|cpp:cpp|java:java"
-        .split("|")
-        .flatMap((g) => {
-            const [exts, lang] = g.split(":");
-            return exts!.split(",").map((e) => [e, lang!]);
-        }),
-);
-
-function detectDiffLang(path: string): string | undefined {
-    const dot = path.lastIndexOf(".");
-    return dot > 0 ? DIFF_EXT[path.slice(dot + 1).toLowerCase()] : undefined;
-}
-
-function diffLineHtml(line: ParsedDiffLine, lang?: string): string {
-    const pfx =
-        line.kind === "add" || line.kind === "del" || line.kind === "context"
-            ? (line.content[0] ?? "")
-            : "";
-    return `${pfx}${highlightCodeHtml(pfx ? line.content.slice(1) : line.content, lang)}`;
-}
 
 function DiffSection({
     title,
@@ -115,16 +100,15 @@ function DiffSection({
 interface DiffViewState {
     readonly mode: "unified" | "split";
     readonly baseRef: string;
+    readonly toRef?: string;
     readonly ignoreWs: boolean;
     readonly wrap: boolean;
+    readonly stackedAction: StackedGitActionKind;
     readonly collapsed: Readonly<Record<string, boolean>>;
     readonly expandedFull: Readonly<Record<string, boolean>>;
+    readonly viewed: Readonly<Record<string, string>>;
     readonly busy?: string;
-    readonly target?: {
-        readonly filePath: string;
-        readonly line: number;
-        readonly side?: "old" | "new";
-    };
+    readonly target?: CommentTarget;
     readonly editId?: string;
     readonly editBody: string;
     readonly sendToAgent: boolean;
@@ -134,6 +118,7 @@ interface DiffViewState {
 interface DiffExtrasState {
     readonly branches: readonly string[];
     readonly prs: readonly LinkedPr[];
+    readonly prChecks: Readonly<Record<string, readonly PrCheckItem[]>>;
     readonly cps: readonly CheckpointInfo[];
     readonly prTitle: string;
     readonly prDraft: boolean;
@@ -144,6 +129,7 @@ interface DiffExtrasState {
 const INIT_EXTRAS: DiffExtrasState = {
     branches: [],
     prs: [],
+    prChecks: {},
     cps: [],
     prTitle: "",
     prDraft: false,
@@ -162,10 +148,9 @@ export const DiffPanel = memo(function DiffPanel({
     readonly visible?: boolean;
 }) {
     const { client } = useHarnessClient();
-    const { proj, tid, diffUi, diffLayout, diffIgnoreWs, wordWrap } = useHarnessSelector((st) => {
+    const { tid, diffUi, diffLayout, diffIgnoreWs, wordWrap } = useHarnessSelector((st) => {
         const sess = st.server.sessions[sessionId];
         return {
-            proj: sess ? st.server.projects[sess.projectId] : undefined,
             tid: threadId ?? sess?.activeThreadId,
             diffUi: selectSessionWorkspace(st, sessionId).diff,
             diffLayout: st.server.settings.diffLayout,
@@ -181,13 +166,17 @@ export const DiffPanel = memo(function DiffPanel({
         baseRef: "",
         ignoreWs: Boolean(diffIgnoreWs),
         wrap: wordWrap !== false,
+        stackedAction: "commit",
         collapsed: {},
         expandedFull: {},
+        viewed: loadViewedMap(sessionId),
         editBody: "",
         sendToAgent: true,
         sec: { prs: false, cp: false },
     }));
     const [ex, setEx] = useState<DiffExtrasState>(INIT_EXTRAS);
+    const dragRef = useRef<DiffDragState | null>(null);
+    const refreshSeqRef = useRef(0);
 
     const pView = useCallback((p: Partial<DiffViewState>) => setView((v) => ({ ...v, ...p })), []);
     const pEx = useCallback((p: Partial<DiffExtrasState>) => setEx((x) => ({ ...x, ...p })), []);
@@ -198,59 +187,90 @@ export const DiffPanel = memo(function DiffPanel({
     const flipSec = (k: keyof DiffViewState["sec"]) =>
         setView((v) => ({ ...v, sec: { ...v.sec, [k]: !v.sec[k] } }));
 
+    useEffect(() => {
+        setEx(INIT_EXTRAS);
+        pView({ viewed: loadViewedMap(sessionId), target: undefined });
+    }, [pView, sessionId]);
+
+    useEffect(() => {
+        const stopDrag = () => {
+            dragRef.current = null;
+        };
+        window.addEventListener("mouseup", stopDrag);
+        window.addEventListener("blur", stopDrag);
+        return () => {
+            window.removeEventListener("mouseup", stopDrag);
+            window.removeEventListener("blur", stopDrag);
+        };
+    }, []);
+
     const tgt = useMemo(() => ({ sessionId, ...(tid ? { threadId: tid } : {}) }), [sessionId, tid]);
 
     const refresh = useCallback(async () => {
+        const seq = ++refreshSeqRef.current;
         pView({ busy: "loading" });
         try {
+            const isCpBase = isCheckpointRef(view.baseRef);
+            const wsOpt = view.ignoreWs ? { ignoreWhitespace: true } : {};
             const diffReq = {
                 ...tgt,
-                ...(view.baseRef ? { baseRef: view.baseRef } : {}),
-                ...(view.ignoreWs ? { ignoreWhitespace: true } : {}),
+                ...wsOpt,
+                ...(view.baseRef && !isCpBase ? { baseRef: view.baseRef } : {}),
             };
-            const workingReq = view.baseRef
-                ? diffReq
-                : ({ ...diffReq, mode: "working" } as typeof diffReq);
+            const diffPromise = isCpBase
+                ? client.workspace
+                      .diffCheckpoints({
+                          ...tgt,
+                          fromRef: view.baseRef,
+                          ...(view.toRef ? { toRef: view.toRef } : {}),
+                          ...wsOpt,
+                      })
+                      .catch(() => [] as GitDiffFile[])
+                : client.workspace
+                      .gitDiff(view.baseRef ? diffReq : { ...diffReq, mode: "working" })
+                      .catch(() => [] as GitDiffFile[]);
             const [status, rawFiles, comments, branches, prs, cps] = await Promise.all([
                 client.workspace.gitStatus(tgt).catch(() => undefined),
-                client.workspace.gitDiff(workingReq).catch(() => [] as GitDiffFile[]),
+                diffPromise,
                 client.review.listComments({ sessionId }).catch(() => [] as DiffComment[]),
                 client.workspace.gitBranches(tgt).catch(() => [] as string[]),
                 client.review.listPrs({ sessionId }).catch(() => [] as LinkedPr[]),
                 client.workspace.listCheckpoints({ sessionId }).catch(() => [] as CheckpointInfo[]),
             ]);
+            if (seq !== refreshSeqRef.current) return;
             const files: GitDiffFile[] = [...rawFiles];
             if (!view.baseRef && status?.isRepo) {
                 const seen = new Set(files.map((f) => `${f.path}:${f.staged ? "s" : "u"}`));
-                const hasStagedInStatus = status.files.some((f) => f.staged);
-                const hasStagedInDiff = files.some((f) => f.staged);
-                if (hasStagedInStatus && !hasStagedInDiff) {
+                if (status.files.some((f) => f.staged) && !files.some((f) => f.staged)) {
                     const stagedFiles = await client.workspace
                         .gitDiff({ ...diffReq, staged: true })
                         .catch(() => [] as GitDiffFile[]);
+                    if (seq !== refreshSeqRef.current) return;
                     for (const sf of stagedFiles) {
-                        const normalized: GitDiffFile = sf.staged ? sf : { ...sf, staged: true };
-                        const k = `${normalized.path}:s`;
+                        const k = `${sf.path}:s`;
                         if (!seen.has(k)) {
                             seen.add(k);
-                            files.push(normalized);
+                            files.push(sf.staged ? sf : { ...sf, staged: true });
                         }
                     }
                 }
+                const conflictedSet = new Set(
+                    status.files.filter((f) => f.conflicted).map((f) => f.path),
+                );
+                for (let i = 0; i < files.length; i += 1) {
+                    if (conflictedSet.has(files[i]!.path) && !files[i]!.conflicted) {
+                        files[i] = { ...files[i]!, conflicted: true };
+                    }
+                }
                 for (const sf of status.files) {
-                    if (sf.status === "untracked" && !seen.has(`${sf.path}:u`)) {
+                    if ((sf.status === "untracked" || sf.conflicted) && !seen.has(`${sf.path}:u`)) {
                         seen.add(`${sf.path}:u`);
-                        files.push({
-                            path: sf.path,
-                            status: "untracked",
-                            staged: false,
-                            additions: sf.additions,
-                            deletions: sf.deletions,
-                        });
+                        files.push({ ...sf, staged: false });
                     }
                 }
                 files.sort(
                     (a, b) =>
+                        Number(Boolean(b.conflicted)) - Number(Boolean(a.conflicted)) ||
                         Number(Boolean(b.staged)) - Number(Boolean(a.staged)) ||
                         a.path.localeCompare(b.path),
                 );
@@ -258,13 +278,41 @@ export const DiffPanel = memo(function DiffPanel({
             pDiff({ ...(status ? { status } : {}), files, comments });
             pEx({ branches, prs, cps });
         } finally {
-            setView((v) => (v.busy === "loading" ? { ...v, busy: undefined } : v));
+            if (seq === refreshSeqRef.current) {
+                setView((v) => (v.busy === "loading" ? { ...v, busy: undefined } : v));
+            }
         }
-    }, [client, pDiff, pEx, pView, proj, sessionId, tgt, view.baseRef, view.ignoreWs]);
+    }, [client, pDiff, pEx, pView, sessionId, tgt, view.baseRef, view.ignoreWs, view.toRef]);
 
     useEffect(() => {
         if (visible) void refresh();
     }, [visible, refresh]);
+
+    // Auto-fetch CI checks for open PRs when the Pull Requests section is expanded.
+    useEffect(() => {
+        if (!visible || !view.sec.prs || !ex.prs.length) return;
+        const missing = ex.prs.filter((pr) => pr.state === "open" && !ex.prChecks[pr.id]);
+        if (!missing.length) return;
+        let cancelled = false;
+        void Promise.all(
+            missing.map(async (pr) => {
+                const res = await client.workspace
+                    .getPrChecks({ ...tgt, prRef: pr.number ?? pr.url })
+                    .catch(() => undefined);
+                return res ? ([pr.id, res.checks] as const) : undefined;
+            }),
+        ).then((pairs) => {
+            if (cancelled) return;
+            const patch: Record<string, readonly PrCheckItem[]> = {};
+            for (const pair of pairs) if (pair) patch[pair[0]] = pair[1];
+            if (Object.keys(patch).length > 0) {
+                setEx((x) => ({ ...x, prChecks: { ...x.prChecks, ...patch } }));
+            }
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [client, ex.prChecks, ex.prs, tgt, view.sec.prs, visible]);
 
     const busy = async <T,>(tag: string, fn: () => Promise<T>, msg?: string) => {
         pView({ busy: tag });
@@ -278,6 +326,12 @@ export const DiffPanel = memo(function DiffPanel({
     const { status, files, comments } = diffUi;
     const stagedCount = files.filter((f) => f.staged).length;
     const openComments = comments.filter((c) => !c.resolved);
+    const conflictedPaths = useMemo(() => {
+        const set = new Set<string>();
+        for (const f of status?.files ?? []) if (f.conflicted) set.add(f.path);
+        for (const f of files) if (f.conflicted) set.add(f.path);
+        return Array.from(set).sort((a, b) => a.localeCompare(b));
+    }, [files, status?.files]);
 
     const branchOpts = useMemo<readonly SelectMenuOption[]>(() => {
         const set = new Set(ex.branches);
@@ -291,6 +345,26 @@ export const DiffPanel = memo(function DiffPanel({
             }));
     }, [ex.branches, status?.branch, t]);
 
+    const cpOpts = useMemo<readonly SelectMenuOption[]>(
+        () =>
+            ex.cps.map((cp, idx) => {
+                const label =
+                    cp.message ||
+                    (cp.turnId
+                        ? t("Turn {id}", { id: cp.turnId.slice(0, 8) })
+                        : cp.ref.split("/").pop() || cp.ref);
+                const when = formatRelativeTime(cp.createdAt);
+                return {
+                    value: cp.ref,
+                    label: `${t("Checkpoint")}: ${label}`,
+                    description: when
+                        ? `${when}${idx === 0 ? ` · ${t("latest")}` : ""}`
+                        : t("Checkpoint"),
+                };
+            }),
+        [ex.cps, t],
+    );
+
     const baseOpts = useMemo<readonly SelectMenuOption[]>(
         () => [
             {
@@ -298,89 +372,97 @@ export const DiffPanel = memo(function DiffPanel({
                 label: t("Working tree (HEAD)"),
                 description: t("Uncommitted local changes"),
             },
+            ...cpOpts,
             ...branchOpts,
         ],
-        [branchOpts, t],
+        [branchOpts, cpOpts, t],
     );
 
-    const switchBranch = async (branch: string) => {
-        if (
-            branch &&
-            branch !== status?.branch &&
-            (await busy("br", () => client.workspace.gitSwitchBranch({ ...tgt, branch })))?.ok
-        )
-            void refresh();
+    const selectedCpIdx = isCheckpointRef(view.baseRef)
+        ? ex.cps.findIndex((cp) => cp.ref === view.baseRef)
+        : -1;
+    const nextNewerCp = selectedCpIdx > 0 ? ex.cps[selectedCpIdx - 1] : undefined;
+
+    const runRefresh = async (
+        tag: string,
+        fn: () => Promise<{ readonly ok?: boolean; readonly restored?: boolean }>,
+        msg?: string,
+    ) => {
+        const res = await busy(tag, fn, msg);
+        if (res?.ok || res?.restored) void refresh();
     };
-    const stage = async (paths?: readonly string[]) => {
-        const msg = paths ? undefined : t("Staged all changes.");
-        if (
-            (
-                await busy(
-                    "st",
-                    () => client.workspace.gitStage({ ...tgt, ...(paths ? { paths } : {}) }),
-                    msg,
-                )
-            )?.ok
-        )
-            void refresh();
-    };
-    const unstage = async (paths?: readonly string[]) => {
-        const msg = paths ? undefined : t("Unstaged all changes.");
-        if (
-            (
-                await busy(
-                    "st",
-                    () => client.workspace.gitUnstage({ ...tgt, ...(paths ? { paths } : {}) }),
-                    msg,
-                )
-            )?.ok
-        )
-            void refresh();
-    };
-    const discard = async (path: string) => {
-        if (
-            (
-                await busy(
-                    "dc",
-                    () => client.workspace.gitDiscard({ ...tgt, paths: [path] }),
-                    t("Discarded changes."),
-                )
-            )?.ok
-        )
-            void refresh();
-    };
+    const stage = (paths?: readonly string[]) =>
+        runRefresh(
+            "st",
+            () => client.workspace.gitStage({ ...tgt, ...(paths ? { paths } : {}) }),
+            paths ? undefined : t("Staged all changes."),
+        );
+    const unstage = (paths?: readonly string[]) =>
+        runRefresh(
+            "st",
+            () => client.workspace.gitUnstage({ ...tgt, ...(paths ? { paths } : {}) }),
+            paths ? undefined : t("Unstaged all changes."),
+        );
     const genMsg = async () => {
         const res = await busy("gen", () =>
             client.workspace.generateCommitMessage({ ...tgt, staged: stagedCount > 0 }),
         );
         if (res?.message) pDiff({ commitMsg: res.message });
     };
-    const commit = async () => {
+    const runStacked = async () => {
         const message = diffUi.commitMsg.trim();
-        if (!message) return;
-        if (
-            (
-                await busy(
-                    "cm",
-                    () => client.workspace.gitCommit({ ...tgt, message }),
-                    t("Changes committed."),
-                )
-            )?.sha
-        ) {
+        const action = view.stackedAction;
+        const toastMsg = t(
+            action === "commit_push_pr"
+                ? "Committed, pushed, and created PR."
+                : action === "commit_push"
+                  ? "Committed and pushed changes."
+                  : "Changes committed.",
+        );
+        const res = await busy(
+            "cm",
+            () =>
+                client.workspace.runStackedGitAction({
+                    ...tgt,
+                    action,
+                    ...(message ? { message } : {}),
+                    ...(stagedCount === 0 && files.length > 0 ? { stageAll: true } : {}),
+                }),
+            toastMsg,
+        );
+        if (res?.commitSha) {
             pDiff({ commitMsg: "" });
+            if (res.pr) {
+                setEx((x) => ({
+                    ...x,
+                    prs: [res.pr!, ...x.prs.filter((p) => p.id !== res.pr!.id)],
+                    ...(res.pr!.checks
+                        ? { prChecks: { ...x.prChecks, [res.pr!.id]: res.pr!.checks } }
+                        : {}),
+                }));
+                setView((v) => ({ ...v, sec: { ...v.sec, prs: true } }));
+            }
             void refresh();
         }
     };
-    const push = async () => {
-        if (
-            (await busy("ps", () => client.workspace.gitPush(tgt), t("Pushed changes to remote.")))
-                ?.ok
-        )
-            void refresh();
+
+    const toggleViewed = (file: GitDiffFile, fileKey: string, patchHash: string) => {
+        setView((v) => {
+            const currentlyViewed = v.viewed[file.path] === patchHash;
+            const nextViewed = { ...v.viewed };
+            if (currentlyViewed) delete nextViewed[file.path];
+            else nextViewed[file.path] = patchHash;
+            saveViewedMap(sessionId, nextViewed);
+            return {
+                ...v,
+                viewed: nextViewed,
+                collapsed: { ...v.collapsed, [fileKey]: !currentlyViewed },
+            };
+        });
     };
 
-    const addComment = async (filePath: string, line: number, side?: "old" | "new") => {
-        const body = (diffUi.commentDraftByFile[filePath] ?? "").trim();
+    const addComment = async (target: CommentTarget) => {
+        const body = (diffUi.commentDraftByFile[target.filePath] ?? "").trim();
         if (!body) return;
         const msg = view.sendToAgent ? t("Sent review comments to agent") : undefined;
         const created = await busy(
@@ -388,9 +470,11 @@ export const DiffPanel = memo(function DiffPanel({
             () =>
                 client.review.addComment({
                     sessionId,
-                    filePath,
-                    lineStart: line,
-                    ...(side ? { side } : {}),
+                    filePath: target.filePath,
+                    lineStart: target.lineStart,
+                    ...(target.lineEnd > target.lineStart ? { lineEnd: target.lineEnd } : {}),
+                    side: target.side,
+                    ...(target.excerpt ? { excerpt: target.excerpt } : {}),
                     body,
                     sendToAgent: view.sendToAgent,
                 }),
@@ -399,7 +483,7 @@ export const DiffPanel = memo(function DiffPanel({
         if (created) {
             pDiff({
                 comments: [...comments, created],
-                commentDraftByFile: { ...diffUi.commentDraftByFile, [filePath]: "" },
+                commentDraftByFile: { ...diffUi.commentDraftByFile, [target.filePath]: "" },
             });
             pView({ target: undefined });
         }
@@ -426,9 +510,7 @@ export const DiffPanel = memo(function DiffPanel({
     };
     const sendReview = async () => {
         if (!tid || !openComments.length) return;
-        const prompt = openComments
-            .map((c) => `- ${c.filePath}:${c.lineStart} — ${c.body}`)
-            .join("\n");
+        const prompt = formatReviewCommentsPrompt(openComments);
         await busy(
             "rev",
             () => client.threads.send({ threadId: tid, prompt }),
@@ -465,7 +547,36 @@ export const DiffPanel = memo(function DiffPanel({
             () => client.workspace.getPrStatus({ sessionId, prRef: pr.number ?? pr.url }),
             t("PR status refreshed"),
         );
-        if (upd) pEx({ prs: ex.prs.map((x) => (x.id === pr.id ? upd : x)) });
+        if (upd) {
+            setEx((x) => ({
+                ...x,
+                prs: x.prs.map((p) => (p.id === pr.id ? upd : p)),
+                ...(upd.checks ? { prChecks: { ...x.prChecks, [pr.id]: upd.checks } } : {}),
+            }));
+        }
+    };
+    const fixFailedCi = async (pr: LinkedPr, failedChecks: readonly PrCheckItem[]) => {
+        if (!tid) return;
+        const runId = failedChecks.find((c) => c.runId)?.runId;
+        await busy(
+            `ci:${pr.id}`,
+            async () => {
+                const logRes = await client.workspace.getFailedCheckLogs({
+                    ...tgt,
+                    ...(runId ? { runId } : {}),
+                    ...(pr.number ? { prNumber: pr.number } : {}),
+                });
+                const prompt = formatFailedCiFixPrompt(
+                    pr,
+                    failedChecks,
+                    logRes.runId,
+                    logRes.logs,
+                    logRes.truncated,
+                );
+                await client.threads.send({ threadId: tid, prompt });
+            },
+            t("Sent failed CI log to agent."),
+        );
     };
     const unlinkPr = async (prId: string) => {
         if ((await busy("pr", () => client.review.unlinkPr({ prId }), t("PR unlinked")))?.deleted)
@@ -480,25 +591,13 @@ export const DiffPanel = memo(function DiffPanel({
         );
         if (cp) pEx({ cpNote: "", cps: [cp, ...ex.cps] });
     };
-    const restoreCp = async (ref: string) => {
-        if (
-            (
-                await busy(
-                    "cp",
-                    () => client.workspace.restoreCheckpoint({ sessionId, ref }),
-                    t("Restored checkpoint {ref}", { ref }),
-                )
-            )?.restored
-        )
-            void refresh();
-    };
 
     const renderComment = (c: DiffComment) => (
         <div key={c.id} className={s.commentBox}>
             <div className={s.rowBetween}>
                 <div className={s.rowLeft}>
                     <Tag variant="blue" mono>
-                        {t("Line {n}", { n: c.lineStart })}
+                        {t("Line {n}", { n: formatLineRangeLabel(c.lineStart, c.lineEnd) })}
                     </Tag>
                     {c.resolved && <Tag variant="emerald">{t("resolved")}</Tag>}
                 </div>
@@ -520,6 +619,7 @@ export const DiffPanel = memo(function DiffPanel({
                     />
                 </div>
             </div>
+            {c.excerpt && <pre className={s.commentExcerpt}>{c.excerpt}</pre>}
             {view.editId === c.id ? (
                 <div className={s.colGap4}>
                     <Textarea
@@ -545,14 +645,16 @@ export const DiffPanel = memo(function DiffPanel({
         </div>
     );
 
-    const renderComposer = (filePath: string, line: number, side?: "old" | "new") => {
-        const draft = diffUi.commentDraftByFile[filePath] ?? "";
+    const renderComposer = (target: CommentTarget) => {
+        const draft = diffUi.commentDraftByFile[target.filePath] ?? "";
         const setDraft = (val: string) =>
-            pDiff({ commentDraftByFile: { ...diffUi.commentDraftByFile, [filePath]: val } });
+            pDiff({
+                commentDraftByFile: { ...diffUi.commentDraftByFile, [target.filePath]: val },
+            });
         const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
             if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                 e.preventDefault();
-                void addComment(filePath, line, side);
+                void addComment(target);
             } else if (e.key === "Escape") {
                 e.preventDefault();
                 e.stopPropagation();
@@ -563,11 +665,15 @@ export const DiffPanel = memo(function DiffPanel({
             <div className={s.commentBox} data-testid="diff-comment-composer">
                 <div className={s.metaLine}>
                     <span>{t("Review comment on")}</span>
-                    <span className={s.mono}>{filePath}</span>
+                    <span className={s.mono}>{target.filePath}</span>
                     <Tag variant="blue" mono>
-                        {t("Line {n}", { n: line })}
+                        {t("Line {n}", {
+                            n: formatLineRangeLabel(target.lineStart, target.lineEnd),
+                        })}
                     </Tag>
+                    <span className={s.muted105}>{t("Shift+click or drag lines for range")}</span>
                 </div>
+                {target.excerpt && <pre className={s.commentExcerpt}>{target.excerpt}</pre>}
                 <Textarea
                     autoFocus
                     value={draft}
@@ -589,7 +695,7 @@ export const DiffPanel = memo(function DiffPanel({
                             size="xs"
                             variant="primary"
                             disabled={!draft.trim()}
-                            onClick={() => void addComment(filePath, line, side)}
+                            onClick={() => void addComment(target)}
                         >
                             {t("Submit")}
                         </Btn>
@@ -599,224 +705,29 @@ export const DiffPanel = memo(function DiffPanel({
         );
     };
 
+    const selectTarget = useCallback(
+        (next: CommentTarget) =>
+            setView((v) =>
+                v.target?.filePath === next.filePath &&
+                v.target.side === next.side &&
+                v.target.lineStart === next.lineStart &&
+                v.target.lineEnd === next.lineEnd &&
+                v.target.anchorLine === next.anchorLine
+                    ? v
+                    : { ...v, target: next },
+            ),
+        [],
+    );
+
     const renderFile = (file: GitDiffFile, fileIdx: number) => {
         const fileKey = `${file.path}:${file.staged ? "s" : "u"}`;
-        const isCol = view.collapsed[fileKey] ?? (files.length > 3 && fileIdx > 0);
+        const patchHash = computeFilePatchHash(file);
+        const isViewed = view.viewed[file.path] === patchHash;
+        const isCol = view.collapsed[fileKey] ?? (isViewed || (files.length > 3 && fileIdx > 0));
         const fileCmts = comments.filter((c) => c.filePath === file.path);
         const toggleCol = () => pView({ collapsed: { ...view.collapsed, [fileKey]: !isCol } });
-        const toggleStage = () => void (file.staged ? unstage([file.path]) : stage([file.path]));
         const [statusCode, statusVariant] = DIFF_STATUS_BADGE[file.status] ?? ["M", "neutral"];
 
-        const shown = new Set<string>();
-        let body: ReactNode = null;
-        if (!isCol) {
-            const lang = detectDiffLang(file.path);
-            const parsedAll = file.patch ? parseUnifiedPatch(file.patch) : [];
-            const isCapped =
-                !view.expandedFull[fileKey] && parsedAll.length > MAX_INITIAL_DIFF_LINES;
-            const parsed = isCapped ? parsedAll.slice(0, MAX_INITIAL_DIFF_LINES) : parsedAll;
-            const byLineSide = new Map<string, DiffComment[]>();
-            for (const c of fileCmts) {
-                const k = `${c.lineStart}:${c.side ?? "new"}`;
-                byLineSide.set(k, [...(byLineSide.get(k) ?? []), c]);
-            }
-            const openCmt = (line: number, side: "old" | "new") => {
-                pView({ target: { filePath: file.path, line, side } });
-            };
-            const wrapSt = view.wrap
-                ? undefined
-                : ({ whiteSpace: "pre", wordBreak: "normal" } as const);
-            const showAllBtn = isCapped ? (
-                <div className={s.emptyPanelState} style={{ padding: "8px 12px" }}>
-                    <Btn
-                        size="xs"
-                        variant="secondary"
-                        onClick={() =>
-                            pView({ expandedFull: { ...view.expandedFull, [fileKey]: true } })
-                        }
-                    >
-                        {t("Show all ({count})", { count: parsedAll.length })}
-                    </Btn>
-                </div>
-            ) : null;
-
-            body = !parsed.length ? (
-                <div className={s.emptyPanelState} style={{ padding: 12 }}>
-                    {t("Patch preview unavailable (+{add} -{del}).", {
-                        add: file.additions,
-                        del: file.deletions,
-                    })}
-                </div>
-            ) : view.mode === "split" ? (
-                <div className={s.diffLines}>
-                    <table className={s.diffSplitTable}>
-                        <colgroup>
-                            <col style={{ width: 38 }} />
-                            <col />
-                            <col style={{ width: 38 }} />
-                            <col />
-                        </colgroup>
-                        <tbody>
-                            {buildSplitDiffRows(parsed).map((row, idx) => {
-                                if (row.kind !== "pair")
-                                    return (
-                                        <tr key={idx} className={s.diffHunk}>
-                                            <td colSpan={4}>{row.hunkLine?.content}</td>
-                                        </tr>
-                                    );
-                                const l = row.left?.line,
-                                    r = row.right?.line;
-                                const renderSplitSide = (
-                                    ln: typeof l,
-                                    side: "old" | "new",
-                                    hlCls: string | undefined,
-                                    num: number | undefined,
-                                ) => (
-                                    <>
-                                        <td
-                                            className={`${s.diffSplitNum}${hlCls ? ` ${hlCls}` : ""}`}
-                                        >
-                                            {ln?.commentLine ? (
-                                                <button
-                                                    type="button"
-                                                    className={s.diffSplitNumBtn}
-                                                    title={t("Diff review comment")}
-                                                    onClick={() => openCmt(ln.commentLine!, side)}
-                                                >
-                                                    {num ?? ""}
-                                                </button>
-                                            ) : (
-                                                (num ?? "")
-                                            )}
-                                        </td>
-                                        <td
-                                            className={hlCls}
-                                            style={wrapSt}
-                                            dangerouslySetInnerHTML={{
-                                                __html: sanitizeHtml(
-                                                    ln ? diffLineHtml(ln, lang) : "",
-                                                ),
-                                            }}
-                                        />
-                                    </>
-                                );
-                                const rowCmts = [
-                                    ...(l?.commentLine !== undefined
-                                        ? (byLineSide.get(`${l.commentLine}:old`) ?? [])
-                                        : []),
-                                    ...(r?.commentLine !== undefined
-                                        ? (byLineSide.get(`${r.commentLine}:new`) ?? [])
-                                        : []),
-                                ];
-                                rowCmts.forEach((c) => shown.add(c.id));
-                                const isTarget = (ln: typeof l, side: "old" | "new") =>
-                                    ln?.commentLine !== undefined &&
-                                    view.target?.filePath === file.path &&
-                                    view.target.line === ln.commentLine &&
-                                    view.target.side === side;
-                                const showLeftComp = isTarget(l, "old");
-                                const showRightComp = isTarget(r, "new");
-                                return (
-                                    <Fragment key={idx}>
-                                        <tr>
-                                            {renderSplitSide(
-                                                l,
-                                                "old",
-                                                l?.kind === "del" ? s.diffDel : undefined,
-                                                l?.oldLine,
-                                            )}
-                                            {renderSplitSide(
-                                                r,
-                                                "new",
-                                                r?.kind === "add" ? s.diffAdd : undefined,
-                                                r?.newLine,
-                                            )}
-                                        </tr>
-                                        {(rowCmts.length > 0 || showLeftComp || showRightComp) && (
-                                            <tr className={s.diffSplitCommentRow}>
-                                                <td colSpan={4}>
-                                                    {rowCmts.map(renderComment)}
-                                                    {showLeftComp &&
-                                                        renderComposer(
-                                                            file.path,
-                                                            l!.commentLine!,
-                                                            "old",
-                                                        )}
-                                                    {showRightComp &&
-                                                        renderComposer(
-                                                            file.path,
-                                                            r!.commentLine!,
-                                                            "new",
-                                                        )}
-                                                </td>
-                                            </tr>
-                                        )}
-                                    </Fragment>
-                                );
-                            })}
-                        </tbody>
-                    </table>
-                    {showAllBtn}
-                </div>
-            ) : (
-                <div className={s.diffLines}>
-                    {parsed.map((line, idx) => {
-                        const cls =
-                            line.kind === "add"
-                                ? s.diffAdd
-                                : line.kind === "del"
-                                  ? s.diffDel
-                                  : line.kind === "hunk" || line.kind === "meta"
-                                    ? s.diffHunk
-                                    : "";
-                        const cLine = line.commentLine;
-                        const side: "old" | "new" = line.kind === "del" ? "old" : "new";
-                        const lc =
-                            cLine !== undefined ? byLineSide.get(`${cLine}:${side}`) : undefined;
-                        lc?.forEach((c) => shown.add(c.id));
-                        const showComp =
-                            cLine !== undefined &&
-                            view.target?.filePath === file.path &&
-                            view.target.line === cLine &&
-                            (view.target.side ?? "new") === side;
-                        const click = () => cLine && openCmt(cLine, side);
-                        const html =
-                            line.kind === "hunk" || line.kind === "meta"
-                                ? highlightCodeHtml(line.content)
-                                : diffLineHtml(line, lang);
-                        return (
-                            <div key={idx}>
-                                <div
-                                    className={`${s.diffLine}${cls ? ` ${cls}` : ""}`}
-                                    style={wrapSt}
-                                >
-                                    <button
-                                        type="button"
-                                        className={s.diffGutter}
-                                        title={cLine ? t("Diff review comment") : undefined}
-                                        onClick={click}
-                                    >
-                                        {line.oldLine ?? ""}
-                                    </button>
-                                    <button type="button" className={s.diffGutter} onClick={click}>
-                                        {line.newLine ?? ""}
-                                    </button>
-                                    <span
-                                        className={s.flex1}
-                                        dangerouslySetInnerHTML={{ __html: sanitizeHtml(html) }}
-                                    />
-                                </div>
-                                {lc?.map(renderComment)}
-                                {showComp && renderComposer(file.path, cLine, side)}
-                            </div>
-                        );
-                    })}
-                    {showAllBtn}
-                </div>
-            );
-        }
-
-        const orphans = !isCol ? fileCmts.filter((c) => !shown.has(c.id)) : [];
         return (
             <div key={fileKey} className={s.diffCard}>
                 <div className={`${s.diffFileHeader}${isCol ? "" : ` ${s.diffFileHeaderOpen}`}`}>
@@ -830,15 +741,35 @@ export const DiffPanel = memo(function DiffPanel({
                         </span>
                     </button>
                     <div className={s.inlineActions}>
+                        {file.conflicted && <Tag variant="rose">{t("Conflict")}</Tag>}
                         {file.staged && <Tag variant="emerald">{t("Staged")}</Tag>}
                         {fileCmts.length > 0 && isCol && (
                             <Tag variant="blue">{fileCmts.length}</Tag>
                         )}
                         <span className={s.diffStatAdd}>+{file.additions}</span>
                         <span className={s.diffStatDel}>-{file.deletions}</span>
+                        <label
+                            className={`${s.viewedToggle}${isViewed ? ` ${s.viewedToggleOn}` : ""}`}
+                            title={t("Mark file as viewed")}
+                        >
+                            <input
+                                type="checkbox"
+                                checked={isViewed}
+                                onChange={() => toggleViewed(file, fileKey, patchHash)}
+                            />
+                            <span>{t("Viewed")}</span>
+                        </label>
                         {!view.baseRef && (
                             <>
-                                <Btn size="xs" variant="ghost" onClick={toggleStage}>
+                                <Btn
+                                    size="xs"
+                                    variant="ghost"
+                                    onClick={() =>
+                                        void (file.staged
+                                            ? unstage([file.path])
+                                            : stage([file.path]))
+                                    }
+                                >
                                     {t(file.staged ? "Unstage" : "Stage")}
                                 </Btn>
                                 <ConfirmButton
@@ -846,21 +777,60 @@ export const DiffPanel = memo(function DiffPanel({
                                     variant="ghost"
                                     label={t("Discard")}
                                     confirmLabel={t("Confirm discard?")}
-                                    onConfirm={() => void discard(file.path)}
+                                    onConfirm={() =>
+                                        void runRefresh(
+                                            "dc",
+                                            () =>
+                                                client.workspace.gitDiscard({
+                                                    ...tgt,
+                                                    paths: [file.path],
+                                                }),
+                                            t("Discarded changes."),
+                                        )
+                                    }
                                 />
                             </>
                         )}
                         <CopyButton iconOnly text={file.path} ariaLabel={t("Copy file path")} />
                     </div>
                 </div>
-                {body}
-                {orphans.length > 0 && (
-                    <div className={s.colGap4}>
-                        <div className={s.sectionSubhead} style={{ padding: "4px 10px" }}>
-                            {t("Additional comments ({count})", { count: orphans.length })}
-                        </div>
-                        {orphans.map(renderComment)}
-                    </div>
+                {!isCol && (
+                    <DiffFileBody
+                        file={file}
+                        fileCmts={fileCmts}
+                        mode={view.mode}
+                        wrap={view.wrap}
+                        allowHunkActions={!view.baseRef}
+                        busy={view.busy}
+                        expandedFull={Boolean(view.expandedFull[fileKey])}
+                        target={view.target}
+                        dragRef={dragRef}
+                        onExpandFull={() =>
+                            pView({ expandedFull: { ...view.expandedFull, [fileKey]: true } })
+                        }
+                        onSelectTarget={selectTarget}
+                        onStageHunk={(patch, isUnstage) =>
+                            void runRefresh(
+                                "hk",
+                                () =>
+                                    client.workspace.gitStageHunk({
+                                        ...tgt,
+                                        patch,
+                                        ...(isUnstage ? { unstage: true } : {}),
+                                    }),
+                                t(isUnstage ? "Hunk unstaged." : "Hunk staged."),
+                            )
+                        }
+                        onDiscardHunk={(patch) =>
+                            void runRefresh(
+                                "hk",
+                                () => client.workspace.gitDiscardHunk({ ...tgt, patch }),
+                                t("Hunk discarded."),
+                            )
+                        }
+                        renderComment={renderComment}
+                        renderComposer={renderComposer}
+                    />
                 )}
             </div>
         );
@@ -904,7 +874,13 @@ export const DiffPanel = memo(function DiffPanel({
                             searchPlaceholder={t("Filter branches...")}
                             searchable
                             triggerContent={branchTrig}
-                            onChange={(b) => void switchBranch(b)}
+                            onChange={(branch) => {
+                                if (branch && branch !== status?.branch) {
+                                    void runRefresh("br", () =>
+                                        client.workspace.gitSwitchBranch({ ...tgt, branch }),
+                                    );
+                                }
+                            }}
                         />
                     )}
                 </div>
@@ -945,10 +921,19 @@ export const DiffPanel = memo(function DiffPanel({
                     value={view.baseRef}
                     options={baseOpts}
                     ariaLabel={t("Compare diff against branch")}
-                    searchPlaceholder={t("Filter branches...")}
+                    searchPlaceholder={t("Filter branches & checkpoints...")}
                     searchable
-                    onChange={(baseRef) => pView({ baseRef })}
+                    onChange={(baseRef) => pView({ baseRef, toRef: undefined })}
                 />
+                {nextNewerCp && (
+                    <Btn
+                        size="xs"
+                        variant={view.toRef ? "primary" : "ghost"}
+                        onClick={() => pView({ toRef: view.toRef ? undefined : nextNewerCp.ref })}
+                    >
+                        {t(view.toRef ? "Turn only" : "Since checkpoint")}
+                    </Btn>
+                )}
                 {status?.isRepo && !view.baseRef && (
                     <>
                         <Tag variant="neutral">
@@ -1019,28 +1004,57 @@ export const DiffPanel = memo(function DiffPanel({
                             {status.ahead ? <Tag variant="blue">↑{status.ahead}</Tag> : null}
                             {status.behind ? <Tag variant="amber">↓{status.behind}</Tag> : null}
                         </div>
-                        <div className={s.inlineActions}>
-                            <Btn
-                                size="xs"
-                                variant="primary"
-                                icon={<I.SendIcon size={11} />}
-                                disabled={!diffUi.commitMsg.trim() || Boolean(view.busy)}
-                                onClick={() => void commit()}
-                            >
-                                {t(view.busy === "cm" ? "Committing..." : "Commit")}
-                            </Btn>
-                            <Btn
-                                size="xs"
-                                variant="secondary"
-                                disabled={Boolean(view.busy)}
-                                onClick={() => void push()}
-                            >
-                                {t(view.busy === "ps" ? "Pushing..." : "Push")}
-                            </Btn>
-                        </div>
+                        <StackedCommitControls
+                            action={view.stackedAction}
+                            onActionChange={(stackedAction) => pView({ stackedAction })}
+                            busy={view.busy}
+                            canCommit={Boolean(diffUi.commitMsg.trim()) || files.length > 0}
+                            canPush={Boolean(status.isRepo)}
+                            onRunStacked={() => void runStacked()}
+                            onPush={() =>
+                                void runRefresh(
+                                    "ps",
+                                    () => client.workspace.gitPush(tgt),
+                                    t("Pushed changes to remote."),
+                                )
+                            }
+                        />
                     </div>
                 </div>
             )}
+
+            <GitConflictBanner
+                operation={status?.conflictOperation}
+                conflictedPaths={conflictedPaths}
+                canAskAgent={Boolean(tid)}
+                busy={view.busy}
+                onAskAgent={() => {
+                    if (!tid) return;
+                    const prompt = formatConflictResolvePrompt(
+                        status?.conflictOperation,
+                        conflictedPaths,
+                    );
+                    void busy(
+                        "cf",
+                        () => client.threads.send({ threadId: tid, prompt }),
+                        t("Sent conflict resolution request to agent."),
+                    );
+                }}
+                onContinue={() =>
+                    void runRefresh(
+                        "cf",
+                        () => client.workspace.gitConflictAction({ ...tgt, action: "continue" }),
+                        t("Continued git operation."),
+                    )
+                }
+                onAbort={() =>
+                    void runRefresh(
+                        "cf",
+                        () => client.workspace.gitConflictAction({ ...tgt, action: "abort" }),
+                        t("Aborted git operation."),
+                    )
+                }
+            />
 
             <div className={s.scrollArea}>
                 {view.busy === "loading" && !files.length ? (
@@ -1069,7 +1083,7 @@ export const DiffPanel = memo(function DiffPanel({
                         <div key={pr.id} className={s.deviceRow}>
                             <div className={s.colFlex1}>
                                 <a
-                                    href={pr.url}
+                                    href={isSafeHttpUrl(pr.url) ? pr.url : undefined}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     className={`${s.rowLeft} ${s.title12}`}
@@ -1099,6 +1113,12 @@ export const DiffPanel = memo(function DiffPanel({
                                         </span>
                                     )}
                                 </div>
+                                <PrChecksBar
+                                    checks={ex.prChecks[pr.id] ?? pr.checks ?? []}
+                                    canAskAgent={Boolean(tid)}
+                                    busy={view.busy === `ci:${pr.id}`}
+                                    onFixFailed={(failed) => void fixFailedCi(pr, failed)}
+                                />
                             </div>
                             <div className={s.inlineActions}>
                                 <IconBtn label={t("Refresh")} onClick={() => void refreshPr(pr)}>
@@ -1193,14 +1213,33 @@ export const DiffPanel = memo(function DiffPanel({
                                         <span>{formatRelativeTime(cp.createdAt)}</span>
                                     </span>
                                 </div>
-                                <ConfirmButton
-                                    size="xs"
-                                    variant="secondary"
-                                    icon={<I.RotateCcwIcon size={11} />}
-                                    label={t("Restore")}
-                                    confirmLabel={t("Confirm Restore")}
-                                    onConfirm={() => void restoreCp(cp.ref)}
-                                />
+                                <div className={s.inlineActions}>
+                                    <Btn
+                                        size="xs"
+                                        variant={view.baseRef === cp.ref ? "primary" : "ghost"}
+                                        onClick={() => pView({ baseRef: cp.ref, toRef: undefined })}
+                                    >
+                                        {t("Diff")}
+                                    </Btn>
+                                    <ConfirmButton
+                                        size="xs"
+                                        variant="secondary"
+                                        icon={<I.RotateCcwIcon size={11} />}
+                                        label={t("Restore")}
+                                        confirmLabel={t("Confirm Restore")}
+                                        onConfirm={() =>
+                                            void runRefresh(
+                                                "cp",
+                                                () =>
+                                                    client.workspace.restoreCheckpoint({
+                                                        sessionId,
+                                                        ref: cp.ref,
+                                                    }),
+                                                t("Restored checkpoint {ref}", { ref: cp.ref }),
+                                            )
+                                        }
+                                    />
+                                </div>
                             </div>
                         ))
                     )}

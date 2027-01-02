@@ -3,9 +3,12 @@ import type {
     CheckpointInfo,
     DirectoryBrowseEntry,
     DirectoryBrowseResponse,
+    FailedCheckLogsResult,
+    GitConflictOperation,
     GitDiffFile,
     GitStatusSnapshot,
     ListeningPortEntry,
+    PrCheckItem,
     ProjectWorktreePolicy,
     WorkspaceFileEntry,
     WorktreeInfo,
@@ -205,6 +208,7 @@ export interface PrStatusResult {
     readonly headBranch?: string;
     readonly baseBranch?: string;
     readonly reviewDecision?: string;
+    readonly checks?: readonly PrCheckItem[];
 }
 
 export class WorktreeOwnershipError extends Error {
@@ -223,9 +227,12 @@ export type {
     CheckpointInfo,
     DirectoryBrowseEntry,
     DirectoryBrowseResponse,
+    FailedCheckLogsResult,
+    GitConflictOperation,
     GitDiffFile,
     GitStatusSnapshot,
     ListeningPortEntry,
+    PrCheckItem,
     ProjectWorktreePolicy,
     WorkspaceFileEntry,
     WorktreeInfo,

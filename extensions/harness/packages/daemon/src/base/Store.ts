@@ -307,6 +307,7 @@ CREATE INDEX IF NOT EXISTS idx_threads_parent
                 "handoff_pending",
                 "ALTER TABLE threads ADD COLUMN handoff_pending INTEGER NOT NULL DEFAULT 0",
             ],
+            ["diff_comments", "excerpt", "ALTER TABLE diff_comments ADD COLUMN excerpt TEXT"],
         ];
         for (const [table, column, ddl] of required) {
             const cols = this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
