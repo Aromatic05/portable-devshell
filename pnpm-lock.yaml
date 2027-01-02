@@ -151,6 +151,18 @@ importers:
         specifier: workspace:*
         version: link:../../packages/extension
 
+  extensions/harness/packages/bot:
+    dependencies:
+      '@matrix-org/matrix-sdk-crypto-wasm':
+        specifier: ^19.3.1
+        version: 19.3.1
+      '@portable-devshell/harness-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      fake-indexeddb:
+        specifier: ^6.2.9
+        version: 6.2.9
+
   extensions/harness/packages/bridge-devshell:
     dependencies:
       '@portable-devshell/harness-contracts':
@@ -179,6 +191,9 @@ importers:
       '@modelcontextprotocol/server':
         specifier: 2.0.0
         version: 2.0.0
+      '@portable-devshell/harness-bot':
+        specifier: workspace:*
+        version: link:../bot
       '@portable-devshell/harness-bridge-devshell':
         specifier: workspace:*
         version: link:../bridge-devshell
@@ -1308,6 +1323,10 @@ packages:
 
   '@keyv/serialize@1.1.1':
     resolution: {integrity: sha512-dXn3FZhPv0US+7dtJsIi2R+c7qWYiReoEh5zUntWCf4oSpMNib8FDhSoed6m3QyZdx5hK7iLFkYk3rNxwt8vTA==}
+
+  '@matrix-org/matrix-sdk-crypto-wasm@19.3.1':
+    resolution: {integrity: sha512-642AbUqe8QNccsorXyrylCKIRKQaN70KTEO8Gtgs787Y4ESu40bYNwld6JwTy/yHXEO/b1ErFbziz7naoJ5d3g==}
+    engines: {node: '>= 18'}
 
   '@mermaid-js/core@13.0.0':
     resolution: {integrity: sha512-JRZ3X1hfxN/WOmtM+7eAAFoqOmnPWjti4i6O7csP7YVSVtwETZFMHdtj7uZ+sP1AqbOElO9cPCCPMdF6NZmjmQ==}
@@ -2666,6 +2685,10 @@ packages:
 
   extend@3.0.2:
     resolution: {integrity: sha512-fjquC59cD7CyW6urNXK0FBufkZcoiGG80wTuPujX590cB5Ttln20E2UB4S/WARVqhXffZl2LNgS+gQdPIIim/g==}
+
+  fake-indexeddb@6.2.9:
+    resolution: {integrity: sha512-riYRHgdGy2MzV5yqahreP5RmPUFNSQqQvJo1NfJri+p3OjBE9x1wF4xx1Ibvr47AZEjHOsBUVSLl5ihaGkmEWg==}
+    engines: {node: '>=18'}
 
   fast-deep-equal@3.1.3:
     resolution: {integrity: sha512-f3qQ9oQy9j2AhBe/H9VC91wLmKBCCU/gDOnKNAYG5hswO7BLKj09Hc5HYNz9cGI++xlpDCIgDaitVs03ATR84Q==}
@@ -4592,6 +4615,8 @@ snapshots:
 
   '@keyv/serialize@1.1.1': {}
 
+  '@matrix-org/matrix-sdk-crypto-wasm@19.3.1': {}
+
   '@mermaid-js/core@13.0.0': {}
 
   '@mermaid-js/diagram-agentflow@13.0.0(@mermaid-js/core@13.0.0)(@mermaid-js/shared@13.0.0(@mermaid-js/core@13.0.0))':
@@ -5878,6 +5903,8 @@ snapshots:
       - supports-color
 
   extend@3.0.2: {}
+
+  fake-indexeddb@6.2.9: {}
 
   fast-deep-equal@3.1.3: {}
 

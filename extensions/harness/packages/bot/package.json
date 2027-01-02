@@ -1,0 +1,26 @@
+{
+    "name": "@portable-devshell/harness-bot",
+    "version": "0.1.0",
+    "private": true,
+    "type": "module",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "files": [
+        "dist"
+    ],
+    "dependencies": {
+        "@matrix-org/matrix-sdk-crypto-wasm": "^19.3.1",
+        "@portable-devshell/harness-contracts": "workspace:*",
+        "fake-indexeddb": "^6.2.9"
+    },
+    "scripts": {
+        "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -b",
+        "typecheck": "tsc --noEmit -p ../../../../tsconfig.typecheck.json"
+    }
+}
