@@ -29,6 +29,7 @@ function buildShortcutGroups(isMac: boolean): readonly ShortcutGroup[] {
             items: [
                 { keys: ["Enter", mod("Enter")], description: "Send message" },
                 { keys: ["Shift+Enter"], description: "Insert newline in composer" },
+                { keys: [isMac ? "⌘⇧S" : "Ctrl+Shift+S"], description: "Stash draft" },
                 { keys: ["/"], description: "Slash commands" },
                 { keys: ["@"], description: "Mention workspace files" },
                 { keys: ["$"], description: "Invoke skills" },

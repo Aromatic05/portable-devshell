@@ -44,9 +44,17 @@ import {
     pickBestDefaultDriver,
     toReadyDraftAttachments,
 } from "../../lib/format.js";
+import {
+    pushPromptStash,
+    readPromptStash,
+    removePromptStash,
+    type PromptStashEntry,
+} from "../../lib/promptStash.js";
+import { formatQuotePreview } from "../../lib/quote.js";
 import styles from "../../styles/Chat.module.css";
 import { Dialog } from "../ui/Dialog.js";
 import {
+    ArchiveIcon,
     ArrowUpIcon,
     ChevronDownIcon,
     FolderIcon,
@@ -71,6 +79,7 @@ import {
     type TriggerSuggestion,
 } from "./ComposerTriggerPopover.js";
 import { ModelPickerPopover } from "./ModelPickerPopover.js";
+import { PromptStashPopover } from "./PromptStashPopover.js";
 
 export interface ComposerProps {
     readonly mode?: "thread" | "launchpad";
@@ -85,7 +94,7 @@ export interface ComposerProps {
 }
 
 interface ComposerUiState {
-    readonly openPopover: "none" | "model" | "perm" | "mobile_sheet";
+    readonly openPopover: "none" | "model" | "perm" | "stash" | "mobile_sheet";
     readonly triggerDismissed: boolean;
     readonly triggerIdx: number;
     readonly fileHits: readonly WorkspaceFileEntry[];
@@ -366,8 +375,12 @@ export function Composer({
     const fileInputRef = useRef<HTMLInputElement | null>(null);
     const modelBtnRef = useRef<HTMLButtonElement | null>(null);
     const permBtnRef = useRef<HTMLButtonElement | null>(null);
+    const stashBtnRef = useRef<HTMLButtonElement | null>(null);
     const cardRef = useRef<HTMLDivElement | null>(null);
     const caretRef = useRef(0);
+    const [stashEntries, setStashEntries] = useState<readonly PromptStashEntry[]>(() =>
+        readPromptStash(project?.id),
+    );
 
     const [ui, setUi] = useState<ComposerUiState>(() => ({
         openPopover: "none",
@@ -406,6 +419,51 @@ export function Composer({
             }
         },
         [client, usesLocalDraft, threadId],
+    );
+
+    useEffect(() => {
+        setStashEntries(readPromptStash(project?.id));
+    }, [project?.id]);
+
+    const focusTextareaEnd = useCallback((len: number) => {
+        window.requestAnimationFrame(() => {
+            textareaRef.current?.focus();
+            textareaRef.current?.setSelectionRange(len, len);
+        });
+    }, []);
+
+    const handleStashCurrent = useCallback(() => {
+        const trimmed = text.trim();
+        if (!trimmed) return;
+        setStashEntries(pushPromptStash(project?.id, trimmed));
+        setText("");
+        patch({ openPopover: "none" });
+        notify(t("Draft stashed"), "info");
+    }, [notify, project?.id, setText, t, text]);
+
+    const handlePopStash = useCallback(
+        (entry: PromptStashEntry) => {
+            setStashEntries(removePromptStash(project?.id, entry.id));
+            setText(entry.text);
+            patch({ openPopover: "none" });
+            focusTextareaEnd(entry.text.length);
+        },
+        [focusTextareaEnd, project?.id, setText],
+    );
+
+    const handleInsertStash = useCallback(
+        (entry: PromptStashEntry) => {
+            const next = text.trim().length > 0 ? `${text.trimEnd()}\n${entry.text}` : entry.text;
+            setText(next);
+            patch({ openPopover: "none" });
+            focusTextareaEnd(next.length);
+        },
+        [focusTextareaEnd, setText, text],
+    );
+
+    const handleDeleteStash = useCallback(
+        (id: string) => setStashEntries(removePromptStash(project?.id, id)),
+        [project?.id],
     );
 
     useEffect(() => {
@@ -940,6 +998,13 @@ export function Composer({
         }
         const sc = sendShortcut ?? "enter";
         const mod = e.metaKey || e.ctrlKey;
+        if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === "s") {
+            if (text.trim().length > 0) {
+                e.preventDefault();
+                handleStashCurrent();
+            }
+            return;
+        }
         const primary =
             sc === "mod-enter"
                 ? e.key === "Enter" && mod && !e.altKey
@@ -1118,10 +1183,24 @@ export function Composer({
                         </div>
                     )}
                     {draft?.quote && threadId && (
-                        <div className={styles.composerContextStrip}>
-                            <span className="h-row h-grow">
-                                <QuoteIcon size={12} />
-                                <span className="h-ellipsis">{draft.quote.text}</span>
+                        <div
+                            className={styles.composerContextStrip}
+                            data-testid="composer-quote-chip"
+                        >
+                            <span className="h-row h-grow" style={{ minWidth: 0, gap: 6 }}>
+                                <QuoteIcon size={12} style={{ flexShrink: 0 }} />
+                                {draft.quote.source && (
+                                    <span
+                                        className={styles.quoteSourceBadge}
+                                        data-testid="composer-quote-source"
+                                        title={draft.quote.source}
+                                    >
+                                        {draft.quote.source}
+                                    </span>
+                                )}
+                                <span className="h-ellipsis">
+                                    {formatQuotePreview(draft.quote.text)}
+                                </span>
                             </span>
                             <IconBtn
                                 label={t("Dismiss")}
@@ -1249,6 +1328,36 @@ export function Composer({
                                             {runningHint}
                                         </span>
                                     )}
+                                    {text.trim().length > 0 && (
+                                        <IconBtn
+                                            label={t("Stash draft")}
+                                            title={`${t("Stash draft")} (Ctrl+Shift+S)`}
+                                            testId="composer-stash-btn"
+                                            onClick={handleStashCurrent}
+                                        >
+                                            <ArchiveIcon size={13} />
+                                        </IconBtn>
+                                    )}
+                                    {stashEntries.length > 0 && (
+                                        <button
+                                            ref={stashBtnRef}
+                                            type="button"
+                                            className={`${styles.composerStashBadge}${ui.openPopover === "stash" ? ` ${styles.composerPillActive}` : ""}`}
+                                            aria-label={t("Prompt stash")}
+                                            aria-expanded={ui.openPopover === "stash"}
+                                            data-testid="composer-stash-badge"
+                                            onClick={() => {
+                                                const opening = ui.openPopover !== "stash";
+                                                if (opening) {
+                                                    setStashEntries(readPromptStash(project?.id));
+                                                }
+                                                patch({ openPopover: opening ? "stash" : "none" });
+                                            }}
+                                        >
+                                            <ArchiveIcon size={12} />
+                                            <span>{stashEntries.length}</span>
+                                        </button>
+                                    )}
                                     {isRunning && (
                                         <button
                                             type="button"
@@ -1367,6 +1476,19 @@ export function Composer({
                     isRemoteWorkspace={isRemoteWorkspace}
                     onChangeApprovalProfile={handleApproval}
                     onChangeExecutionMode={handleExecMode}
+                />
+
+                <PromptStashPopover
+                    open={ui.openPopover === "stash"}
+                    anchorRef={stashEntries.length > 0 ? stashBtnRef : cardRef}
+                    extraRefs={[stashBtnRef]}
+                    entries={stashEntries}
+                    canStashCurrent={text.trim().length > 0}
+                    onStashCurrent={handleStashCurrent}
+                    onPop={handlePopStash}
+                    onInsert={handleInsertStash}
+                    onDelete={handleDeleteStash}
+                    onClose={() => patch({ openPopover: "none" })}
                 />
 
                 <Dialog

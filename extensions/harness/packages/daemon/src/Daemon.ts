@@ -36,6 +36,7 @@ import { MemoryDomain } from "./domains/memory/MemoryDomain.js";
 import { ProjectDomain } from "./domains/project/ProjectDomain.js";
 import { ProviderDomain, type CreateDriverInput } from "./domains/provider/ProviderDomain.js";
 import { ReviewDomain } from "./domains/review/ReviewDomain.js";
+import type { BackgroundPrewarmOptions } from "./domains/session/BackgroundPrewarm.js";
 import { SessionDomain, type RecoveryReport } from "./domains/session/SessionDomain.js";
 import { SettingsPolicyDomain } from "./domains/settings/SettingsPolicyDomain.js";
 import { SkillsDomain } from "./domains/skills/SkillsDomain.js";
@@ -77,6 +78,7 @@ export interface HarnessDaemonOptions {
     readonly attachmentGcIntervalMs?: number;
     readonly attachmentGracePeriodMs?: number;
     readonly poolOptions?: DevShellPoolOptions;
+    readonly prewarmOptions?: BackgroundPrewarmOptions;
     readonly onError?: (error: unknown, context: string) => void;
 }
 
@@ -533,6 +535,7 @@ export class HarnessDaemon {
             resolveContextPolicy: () => this.settings.getSettings(),
             resolvePermissionRules: (scope) =>
                 this.settings.getEffectiveRules(scope.projectId, scope.sessionId, scope.threadId),
+            ...(options.prewarmOptions ? { prewarmOptions: options.prewarmOptions } : {}),
         });
         this.providers.setCredentialsChangedHandler((driverInstanceId) =>
             this.sessions.invalidateDriverHandles(driverInstanceId).then(() => {}),

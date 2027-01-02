@@ -348,8 +348,11 @@ export class HarnessClient {
                     a.uploadStatus === "ready" && Boolean(a.attachment),
             )
             .map((a) => a.attachment);
-        const prompt = draft.quote
-            ? `> ${draft.quote.text.replace(/\n/gu, "\n> ")}\n\n${draft.text}`
+        const quoteBlock = draft.quote ? formatDraftQuote(draft.quote) : undefined;
+        const prompt = quoteBlock
+            ? draft.text.trim()
+                ? `${quoteBlock}\n\n${draft.text}`
+                : quoteBlock
             : draft.text;
         const base = { threadId, prompt, ...(attachments.length > 0 ? { attachments } : {}) };
         const idem = options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {};
@@ -439,4 +442,11 @@ export class HarnessClient {
     readonly channels = this.ns("channels");
     readonly search = this.ns("search");
     readonly export = this.ns("export");
+}
+
+function formatDraftQuote(quote: DraftQuote): string {
+    const trimmed = quote.text.trim();
+    if (quote.source && trimmed.startsWith("```")) return `[${quote.source}]\n${trimmed}`;
+    const body = quote.text.replace(/\r?\n/gu, "\n> ");
+    return quote.source ? `> [${quote.source}]\n> ${body}` : `> ${body}`;
 }

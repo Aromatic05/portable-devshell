@@ -1,3 +1,12 @@
+export {
+    BackgroundPrewarm,
+    DEFAULT_PREWARM_DEBOUNCE_MS,
+    DEFAULT_PREWARM_MAX_ENTRIES,
+    DEFAULT_PREWARM_THRESHOLD_RATIO,
+    DEFAULT_PREWARM_TTL_MS,
+    type BackgroundPrewarmDeps,
+    type BackgroundPrewarmOptions,
+} from "./BackgroundPrewarm.js";
 export { KeepAwake, type KeepAwakeOptions } from "./KeepAwake.js";
 export {
     DEFAULT_CONTEXT_POLICY,

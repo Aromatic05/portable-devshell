@@ -24,6 +24,7 @@ import styles from "../../styles/Chat.module.css";
 import { ArrowDownIcon, MessageSquareIcon, QuoteIcon, SparklesIcon } from "../ui/Icons.js";
 import { HandoffInlineBar } from "./HandoffInlineBar.js";
 import { InteractionBar } from "./InteractionBar.js";
+import { PlanApprovalCard } from "./PlanApprovalCard.js";
 import { SemanticToolCallView } from "./SemanticToolCallView.js";
 import { StepItemView } from "./StepItemView.js";
 import { TranscriptWaitingBar } from "./TranscriptWaitingBar.js";
@@ -724,6 +725,18 @@ export function TranscriptFeed({
                         hasInlineInteraction={pendingInteractions.length > 0}
                         onOpenSubagents={onOpenSubagents}
                     />
+
+                    {effectiveSurface === "main" && (
+                        <PlanApprovalCard
+                            thread={thread}
+                            lastSegment={lastSeg}
+                            hasPendingWork={
+                                hasNewPendingTurn ||
+                                pendingSteers.length > 0 ||
+                                pendingInteractions.length > 0
+                            }
+                        />
+                    )}
 
                     {effectiveSurface === "main" && (
                         <HandoffInlineBar

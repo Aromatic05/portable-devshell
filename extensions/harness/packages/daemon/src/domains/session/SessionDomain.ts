@@ -51,6 +51,7 @@ import type {
 import type { McpScope } from "../../gateways/mcp/ToolRegistry.js";
 import type { ProviderDomain } from "../provider/ProviderDomain.js";
 import type { WorkspaceDomain } from "../workspace/WorkspaceDomain.js";
+import { BackgroundPrewarm, type BackgroundPrewarmOptions } from "./BackgroundPrewarm.js";
 import {
     DEFAULT_CONTEXT_POLICY,
     buildContextHandoff,
@@ -116,6 +117,7 @@ export interface SessionDomainOptions {
         >
     >;
     readonly projectedBindTimeoutMs?: number;
+    readonly prewarmOptions?: BackgroundPrewarmOptions;
     readonly autoRegisterTools?: boolean;
     readonly now?: () => Date;
 }
@@ -249,6 +251,7 @@ export class SessionDomain {
     readonly mcpGateway: McpGateway;
     readonly workspace?: WorkspaceDomain;
     readonly liveRegistry: LiveRegistry;
+    readonly prewarm: BackgroundPrewarm;
 
     private readonly s: SessionStore;
     private readonly projectedSync: ProjectedSync;
@@ -289,11 +292,22 @@ export class SessionDomain {
             this.projectedSync.handleSnapshot(hostId, nodes),
         );
 
+        this.prewarm = new BackgroundPrewarm(
+            {
+                s: this.s,
+                providers: this.providers,
+                collectHandoffNotes: (p, sess, th) => this.collectHandoffNotes(p, sess, th),
+                resolveModelContextWindow: (dId, mId) => this.resolveModelContextWindow(dId, mId),
+            },
+            options.prewarmOptions,
+        );
+
         this.eraHandoff = new EraHandoffController({
             s: this.s,
             bus: this.bus,
             providers: this.providers,
             liveRegistry: this.liveRegistry,
+            prewarm: this.prewarm,
             ...(this.workspace ? { workspace: this.workspace } : {}),
             resolveDriverInstance: (id) => this.resolveDriverInstance(id),
             collectHandoffNotes: (p, sess, th) => this.collectHandoffNotes(p, sess, th),
@@ -306,6 +320,7 @@ export class SessionDomain {
             mcpGateway: this.mcpGateway,
             liveRegistry: this.liveRegistry,
             projectedSync: this.projectedSync,
+            prewarm: this.prewarm,
             ...(this.workspace ? { workspace: this.workspace } : {}),
             getContextPolicy: () => this.getContextPolicy(),
             resolveModelContextWindow: (dId, mId) => this.resolveModelContextWindow(dId, mId),
@@ -593,6 +608,7 @@ export class SessionDomain {
     async deleteSession(sessionId: string): Promise<boolean> {
         const existing = this.s.getSession(sessionId);
         if (!existing) return false;
+        for (const t of this.s.listThreads(sessionId)) this.prewarm.invalidate(t.id);
         await this.abortAndEvictSession(sessionId);
         // Capture worktree IDs BEFORE deleting session rows (ON DELETE SET NULL clears session_id)
         const capturedWorktreeIds = this.workspace
@@ -742,6 +758,7 @@ export class SessionDomain {
             throw new Error(`Thread "${threadId}" is not a sidechat (role=${thread.role})`);
         }
         await this.abortThread(threadId).catch(() => {});
+        this.prewarm.invalidate(threadId);
         await this.liveRegistry.evictThread(threadId, { force: true });
         return this.s.commitTx("thread.deleted", () => {
             const info = this.s.run("DELETE FROM threads WHERE id = ?", threadId);
@@ -929,6 +946,7 @@ export class SessionDomain {
                     throw new Error(`Thread "${threadId}" is busy; try clearing again`);
                 }
                 this.runner.clearTimerForThread(threadId);
+                this.prewarm.invalidate(threadId);
 
                 if (live) {
                     live.activeAbort?.abort();
@@ -1726,6 +1744,7 @@ export class SessionDomain {
 
     renderUi(threadId: string, spec: JsonObject, title?: string): UiRenderItem {
         this.s.requireThread(threadId);
+        this.prewarm.invalidate(threadId);
         const live = this.liveRegistry.get(threadId);
         return this.s.commitEvents(() => {
             const item = compactObject({
@@ -1832,6 +1851,7 @@ export class SessionDomain {
     }
 
     async close(): Promise<void> {
+        this.prewarm.close();
         this.runner.clearAllTimers();
         await this.liveRegistry.closeAll();
         this.unregisterTools?.();
@@ -2394,11 +2414,14 @@ export class SessionDomain {
                 ?.supportsSearchTool === true,
         );
 
-    private resolveModelContextWindow = (driverId: string, modelId?: string): number | undefined =>
-        modelId
-            ? this.providers.getDriverInstance(driverId)?.models.find((m) => m.id === modelId)
-                  ?.contextWindow
-            : undefined;
+    private resolveModelContextWindow = (
+        driverId: string,
+        modelId?: string,
+    ): number | undefined => {
+        const driver = this.providers.getDriverInstance(driverId);
+        const target = modelId ?? driver?.defaultModel;
+        return target ? driver?.models.find((m) => m.id === target)?.contextWindow : undefined;
+    };
 
     private getContextPolicy(): ContextPolicyConfig {
         const stored = this.s.readGlobalSettings();

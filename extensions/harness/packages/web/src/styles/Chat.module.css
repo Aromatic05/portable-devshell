@@ -1878,6 +1878,196 @@ details[open] > summary .chevronRot {
     font-size: 12px;
     color: var(--text-secondary);
 }
+.quoteSourceBadge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 6px;
+    height: 18px;
+    border-radius: var(--radius-xs);
+    background: var(--accent-blue-soft);
+    border: 1px solid var(--accent-blue-border);
+    color: var(--accent-blue-text);
+    font: 500 10.5px var(--font-mono);
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+.composerStashBadge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    padding: 0 7px;
+    border-radius: var(--radius-full);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    font: 500 11px var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+}
+.composerStashBadge:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+.stashPopover {
+    padding: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+}
+.stashPopoverHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border-hairline);
+    background: var(--bg-surface);
+}
+.stashPopoverTitle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+.stashCountTag {
+    padding: 0 5px;
+    border-radius: var(--radius-full);
+    background: var(--bg-hover);
+    font: 500 10.5px var(--font-mono);
+    color: var(--text-secondary);
+}
+.stashPopoverList {
+    overflow-y: auto;
+    padding: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+.stashPopoverEmpty {
+    padding: 16px 12px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--text-muted);
+}
+.stashItem {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 6px 7px;
+    border-radius: var(--radius-xs);
+}
+.stashItem:hover {
+    background: var(--bg-hover);
+}
+.stashItemMain {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    text-align: left;
+}
+.stashItemPreview {
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--text-primary);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+}
+.stashItemTime {
+    font-size: 10.5px;
+    color: var(--text-muted);
+}
+.stashItemActions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+}
+.planApprovalCard {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px;
+    border-radius: var(--radius-md);
+    background: var(--bg-card);
+    border: 1px solid var(--accent-blue-border);
+    box-shadow: var(--shadow-sm);
+}
+.planApprovalHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.planApprovalTitleRow {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+}
+.planApprovalIcon {
+    color: var(--accent-blue-text);
+    flex-shrink: 0;
+}
+.planApprovalTitle {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+.planApprovalCount {
+    font-size: 11px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
+.planApprovalSteps {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.planApprovalStep {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--text-secondary);
+}
+.planApprovalStepIndex {
+    width: 18px;
+    flex-shrink: 0;
+    color: var(--text-muted);
+    font: 500 11px/1.6 var(--font-mono);
+    font-variant-numeric: tabular-nums;
+}
+.planApprovalMore {
+    padding-left: 25px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+}
+.planApprovalSummary {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.48;
+    color: var(--text-secondary);
+}
+.planApprovalActions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
 .composerTextarea {
     width: 100%;
     min-height: 44px;

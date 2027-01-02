@@ -13,6 +13,14 @@ import {
 } from "../../context/HarnessContext.js";
 import { formatBytes } from "../../lib/format.js";
 import { highlightCodeHtml, sanitizeHtml } from "../../lib/markdown.js";
+import {
+    countLines,
+    focusComposerInput,
+    formatFencedQuote,
+    formatLineRange,
+    getSelectedLineRange,
+    type SelectedLineRange,
+} from "../../lib/quote.js";
 import s from "../../styles/Inspector.module.css";
 import { Dialog } from "../ui/Dialog.js";
 import * as I from "../ui/Icons.js";
@@ -123,6 +131,7 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
         readonly path: string;
         readonly onConfirm: () => void;
     } | null>(null);
+    const [fileSelection, setFileSelection] = useState<SelectedLineRange | null>(null);
     const loadSeq = useRef(0);
     const fileSeq = useRef(0);
     const codeWrapRef = useRef<HTMLDivElement | null>(null);
@@ -339,6 +348,27 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
         notify(t("Inserted {mention} into composer", { mention }), "info");
     };
 
+    const quoteOpenFile = (tab: OpenFileTab, selection: SelectedLineRange | null) => {
+        if (!tid) return;
+        const cleanPath = tab.path.replace(/^(?:\.\/)+/u, "");
+        const lang = guessFileLanguage(cleanPath) ?? "";
+        const rangeLabel = selection
+            ? formatLineRange(selection.startLine, selection.endLine)
+            : formatLineRange(1, countLines(tab.content));
+        const source = `${cleanPath}:${rangeLabel}`;
+        client.setDraftQuote(tid, {
+            itemId: `file:${source}`,
+            source,
+            text: formatFencedQuote(selection ? selection.text : tab.content, lang),
+        });
+        if (selection) {
+            window.getSelection()?.removeAllRanges();
+            setFileSelection(null);
+        }
+        window.requestAnimationFrame(() => focusComposerInput(true));
+        notify(t("Quoted {source} into composer", { source }), "info");
+    };
+
     const activeTab = activePath ? (tabs.find((item) => item.path === activePath) ?? null) : null;
     const truncated = Boolean(activeTab && activeTab.content.length > PREVIEW_CAP);
     const html = useMemo(() => {
@@ -349,6 +379,28 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
                 : activeTab.content;
         return highlightCodeHtml(txt, guessFileLanguage(activeTab.path));
     }, [activeTab]);
+
+    const canSelectFile = Boolean(activeTab && !activeTab.editing);
+    useEffect(() => {
+        setFileSelection(null);
+        if (!canSelectFile) return undefined;
+        const onSelectionChange = () => {
+            const pre = preRef.current;
+            const next = pre ? getSelectedLineRange(pre, window.getSelection()) : null;
+            setFileSelection((prev) =>
+                prev === next ||
+                (prev &&
+                    next &&
+                    prev.startLine === next.startLine &&
+                    prev.endLine === next.endLine &&
+                    prev.text === next.text)
+                    ? prev
+                    : next,
+            );
+        };
+        document.addEventListener("selectionchange", onSelectionChange);
+        return () => document.removeEventListener("selectionchange", onSelectionChange);
+    }, [activePath, canSelectFile]);
 
     useEffect(() => {
         const line = activeTab?.line;
@@ -498,14 +550,35 @@ export const WorkspaceFilesTab = memo(function WorkspaceFilesTab({
                             </>
                         ) : (
                             <>
-                                {tid && (
-                                    <IconBtn
-                                        label={t("Cite in composer")}
-                                        onClick={() => cite(activeTab.path)}
-                                    >
-                                        <I.QuoteIcon size={12} />
-                                    </IconBtn>
-                                )}
+                                {tid &&
+                                    (fileSelection ? (
+                                        <button
+                                            type="button"
+                                            className="h-btn h-btn-secondary h-btn-xs"
+                                            data-testid="file-quote-selection-btn"
+                                            aria-label={t("Quote Selection")}
+                                            onMouseDown={(e) => e.preventDefault()}
+                                            onClick={() => quoteOpenFile(activeTab, fileSelection)}
+                                        >
+                                            <I.QuoteIcon size={11} />
+                                            <span>{t("Quote Selection")}</span>
+                                            <span className={s.quoteLineBadge}>
+                                                {formatLineRange(
+                                                    fileSelection.startLine,
+                                                    fileSelection.endLine,
+                                                    true,
+                                                )}
+                                            </span>
+                                        </button>
+                                    ) : (
+                                        <IconBtn
+                                            label={t("Quote File")}
+                                            testId="file-quote-btn"
+                                            onClick={() => quoteOpenFile(activeTab, null)}
+                                        >
+                                            <I.QuoteIcon size={12} />
+                                        </IconBtn>
+                                    ))}
                                 <CopyButton
                                     iconOnly
                                     text={activeTab.path}
