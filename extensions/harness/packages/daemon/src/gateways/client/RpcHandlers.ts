@@ -16,6 +16,8 @@ import {
     type ReasoningEffort,
     type RpcMethodName,
     type RpcResult,
+    type StackedGitActionKind,
+    type StackedGitActionResult,
     type StepItem,
     type Thread,
     type TriggerKind,
@@ -46,6 +48,7 @@ import type { ReviewDomain } from "../../domains/review/ReviewDomain.js";
 import type { SessionDomain } from "../../domains/session/SessionDomain.js";
 import type { SettingsPolicyDomain } from "../../domains/settings/SettingsPolicyDomain.js";
 import type { SkillsDomain } from "../../domains/skills/SkillsDomain.js";
+import { validateGitRef } from "../../domains/workspace/Git.js";
 import type { PrStatusResult, WorkspaceTarget } from "../../domains/workspace/Types.js";
 import type { WorkspaceDomain } from "../../domains/workspace/WorkspaceDomain.js";
 import { DomainRouteRegistry, RpcRouteError, type RpcRouteHandler } from "./DomainRouteRegistry.js";
@@ -128,6 +131,12 @@ const VALID_EXECUTION_MODES = new Set<ExecutionMode>([
 ]);
 const VALID_REASONING_EFFORTS = new Set<ReasoningEffort>(["low", "medium", "high", "xhigh", "max"]);
 const VALID_GIT_DIFF_MODES = new Set(["working", "staged", "unstaged"]);
+const VALID_STACKED_GIT_ACTIONS = new Set<StackedGitActionKind>([
+    "commit",
+    "commit_push",
+    "commit_push_pr",
+]);
+const VALID_CONFLICT_ACTIONS = new Set<"continue" | "abort">(["continue", "abort"]);
 const VALID_PERMISSION_DECISIONS = new Set<PermissionDecision>(["allow", "deny", "ask"]);
 const VALID_REPLY_MODES = new Set<ChannelReplyMode>(["fallback", "auto", "explicit_only"]);
 const optAtts = (p: JsonObject): AttachmentRef[] | undefined =>
@@ -136,6 +145,8 @@ const optStrArr = (p: JsonObject, k: string): string[] | undefined =>
     Array.isArray(p[k])
         ? (p[k] as unknown[]).filter((x): x is string => typeof x === "string")
         : undefined;
+const optPrRef = (p: JsonObject): string | number | undefined =>
+    typeof p.prRef === "string" || typeof p.prRef === "number" ? p.prRef : undefined;
 
 function pickOpt<T = Record<string, unknown>>(
     p: JsonObject,
@@ -821,15 +832,15 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
         );
         return { ok: true, discarded: res.discarded };
     });
-    m("workspace.generateCommitMessage", async (p, ctx) => {
-        const target = resolveWorkspaceTarget(d, p);
-        const explicitStaged = rpcOptBool(p, "staged");
-        let files = await workspace.gitDiff(target, {
-            staged: explicitStaged ?? true,
-            signal: ctx.signal,
-        });
+    const generateCommitMessage = async (
+        target: WorkspaceTarget,
+        p: JsonObject,
+        signal: AbortSignal,
+        explicitStaged?: boolean,
+    ): Promise<string> => {
+        let files = await workspace.gitDiff(target, { staged: explicitStaged ?? true, signal });
         if (files.length === 0 && explicitStaged === undefined) {
-            files = await workspace.gitDiff(target, { staged: false, signal: ctx.signal });
+            files = await workspace.gitDiff(target, { staged: false, signal });
         }
         if (files.length === 0) {
             badParam("No git changes found to generate a commit message");
@@ -841,15 +852,19 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
             })
             .join("\n\n")
             .slice(0, 16_000);
-        const message = await providers.completeText(
+        return providers.completeText(
             "commit_message",
-            pickOpt(p, ["driverInstanceId", "model"], [], [], {
-                prompt: diffSummary,
-                signal: ctx.signal,
-            }),
+            pickOpt(p, ["driverInstanceId", "model"], [], [], { prompt: diffSummary, signal }),
         );
-        return { message };
-    });
+    };
+    m("workspace.generateCommitMessage", async (p, ctx) => ({
+        message: await generateCommitMessage(
+            resolveWorkspaceTarget(d, p),
+            p,
+            ctx.signal,
+            rpcOptBool(p, "staged"),
+        ),
+    }));
     m("workspace.execScript", (p, ctx) =>
         workspace.execScript(
             resolveWorkspaceTarget(d, p),
@@ -896,6 +911,99 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
         "workspace.gitUnstage",
         wsOk((t, p, signal) => workspace.gitUnstage(t, optStrArr(p, "paths"), { signal })),
     );
+    m(
+        "workspace.gitStageHunk",
+        wsOk((t, p, signal) =>
+            workspace.gitStageHunk(t, optRaw(p, "patch") ?? "", {
+                signal,
+                unstage: rpcOptBool(p, "unstage"),
+            }),
+        ),
+    );
+    m(
+        "workspace.gitDiscardHunk",
+        wsOk((t, p, signal) => workspace.gitDiscardHunk(t, optRaw(p, "patch") ?? "", { signal })),
+    );
+    m("workspace.gitConflictAction", async (p, ctx) => {
+        const action = rpcReqStr(p, "action") as "continue" | "abort";
+        if (!VALID_CONFLICT_ACTIONS.has(action)) badParam(`Invalid conflict action "${action}"`);
+        const { operation } = await workspace.gitConflictAction(
+            resolveWorkspaceTarget(d, p),
+            action,
+            { signal: ctx.signal },
+        );
+        return { ok: true, operation };
+    });
+    m("workspace.runStackedGitAction", async (p, ctx): Promise<StackedGitActionResult> => {
+        const action = rpcReqStr(p, "action") as StackedGitActionKind;
+        if (!VALID_STACKED_GIT_ACTIONS.has(action)) {
+            badParam(`Invalid stacked git action "${action}"`);
+        }
+        const rawBase = rpcOptStr(p, "baseBranch");
+        let baseBranch: string | undefined;
+        if (rawBase !== undefined) {
+            try {
+                baseBranch = validateGitRef("baseBranch", rawBase);
+            } catch (err) {
+                badParam(err instanceof Error ? err.message : String(err));
+            }
+        }
+        const target = resolveWorkspaceTarget(d, p);
+        if (rpcOptBool(p, "stageAll") === true) {
+            await workspace.gitStage(target, undefined, { signal: ctx.signal });
+        }
+        const message =
+            optRaw(p, "message")?.trim() ||
+            (await generateCommitMessage(target, p, ctx.signal, true)).trim();
+        if (!message) badParam("Commit message must not be empty");
+        const committed = await workspace.gitCommit(target, message, { signal: ctx.signal });
+
+        const shouldPush = action === "commit_push" || action === "commit_push_pr";
+        if (shouldPush) {
+            const hasUpstream = await workspace.gitHasUpstream(target, { signal: ctx.signal });
+            await workspace.gitPush(target, { setUpstream: !hasUpstream, signal: ctx.signal });
+        }
+
+        let prUrl: string | undefined;
+        let pr: LinkedPr | undefined;
+        if (action === "commit_push_pr") {
+            const [firstLine, ...restLines] = message.split(/\r?\n/u);
+            let prStatus: PrStatusResult | null;
+            try {
+                prStatus = await workspace.createPr(
+                    target,
+                    pickOpt(p, [], [], ["draft"], {
+                        title: rpcOptStr(p, "prTitle") ?? (firstLine?.trim() || "Update"),
+                        body: optRaw(p, "prBody") ?? restLines.join("\n").trim(),
+                        base: baseBranch,
+                        signal: ctx.signal,
+                    }),
+                );
+            } catch (err) {
+                if (!/already exists/iu.test(err instanceof Error ? err.message : String(err))) {
+                    throw err;
+                }
+                prStatus = await workspace.getPrStatus(target, undefined, { signal: ctx.signal });
+                if (!prStatus) throw err;
+            }
+            prUrl = prStatus.url || undefined;
+            const sessionId = rpcOptStr(p, "sessionId");
+            if (sessionId && prStatus.url) {
+                pr = {
+                    ...linkPrFromStatus(sessionId, prStatus),
+                    ...(prStatus.checks ? { checks: prStatus.checks } : {}),
+                };
+            }
+        }
+
+        return compactObject({
+            commitSha: committed.sha,
+            message,
+            pushed: shouldPush,
+            prUrl,
+            pr,
+        }) as StackedGitActionResult;
+    });
     m("workspace.gitCommit", async (p, ctx) => ({
         sha: (
             await workspace.gitCommit(resolveWorkspaceTarget(d, p), rpcReqStr(p, "message"), {
@@ -940,18 +1048,16 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
     // Mutating: syncs `linked_prs` state and may trigger `onPrMerged` -> `settleSession` (R32).
     m("workspace.getPrStatus", async (p, ctx): Promise<LinkedPr> => {
         const sessionId = rpcReqStr(p, "sessionId");
-        const prRef =
-            typeof p.prRef === "string" || typeof p.prRef === "number" ? p.prRef : undefined;
         const status = await workspace.getPrStatus(
             resolveWorkspaceTarget(d, { sessionId }),
-            prRef,
+            optPrRef(p),
             { signal: ctx.signal },
         );
         if (!status) throw new RpcRouteError("rpc.not_found", "No pull request found", 404);
         const existing = review
             .listPrs(sessionId)
             .find((e) => e.url === status.url || e.number === status.number);
-        return existing
+        const updated = existing
             ? review.updatePrState(existing.id, status.state, {
                   number: status.number,
                   title: status.title,
@@ -959,6 +1065,25 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
                   baseBranch: status.baseBranch ?? null,
               })
             : linkPrFromStatus(sessionId, status);
+        return status.checks ? { ...updated, checks: status.checks } : updated;
+    });
+    q("workspace.getPrChecks", async (p, ctx) => {
+        const status = await workspace.getPrStatus(resolveWorkspaceTarget(d, p), optPrRef(p), {
+            signal: ctx.signal,
+        });
+        return {
+            ...(status?.number ? { prNumber: status.number } : {}),
+            ...(status?.url ? { prUrl: status.url } : {}),
+            checks: status?.checks ?? [],
+        };
+    });
+    q("workspace.getFailedCheckLogs", (p, ctx) => {
+        const prNumber = p.prNumber !== undefined ? reqPosInt(p, "prNumber") : undefined;
+        return workspace.getFailedCheckLogs(
+            resolveWorkspaceTarget(d, p),
+            compactObject({ runId: rpcOptStr(p, "runId"), prNumber }),
+            { signal: ctx.signal },
+        );
     });
     q("workspace.listWorktrees", (p) => workspace.listWorktrees(pickOpt(p, ["projectId"])));
     m("workspace.createWorktree", async (p, ctx) => {
@@ -1004,6 +1129,18 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
             { signal: ctx.signal },
         );
         return { restored: true };
+    });
+    q("workspace.diffCheckpoints", async (p, ctx): Promise<readonly GitDiffFile[]> => {
+        const res = await workspace.diffCheckpoints(
+            resolveWorkspaceTarget(d, p),
+            rpcReqStr(p, "fromRef"),
+            rpcOptStr(p, "toRef"),
+            {
+                ignoreWhitespace: rpcOptBool(p, "ignoreWhitespace"),
+                signal: ctx.signal,
+            },
+        );
+        return res.files;
     });
     q("workspace.listInstances", async (_p, ctx) =>
         (await workspace.pool.listInstances(ctx.signal).catch(() => [])).map(
@@ -1059,9 +1196,12 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
                         ? `${comment.lineStart}-${comment.lineEnd}`
                         : `${comment.lineStart}`;
                 const sideTag = comment.side ? ` (${comment.side})` : "";
+                const excerptBlock = comment.excerpt
+                    ? `\n\n${comment.excerpt.includes("```") ? "````" : "```"}\n${comment.excerpt}\n${comment.excerpt.includes("```") ? "````" : "```"}`
+                    : "";
                 try {
                     await sessions.sendMessage(activeThreadId, {
-                        prompt: `Review comment on \`${comment.filePath}:${lineRange}\`${sideTag}:\n\n${comment.body}`,
+                        prompt: `Review comment on \`${comment.filePath}:${lineRange}\`${sideTag}:${excerptBlock}\n\n${comment.body}`,
                         mode: "followUp",
                     });
                 } catch {

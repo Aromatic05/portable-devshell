@@ -258,13 +258,40 @@ export interface GitDiffFile {
     readonly patch?: string;
 }
 
+export type GitConflictOperation = "merge" | "rebase" | "cherry-pick";
+
 export interface GitStatusSnapshot {
     readonly isRepo: boolean;
     readonly branch?: string;
     readonly upstream?: string;
     readonly ahead?: number;
     readonly behind?: number;
+    readonly conflictOperation?: GitConflictOperation;
     readonly files: readonly GitDiffFile[];
+}
+
+export type StackedGitActionKind = "commit" | "commit_push" | "commit_push_pr";
+
+export interface StackedGitActionResult {
+    readonly commitSha: string;
+    readonly message: string;
+    readonly pushed: boolean;
+    readonly prUrl?: string;
+    readonly pr?: LinkedPr;
+}
+
+export interface PrCheckItem {
+    readonly name: string;
+    readonly status: "pass" | "fail" | "pending";
+    readonly conclusion?: string;
+    readonly detailsUrl?: string;
+    readonly runId?: string;
+}
+
+export interface FailedCheckLogsResult {
+    readonly runId: string;
+    readonly logs: string;
+    readonly truncated: boolean;
 }
 
 export interface CheckpointInfo {
@@ -308,6 +335,7 @@ export interface DiffComment {
     readonly lineStart: number;
     readonly lineEnd?: number;
     readonly side?: "old" | "new";
+    readonly excerpt?: string;
     readonly body: string;
     readonly resolved: boolean;
     readonly createdAt: string;
@@ -323,6 +351,7 @@ export interface LinkedPr {
     readonly state: "open" | "merged" | "closed";
     readonly headBranch?: string;
     readonly baseBranch?: string;
+    readonly checks?: readonly PrCheckItem[];
     readonly createdAt: string;
     readonly updatedAt: string;
 }

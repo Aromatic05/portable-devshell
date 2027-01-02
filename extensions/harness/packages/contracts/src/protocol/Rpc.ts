@@ -9,7 +9,9 @@ import type {
     DriverInstanceConfig,
     DriverModelInfo,
     DriverQuotaSnapshot,
+    FailedCheckLogsResult,
     FavoriteModel,
+    GitConflictOperation,
     GitDiffFile,
     GitStatusSnapshot,
     GlobalSettings,
@@ -18,6 +20,7 @@ import type {
     MemoryEntry,
     MemoryScope,
     PermissionRule,
+    PrCheckItem,
     ProviderAuthFlowSnapshot,
     ProviderAuthConnectionsResult,
     ProviderAuthMethod,
@@ -25,6 +28,8 @@ import type {
     SessionInboxState,
     SessionPersona,
     SkillInfo,
+    StackedGitActionKind,
+    StackedGitActionResult,
     ThreadActivitySnapshot,
     TriggerRecord,
     WorkspaceFileEntry,
@@ -411,6 +416,29 @@ export interface RpcMethods {
     >;
     "workspace.gitStage": RpcReq<WsTarget & { readonly paths?: readonly string[] }, OkRes>;
     "workspace.gitUnstage": RpcReq<WsTarget & { readonly paths?: readonly string[] }, OkRes>;
+    "workspace.gitStageHunk": RpcReq<
+        WsTarget & { readonly patch: string; readonly unstage?: boolean },
+        OkRes
+    >;
+    "workspace.gitDiscardHunk": RpcReq<WsTarget & { readonly patch: string }, OkRes>;
+    "workspace.gitConflictAction": RpcReq<
+        WsTarget & { readonly action: "continue" | "abort" },
+        OkRes & { readonly operation?: GitConflictOperation }
+    >;
+    "workspace.runStackedGitAction": RpcReq<
+        WsTarget & {
+            readonly action: StackedGitActionKind;
+            readonly message?: string;
+            readonly stageAll?: boolean;
+            readonly baseBranch?: string;
+            readonly prTitle?: string;
+            readonly prBody?: string;
+            readonly draft?: boolean;
+            readonly driverInstanceId?: string;
+            readonly model?: string;
+        },
+        StackedGitActionResult
+    >;
     "workspace.gitSwitchBranch": RpcReq<
         WsTarget & {
             readonly branch: string;
@@ -469,6 +497,18 @@ export interface RpcMethods {
         LinkedPr
     >;
     "workspace.getPrStatus": RpcReq<Sid & { readonly prRef?: string | number }, LinkedPr>;
+    "workspace.getPrChecks": RpcReq<
+        WsTarget & { readonly prRef?: string | number },
+        {
+            readonly prNumber?: number;
+            readonly prUrl?: string;
+            readonly checks: readonly PrCheckItem[];
+        }
+    >;
+    "workspace.getFailedCheckLogs": RpcReq<
+        WsTarget & { readonly runId?: string; readonly prNumber?: number },
+        FailedCheckLogsResult
+    >;
     "workspace.listWorktrees": RpcOpt<Partial<Pid>, readonly WorktreeInfo[]>;
     "workspace.createWorktree": RpcReq<
         Pid & { readonly sessionId?: string; readonly branch?: string; readonly baseRef?: string },
@@ -483,6 +523,14 @@ export interface RpcMethods {
     "workspace.restoreCheckpoint": RpcReq<
         Sid & { readonly ref: string },
         { readonly restored: boolean }
+    >;
+    "workspace.diffCheckpoints": RpcReq<
+        WsTarget & {
+            readonly fromRef: string;
+            readonly toRef?: string;
+            readonly ignoreWhitespace?: boolean;
+        },
+        readonly GitDiffFile[]
     >;
     "workspace.listInstances": RpcNoArg<readonly JsonObject[]>;
     // memory

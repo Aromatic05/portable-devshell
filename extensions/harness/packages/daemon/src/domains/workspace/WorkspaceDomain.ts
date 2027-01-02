@@ -32,16 +32,20 @@ import {
     writeWorkspaceFile,
 } from "./Files.js";
 import {
+    applyGitPatch,
     cloneGitRepo,
     commitGit,
     createPullRequest,
     discardGitChanges,
+    getFailedCheckLogs,
     getGitDiff,
     getGitStatus,
     getPullRequestStatus,
+    hasGitUpstream,
     initGitRepo,
     listGitBranches,
     pushGit,
+    runGitConflictAction,
     stageGitFiles,
     switchGitBranch,
     unstageGitFiles,
@@ -147,6 +151,20 @@ export class WorkspaceDomain {
         stageGitFiles(this.pool, t, paths, opts);
     gitUnstage = (t: WorkspaceTarget, paths?: readonly string[], opts?: WorkspaceCallOptions) =>
         unstageGitFiles(this.pool, t, paths, opts);
+    gitStageHunk = (
+        t: WorkspaceTarget,
+        patch: string,
+        opts?: WorkspaceCallOptions & { readonly unstage?: boolean },
+    ) => applyGitPatch(this.pool, t, patch, { ...opts, cached: true, reverse: opts?.unstage });
+    gitDiscardHunk = (t: WorkspaceTarget, patch: string, opts?: WorkspaceCallOptions) =>
+        applyGitPatch(this.pool, t, patch, { ...opts, cached: false, reverse: true });
+    gitConflictAction = (
+        t: WorkspaceTarget,
+        action: "continue" | "abort",
+        opts?: WorkspaceCallOptions,
+    ) => runGitConflictAction(this.pool, t, action, opts);
+    gitHasUpstream = (t: WorkspaceTarget, opts?: WorkspaceCallOptions) =>
+        hasGitUpstream(this.pool, t, opts);
     gitCommit = (t: WorkspaceTarget, msg: string, opts?: Parameters<typeof commitGit>[3]) =>
         commitGit(this.pool, t, msg, opts);
     gitPush = (t: WorkspaceTarget, opts?: Parameters<typeof pushGit>[2]) =>
@@ -165,6 +183,11 @@ export class WorkspaceDomain {
         createPullRequest(this.pool, t, input);
     getPrStatus = (t: WorkspaceTarget, prRef?: string | number, opts?: WorkspaceCallOptions) =>
         getPullRequestStatus(this.pool, t, prRef, opts);
+    getFailedCheckLogs = (
+        t: WorkspaceTarget,
+        input?: Parameters<typeof getFailedCheckLogs>[2],
+        opts?: WorkspaceCallOptions,
+    ) => getFailedCheckLogs(this.pool, t, input, opts);
 
     // Worktrees
     createWorktree = (input: Parameters<WorktreeManager["createWorktree"]>[0]) =>
@@ -190,8 +213,8 @@ export class WorkspaceDomain {
     diffCheckpoints = (
         t: WorkspaceTarget,
         fromRef: string,
-        toRef: string,
-        opts?: WorkspaceCallOptions,
+        toRef?: string,
+        opts?: WorkspaceCallOptions & { readonly ignoreWhitespace?: boolean },
     ) => diffWorkspaceCheckpoints(this.pool, t, fromRef, toRef, opts);
 
     // Hook trust, scripts & edge terminal

@@ -28,6 +28,7 @@ export interface AddDiffCommentInput {
     readonly lineStart: number;
     readonly lineEnd?: number;
     readonly side?: "old" | "new";
+    readonly excerpt?: string;
     readonly body: string;
 }
 
@@ -58,6 +59,8 @@ export interface UpdatePrPatch {
 }
 
 function rowToDiffComment(row: Record<string, unknown>): DiffComment {
+    const excerpt =
+        typeof row.excerpt === "string" && row.excerpt.length > 0 ? row.excerpt : undefined;
     return {
         id: String(row.id),
         sessionId: String(row.session_id),
@@ -67,6 +70,7 @@ function rowToDiffComment(row: Record<string, unknown>): DiffComment {
             ? { lineEnd: Number(row.line_end) }
             : {}),
         ...(row.side === "old" || row.side === "new" ? { side: row.side } : {}),
+        ...(excerpt ? { excerpt } : {}),
         body: String(row.body),
         resolved: Boolean(row.resolved),
         createdAt: String(row.created_at),
@@ -113,7 +117,14 @@ export function getUnresolvedCommentsSummary(
                 ? `${comment.lineStart}-${comment.lineEnd}`
                 : `${comment.lineStart}`;
         const sideTag = comment.side ? ` (${comment.side})` : "";
-        const line = `- ${comment.filePath}:${lineRange}${sideTag}: ${comment.body}`;
+        const fence = comment.excerpt?.includes("```") ? "````" : "```";
+        const excerptBlock = comment.excerpt
+            ? `\n  ${fence}\n${comment.excerpt
+                  .split(/\r?\n/u)
+                  .map((l) => `  ${l}`)
+                  .join("\n")}\n  ${fence}`
+            : "";
+        const line = `- ${comment.filePath}:${lineRange}${sideTag}: ${comment.body}${excerptBlock}`;
         if (usedChars + line.length + 1 > limit) {
             const remaining = limit - usedChars;
             if (remaining > 24) lines.push(`${line.slice(0, remaining - 1)}…`);
@@ -177,6 +188,10 @@ export class ReviewDomain {
             throw new Error("Diff comment lineEnd must be >= lineStart");
         }
 
+        const excerpt =
+            typeof input.excerpt === "string" && input.excerpt.trim().length > 0
+                ? input.excerpt.slice(0, 4000)
+                : null;
         const id = input.id?.trim() || `cmt_${randomUUID().slice(0, 12)}`;
         return commitDomainTx(this.store, this.bus, "review", "diff_comment.created", () => {
             const now = new Date().toISOString();
@@ -184,8 +199,8 @@ export class ReviewDomain {
                 .stmt(
                     `INSERT INTO diff_comments (
                         id, session_id, file_path, line_start, line_end, side,
-                        body, resolved, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+                        excerpt, body, resolved, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
                 )
                 .run(
                     id,
@@ -194,6 +209,7 @@ export class ReviewDomain {
                     input.lineStart,
                     input.lineEnd ?? null,
                     input.side ?? null,
+                    excerpt,
                     body,
                     now,
                     now,
