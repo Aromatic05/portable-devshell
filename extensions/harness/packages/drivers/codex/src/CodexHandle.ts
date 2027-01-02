@@ -260,6 +260,7 @@ export class CodexHandle implements HarnessHandle {
             // P2-7: respect per-turn input.systemInstructions when provided
             const parts: string[] = [];
             if (input.systemInstructions?.trim()) parts.push(input.systemInstructions.trim());
+            if (input.turnContext?.trim()) parts.push(input.turnContext.trim());
             if (input.handoff?.summary) parts.push(`[Context Handoff]\n${input.handoff.summary}`);
             parts.push(input.prompt);
 

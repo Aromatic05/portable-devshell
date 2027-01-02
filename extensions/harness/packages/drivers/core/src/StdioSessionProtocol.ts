@@ -1,3 +1,5 @@
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import type {
     ApprovalProfile,
     AttachmentRef,
@@ -303,7 +305,12 @@ export function extractSessionToolIdentity(
     const kind = asString(toolCall.kind)?.trim();
     const rawIn = pickRecord(toolCall, "rawInput");
     const meta = pickRecord(toolCall, "_meta");
-    const isShell = typeof rawIn?.CommandLine === "string";
+    const isShell =
+        kind === "execute" ||
+        typeof rawIn?.CommandLine === "string" ||
+        typeof rawIn?.command === "string" ||
+        typeof rawIn?.cmd === "string" ||
+        typeof rawIn?.script === "string";
 
     const make = (toolName: string, fb: string, forcedBridge?: boolean): SessionToolIdentity => {
         let summary = fb;
@@ -319,21 +326,39 @@ export function extractSessionToolIdentity(
             forcedBridge ??
             (!isShell &&
                 (toolName.startsWith(`mcp__${mcpServerName}__`) ||
-                    toolName.startsWith(`mcp_${mcpServerName}_`) ||
-                    toolName.startsWith("ds_")));
+                    toolName.startsWith(`mcp_${mcpServerName}_`)));
         return { toolName, isBridge, summary };
     };
-
-    const metaMcp = meta ? pickRecord(meta, "mcp") : undefined;
-    const srv = asString(rawIn?.ServerName) ?? asString(metaMcp?.server);
-    const tool = asString(rawIn?.ToolName) ?? asString(metaMcp?.tool);
-    if (srv && tool) return make(`mcp__${srv}__${tool}`, title ?? `Call mcp__${srv}__${tool}`);
 
     const ccMeta = meta ? pickRecord(meta, "claudeCode") : undefined;
     const explicit =
         pickString(toolCall, "toolName", "name") ??
         (meta ? pickString(meta, "toolName", "tool_name") : undefined) ??
         asString(ccMeta?.toolName);
+
+    const metaMcp = meta ? pickRecord(meta, "mcp") : undefined;
+    const metaSrv = asString(metaMcp?.server);
+    const metaTool = asString(metaMcp?.tool);
+    if (metaSrv && metaTool) {
+        return make(
+            `mcp__${metaSrv}__${metaTool}`,
+            title ?? `Call mcp__${metaSrv}__${metaTool}`,
+            !isShell && metaSrv === mcpServerName,
+        );
+    }
+
+    if (!explicit || explicit === "call_mcp_tool") {
+        const rawSrv = asString(rawIn?.ServerName);
+        const rawTool = asString(rawIn?.ToolName);
+        if (rawSrv && rawTool && !isShell) {
+            return make(
+                `mcp__${rawSrv}__${rawTool}`,
+                title ?? `Call mcp__${rawSrv}__${rawTool}`,
+                rawSrv === mcpServerName,
+            );
+        }
+    }
+
     if (explicit) {
         if (explicit.startsWith(`mcp_${mcpServerName}_`)) {
             const t = explicit.slice(`mcp_${mcpServerName}_`.length);
@@ -341,7 +366,7 @@ export function extractSessionToolIdentity(
                 return make(
                     `mcp__${mcpServerName}__${t}`,
                     title ?? `Approve mcp__${mcpServerName}__${t}`,
-                    true,
+                    !isShell,
                 );
         }
         return make(explicit, title ?? `Approve ${explicit}`);
@@ -354,14 +379,14 @@ export function extractSessionToolIdentity(
                 const t = rest.slice(mcpServerName.length + 1);
                 if (t) return make(`mcp__${mcpServerName}__${t}`, title, true);
             }
-            return make(`mcp_${rest}`, title);
+            return make(`mcp_${rest}`, title, false);
         }
     }
 
     const native = title ? /^(?:Run|Running)\s+([a-z][a-z0-9_]*)\??$/u.exec(title)?.[1] : undefined;
-    if (native && title) return make(native, title);
+    if (native && title) return make(native, title, false);
     const toolName = title || kind || fallbackName;
-    return make(toolName, title ?? `Approve ${toolName}`);
+    return make(toolName, title ?? `Approve ${toolName}`, false);
 }
 
 export function selectPermOutcome(
@@ -481,6 +506,48 @@ export function sanitizeCompactSummary(raw: string | undefined, max = 4_000): st
     return t.length > max ? `${t.slice(0, max - 3).trimEnd()}...` : t;
 }
 
+const MAX_INLINE_TEXT_ATT_BYTES = 64 * 1024;
+const BINARY_MIME_RE =
+    /^(?:image|audio|video)\/|^application\/(?:pdf|zip|gzip|x-tar|x-7z|octet-stream)/iu;
+const TEXT_MIME_RE =
+    /^(?:text\/|application\/(?:json|xml|javascript|typescript|x-yaml|yaml|toml|x-sh|sql))/iu;
+const TEXT_EXT_RE =
+    /\.(?:txt|log|md|markdown|json|ya?ml|toml|ini|conf|cfg|env|csv|tsv|xml|html?|css|scss|js|jsx|mjs|cjs|ts|tsx|py|rs|go|java|c|cpp|h|hpp|sh|bash|zsh|sql|diff|patch)$/iu;
+
+function loadTextAttachment(urlOrPath: string, name: string, mimeType: string): string | undefined {
+    const mime = mimeType.trim().toLowerCase();
+    if (BINARY_MIME_RE.test(mime) && mime !== "application/octet-stream") return undefined;
+    if (!TEXT_MIME_RE.test(mime) && !TEXT_EXT_RE.test(name)) return undefined;
+    const raw = urlOrPath.trim();
+    if (!raw || raw.startsWith("http://") || raw.startsWith("https://")) return undefined;
+    let fd: number | undefined;
+    try {
+        const fsPath = raw.startsWith("file://") ? fileURLToPath(raw) : raw;
+        const nofollow = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
+        fd = openSync(fsPath, constants.O_RDONLY | nofollow);
+        const st = fstatSync(fd);
+        if (!st.isFile() || st.size === 0) return undefined;
+        const toRead = Math.min(st.size, MAX_INLINE_TEXT_ATT_BYTES);
+        const buf = Buffer.allocUnsafe(toRead);
+        const bytesRead = readSync(fd, buf, 0, toRead, 0);
+        if (bytesRead <= 0) return undefined;
+        const slice = buf.subarray(0, bytesRead);
+        // Reject binary payloads containing NUL bytes
+        if (slice.subarray(0, Math.min(bytesRead, 4096)).includes(0)) return undefined;
+        const body = slice.toString("utf8");
+        return st.size > bytesRead ? `${body}\n...[truncated, total ${st.size} bytes]` : body;
+    } catch {
+        return undefined;
+    } finally {
+        if (fd !== undefined) {
+            try {
+                closeSync(fd);
+            } catch {
+                // ignore
+            }
+        }
+    }
+}
 export function buildPromptBlocks(
     text: string,
     attachments?: readonly AttachmentRef[],
@@ -492,6 +559,18 @@ export function buildPromptBlocks(
             const img = loadImageBase64(att.url, att.mimeType);
             if (img) {
                 blocks.push({ type: "image", data: img.base64, mimeType: img.mimeType });
+                continue;
+            }
+        }
+        if (att.url) {
+            const textBody = loadTextAttachment(att.url, att.name, att.mimeType);
+            if (textBody !== undefined) {
+                const safeName = att.name.replace(/["\r\n]/gu, "'");
+                const safeMime = att.mimeType.replace(/["\r\n]/gu, "");
+                blocks.push({
+                    type: "text",
+                    text: `<attachment name="${safeName}" mime="${safeMime}">\n${textBody}\n</attachment>`,
+                });
                 continue;
             }
         }

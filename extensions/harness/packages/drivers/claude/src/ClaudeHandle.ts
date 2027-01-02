@@ -201,6 +201,7 @@ export class ClaudeHandle implements HarnessHandle {
         // P2-7: respect per-turn input.systemInstructions when provided
         const promptParts: string[] = [];
         if (input.systemInstructions?.trim()) promptParts.push(input.systemInstructions.trim());
+        if (input.turnContext?.trim()) promptParts.push(input.turnContext.trim());
         if (input.handoff?.summary) promptParts.push(`[Context Handoff]\n${input.handoff.summary}`);
         promptParts.push(input.prompt);
         const payload = prepareUserPayload(
