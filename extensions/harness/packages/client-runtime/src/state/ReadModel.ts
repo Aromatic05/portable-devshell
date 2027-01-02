@@ -12,6 +12,7 @@ import {
     type SessionInboxState,
     type StepItem,
     type Thread,
+    type ThreadContextState,
     type ThreadStatus,
     type ToolCallItem,
     type ToolResultItem,
@@ -432,10 +433,35 @@ function buildTimeline(
     };
 }
 
+/** Returns threads belonging to `sessionId` via the O(1) `threadsBySession` index (with fallback for partial test states). */
+export function selectSessionThreads(state: ClientState, sessionId: string): readonly Thread[] {
+    const indexed = state.server.threadsBySession?.[sessionId];
+    if (indexed) {
+        const out: Thread[] = [];
+        for (const tid of indexed) {
+            const th = state.server.threads[tid];
+            if (th) out.push(th);
+        }
+        return out;
+    }
+    return Object.values(state.server.threads).filter((t) => t.sessionId === sessionId);
+}
+
+/** Merges live streaming context usage over committed `thread.context` without mutating `state.server.threads`. */
+export function selectThreadContext(
+    state: ClientState,
+    threadId: string | undefined,
+): ThreadContextState | undefined {
+    if (!threadId) return undefined;
+    return (
+        state.server.streamingUsageByThread?.[threadId] ?? state.server.threads[threadId]?.context
+    );
+}
+
 /** Stitches `.era-1 -> .era-2 -> main` chronologically, appends streaming deltas, segments by `user_message` (R09, R37). */
 export function selectSessionTimeline(state: ClientState, sessionId: string): SessionTimeline {
-    const lineage = Object.values(state.server.threads)
-        .filter((t) => t.sessionId === sessionId && isMainEraThread(t))
+    const lineage = selectSessionThreads(state, sessionId)
+        .filter((t) => isMainEraThread(t))
         .sort(
             (a, b) =>
                 getEraOrder(a.segment)! - getEraOrder(b.segment)! ||
@@ -489,8 +515,7 @@ export function selectSessionSubagents(
 ): readonly SubagentNode[] {
     const sessionThreads = new Map<string, Thread>();
     const subagents: Thread[] = [];
-    for (const thread of Object.values(state.server.threads)) {
-        if (thread.sessionId !== sessionId) continue;
+    for (const thread of selectSessionThreads(state, sessionId)) {
         sessionThreads.set(thread.id, thread);
         if (thread.role === "subagent" || thread.parentThreadId !== undefined)
             subagents.push(thread);
@@ -701,7 +726,6 @@ export function selectThreadPath(state: ClientState, threadId: string): string |
     const thread = state.server.threads[threadId];
     if (!thread) return undefined;
     const byId = new Map<string, Thread>();
-    for (const c of Object.values(state.server.threads))
-        if (c.sessionId === thread.sessionId) byId.set(c.id, c);
+    for (const c of selectSessionThreads(state, thread.sessionId)) byId.set(c.id, c);
     return safeResolvePath(thread, byId);
 }

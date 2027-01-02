@@ -3,10 +3,12 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useHarnessClient, useHarnessSelector, useI18n } from "../../context/HarnessContext.js";
 import {
     escapeHtml,
+    getHljsVersion,
     isKatexLoaded,
     loadKatex,
     renderMarkdownToHtml,
     renderMermaidSvg,
+    subscribeHljs,
 } from "../../lib/markdown.js";
 import { resolveTheme } from "../../lib/theme.js";
 import styles from "../../styles/Chat.module.css";
@@ -134,11 +136,23 @@ export const MarkdownView = memo(function MarkdownView({
     const { t } = useI18n();
     const containerRef = useRef<HTMLDivElement | null>(null);
     const [katexReady, setKatexReady] = useState(isKatexLoaded);
+    const [hljsVer, setHljsVer] = useState(getHljsVersion);
     const copyLabel = t("Copy");
     const rendered = useMemo(() => {
         void katexReady;
+        void hljsVer;
         return renderMarkdownToHtml(content, copyLabel);
-    }, [content, copyLabel, katexReady]);
+    }, [content, copyLabel, katexReady, hljsVer]);
+
+    useEffect(() => {
+        if (!rendered.hasPendingHighlight) return undefined;
+        const latest = getHljsVersion();
+        if (latest !== hljsVer) {
+            setHljsVer(latest);
+            return undefined;
+        }
+        return subscribeHljs(() => setHljsVer(getHljsVersion()));
+    }, [rendered.hasPendingHighlight, hljsVer]);
 
     useEffect(() => {
         if (!rendered.hasMath || katexReady) return undefined;

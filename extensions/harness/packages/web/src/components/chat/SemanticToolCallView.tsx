@@ -5,7 +5,7 @@ import type {
     ToolCallItem,
     ToolResultItem,
 } from "@portable-devshell/harness-contracts";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "react";
 
 import { useHarnessClient, useHarnessSelector, useI18n } from "../../context/HarnessContext.js";
 import {
@@ -41,7 +41,10 @@ import {
 } from "../ui/Icons.js";
 import { Btn, CopyButton, HighlightText, Tag } from "../ui/Primitives.js";
 import { MarkdownView } from "./MarkdownView.js";
-import { UiRenderView } from "./UiRenderView.js";
+
+const UiRenderView = lazy(() =>
+    import("./UiRenderView.js").then((m) => ({ default: m.UiRenderView })),
+);
 
 const OUTPUT_LINE_LIMIT = 40;
 const UI_RENDER_TOOL_RE = /(?:^|[._:])ui_render$/iu;
@@ -444,7 +447,9 @@ export const SemanticToolCallView = memo(function SemanticToolCallView({
     if (uiRenderSpec) {
         return (
             <div data-item-id={call.id} data-testid="tool-ui-render">
-                <UiRenderView title={uiRenderSpec.title} spec={uiRenderSpec.spec} />
+                <Suspense fallback={null}>
+                    <UiRenderView title={uiRenderSpec.title} spec={uiRenderSpec.spec} />
+                </Suspense>
             </div>
         );
     }

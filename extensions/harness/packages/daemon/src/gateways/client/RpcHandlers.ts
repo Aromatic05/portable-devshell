@@ -1385,19 +1385,11 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
         const sessionId = rpcOptStr(p, "sessionId");
         const limit = rpcOptNum(p, "limit") ?? 50;
         const hits = store.searchItems(query, compactObject({ projectId, sessionId, limit }));
-        const items = hits
-            .map((h) => {
-                const row = store.stmt("SELECT payload_json FROM items WHERE id = ?").get(h.id) as
-                    { payload_json: string } | undefined;
-                return row
-                    ? {
-                          item: JSON.parse(row.payload_json) as StepItem,
-                          sessionId: h.sessionId,
-                          snippet: h.text.slice(0, 240),
-                      }
-                    : undefined;
-            })
-            .filter((x): x is NonNullable<typeof x> => x !== undefined);
+        const items = hits.map((h) => ({
+            item: JSON.parse(h.payloadJson) as StepItem,
+            sessionId: h.sessionId,
+            snippet: h.text.slice(0, 240),
+        }));
         const memories = rpcOptBool(p, "includeMemories")
             ? memory.search(query, compactObject({ projectId, sessionId, limit }))
             : undefined;

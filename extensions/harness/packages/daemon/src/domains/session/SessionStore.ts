@@ -272,6 +272,18 @@ export class SessionStore {
             threadId,
         ).map(rowToTurn);
 
+    listTurnsByIds(turnIds: readonly string[]): Turn[] {
+        if (turnIds.length === 0) return [];
+        const placeholders = turnIds.map(() => "?").join(", ");
+        return (
+            this.store.db
+                .prepare(
+                    `SELECT * FROM turns WHERE id IN (${placeholders}) ORDER BY created_at ASC, rowid ASC`,
+                )
+                .all(...turnIds) as Row[]
+        ).map(rowToTurn);
+    }
+
     requireInteraction = (id: string): Interaction => {
         const r = this.one("SELECT * FROM interactions WHERE id = ?", id);
         if (!r) throw new Error(`Interaction "${id}" not found`);

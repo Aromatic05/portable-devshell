@@ -258,15 +258,21 @@ export class LiveRegistry {
     }
 
     async evictIdle(nowMs = Date.now()): Promise<string[]> {
+        const idleCandidates = Array.from(this.threads.entries()).filter(
+            ([, live]) => nowMs - live.lastActivityAt >= this.idleTimeoutMs,
+        );
+        if (idleCandidates.length === 0) return [];
+        const activePorts = this.hasActiveListeningPorts
+            ? await Promise.all(
+                  idleCandidates.map(([, live]) =>
+                      this.hasActiveListeningPorts!(live).catch(() => false),
+                  ),
+              )
+            : undefined;
         const evicted: string[] = [];
-        for (const [threadId, live] of Array.from(this.threads.entries())) {
-            if (nowMs - live.lastActivityAt < this.idleTimeoutMs) continue;
-            if (
-                this.hasActiveListeningPorts &&
-                (await this.hasActiveListeningPorts(live).catch(() => false))
-            ) {
-                continue;
-            }
+        for (let i = 0; i < idleCandidates.length; i += 1) {
+            if (activePorts?.[i]) continue;
+            const threadId = idleCandidates[i]![0];
             if (await this.evictThread(threadId)) {
                 evicted.push(threadId);
             }

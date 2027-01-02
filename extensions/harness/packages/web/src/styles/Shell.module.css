@@ -242,6 +242,10 @@
 .sessionList {
     gap: 2px;
 }
+.projectGroup {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 220px;
+}
 .sessionList {
     padding-left: 2px;
 }
@@ -770,9 +774,6 @@
     font-weight: 500;
     max-width: 300px;
 }
-.topbarCopyPathBtn {
-    color: var(--text-muted);
-}
 .topbarContextBtn {
     font: 11px var(--font-mono);
     font-variant-numeric: tabular-nums;
@@ -787,9 +788,6 @@
     height: 6px;
     background: var(--accent-blue);
     margin-left: 2px;
-}
-.topbarStopBtn {
-    color: var(--accent-rose-text);
 }
 .topbarSidebarBtn,
 .topbarMobileMoreBtn {
@@ -1231,8 +1229,7 @@
     .topbarSurfaceTrio,
     .topbarProjectBtn,
     .topbarProjectSolo,
-    .topbarSep,
-    .topbarCopyPathBtn {
+    .topbarSep {
         display: none;
     }
     .topbarMobileOnly,

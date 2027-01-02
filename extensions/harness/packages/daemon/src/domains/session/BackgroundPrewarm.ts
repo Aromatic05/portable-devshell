@@ -14,6 +14,7 @@ export const DEFAULT_PREWARM_THRESHOLD_RATIO = 0.7;
 export const DEFAULT_PREWARM_DEBOUNCE_MS = 1_500;
 export const DEFAULT_PREWARM_TTL_MS = 15 * 60_000;
 export const DEFAULT_PREWARM_MAX_ENTRIES = 64;
+const MAX_CONCURRENT_PREWARMS = 2;
 
 export interface BackgroundPrewarmOptions {
     readonly thresholdRatio?: number;
@@ -167,7 +168,7 @@ export class BackgroundPrewarm {
     }
 
     private startBuild(threadId: string, seq: number): void {
-        if (this.closed) return;
+        if (this.closed || this.inFlight.size >= MAX_CONCURRENT_PREWARMS) return;
         const { s, providers, collectHandoffNotes } = this.deps;
         const thread = s.getThread(threadId);
         if (!thread || !this.shouldPrewarm(thread)) return;

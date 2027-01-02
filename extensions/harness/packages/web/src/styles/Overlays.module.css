@@ -518,30 +518,6 @@
 .providerFlatToggle:hover {
     color: var(--text-primary);
 }
-.capGrid {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-}
-.capPill {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 3px 8px;
-    border-radius: var(--radius-full);
-    font-size: 11px;
-    border: 1px solid var(--border-hairline);
-}
-.capPillYes {
-    background: var(--accent-emerald-soft);
-    border-color: var(--accent-emerald-border);
-    color: var(--accent-emerald-text);
-}
-.capPillNo {
-    background: var(--bg-surface);
-    color: var(--text-muted);
-    opacity: 0.65;
-}
 .projectsOverviewGrid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
@@ -616,7 +592,6 @@
     border: 1px solid var(--border-hairline);
     background: var(--bg-surface);
 }
-.providerCard,
 .itemCard {
     border: 1px solid var(--border-hairline);
     border-radius: var(--radius-md);
@@ -626,7 +601,6 @@
     flex-direction: column;
     gap: 8px;
 }
-.providerHead,
 .itemHead {
     display: flex;
     align-items: center;
@@ -782,28 +756,6 @@
     background: transparent;
     font-size: 14px;
     color: var(--text-primary);
-}
-.instanceList {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-}
-.instanceChip {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 5px 10px;
-    border-radius: var(--radius-full);
-    border: 1px solid var(--border-subtle);
-    background: var(--bg-surface);
-    font-size: 12px;
-    color: var(--text-secondary);
-}
-.instanceChipActive {
-    background: var(--accent-blue-soft);
-    border-color: var(--accent-blue-border);
-    color: var(--accent-blue-text);
-    font-weight: 500;
 }
 .dirBrowser {
     border: 1px solid var(--border-hairline);
@@ -1021,14 +973,10 @@
     flex-shrink: 0;
 }
 .detailsBlock,
-.detailsSublist,
 .detailsQuotaItem {
     display: flex;
     flex-direction: column;
     gap: 6px;
-}
-.detailsSublist {
-    gap: 2px;
 }
 .detailsQuotaItem {
     gap: 3px;
@@ -1039,8 +987,7 @@
 }
 .detailsHeadRow,
 .detailsModelRow,
-.detailsSectionHead,
-.detailsSectionToggle {
+.detailsSectionHead {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -1100,8 +1047,6 @@
 .detailsCloseBtn:hover,
 .detailsCtxTrigger:hover,
 .detailsCtxTriggerOpen,
-.detailsSectionToggle:hover,
-.detailsActionRow:hover,
 .detailsCompactBtn:hover:not(:disabled) {
     background: var(--bg-hover);
 }
@@ -1134,8 +1079,7 @@
     font-size: 11.5px;
 }
 .detailsCtxLabel,
-.detailsBreakdownKey,
-.detailsRowIcon {
+.detailsBreakdownKey {
     color: var(--text-muted);
     flex-shrink: 0;
 }
@@ -1147,8 +1091,7 @@
 .detailsCtxValWarn {
     color: var(--accent-amber);
 }
-.detailsCtxValDanger,
-.detailsDiffDel {
+.detailsCtxValDanger {
     color: var(--accent-rose);
 }
 .detailsBar {
@@ -1220,17 +1163,11 @@
     opacity: 0.5;
     cursor: not-allowed;
 }
-.detailsQuotaReset,
-.detailsTaskDetail {
+.detailsQuotaReset {
     font-size: 10px;
     color: var(--text-muted);
 }
-.detailsTaskDetail {
-    font-family: var(--font-mono);
-    flex-shrink: 0;
-}
-.detailsSectionHead,
-.detailsSectionToggle {
+.detailsSectionHead {
     width: 100%;
     text-align: left;
     padding: 1px 2px;
@@ -1248,37 +1185,6 @@
     font: 500 10.5px var(--font-mono);
     font-variant-numeric: tabular-nums;
     color: var(--text-muted);
-}
-.detailsActionRow {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    width: 100%;
-    padding: 5px 6px;
-    border-radius: var(--radius-xs);
-    font-size: 12px;
-    color: var(--text-primary);
-    text-align: left;
-    text-decoration: none;
-}
-.detailsDiffStats {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    font: 500 11px var(--font-mono);
-    font-variant-numeric: tabular-nums;
-    flex-shrink: 0;
-}
-.detailsDiffAdd {
-    color: var(--accent-emerald);
-}
-.detailsTaskRow {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 3px 6px;
-    font-size: 11.5px;
-    color: var(--text-secondary);
 }
 .detailsPlanList {
     display: flex;
@@ -1679,7 +1585,6 @@
         padding: 6px;
     }
     .settingsGrid2,
-    .providersMasterDetail,
     .appearanceGrid,
     .promptSectionGrid,
     .paletteSplit {

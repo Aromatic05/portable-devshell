@@ -15,6 +15,8 @@ import type {
     WorkspaceFileEntry,
 } from "@portable-devshell/harness-contracts";
 import {
+    lazy,
+    Suspense,
     useCallback,
     useEffect,
     useMemo,
@@ -78,8 +80,13 @@ import {
     type TriggerSourceBadge,
     type TriggerSuggestion,
 } from "./ComposerTriggerPopover.js";
-import { ModelPickerPopover } from "./ModelPickerPopover.js";
 import { PromptStashPopover } from "./PromptStashPopover.js";
+
+const ModelPickerPopover = lazy(() =>
+    import("./ModelPickerPopover.js").then((m) => ({ default: m.ModelPickerPopover })),
+);
+
+const DRAFT_SYNC_DEBOUNCE_MS = 120;
 
 export interface ComposerProps {
     readonly mode?: "thread" | "launchpad";
@@ -408,14 +415,78 @@ export function Composer({
         return () => mql.removeEventListener("change", onChange);
     }, []);
 
-    const text = usesLocalDraft ? ui.launchText : (draft?.text ?? "");
+    const storeDraftText = draft?.text ?? "";
+    const [localDraftText, setLocalDraftText] = useState(storeDraftText);
+    const prevThreadIdRef = useRef(threadId);
+    const lastSyncedTextRef = useRef(storeDraftText);
+    const pendingSyncRef = useRef<{
+        readonly threadId: string;
+        readonly text: string;
+        readonly timer: number;
+    } | null>(null);
+
+    const flushDraftSync = useCallback(
+        (overrideText?: string) => {
+            const pending = pendingSyncRef.current;
+            if (pending) {
+                window.clearTimeout(pending.timer);
+                pendingSyncRef.current = null;
+            }
+            if (usesLocalDraft && !pending) return;
+            const targetTid =
+                overrideText !== undefined ? threadId : (pending?.threadId ?? threadId);
+            const targetText = overrideText ?? pending?.text;
+            if (!targetTid || targetText === undefined) return;
+            if (targetTid === threadId) lastSyncedTextRef.current = targetText;
+            const curStoreText = client.store.getState().ui.draftsByThread[targetTid]?.text ?? "";
+            if (targetText !== curStoreText) client.setDraftText(targetTid, targetText);
+        },
+        [client, threadId, usesLocalDraft],
+    );
+
+    useEffect(() => {
+        if (usesLocalDraft) return undefined;
+        const switchedThread = prevThreadIdRef.current !== threadId;
+        prevThreadIdRef.current = threadId;
+        if (switchedThread || storeDraftText !== lastSyncedTextRef.current) {
+            if (pendingSyncRef.current) {
+                window.clearTimeout(pendingSyncRef.current.timer);
+                pendingSyncRef.current = null;
+            }
+            lastSyncedTextRef.current = storeDraftText;
+            setLocalDraftText(storeDraftText);
+        }
+        return undefined;
+    }, [storeDraftText, threadId, usesLocalDraft]);
+
+    useEffect(() => () => flushDraftSync(), [flushDraftSync]);
+
+    const text = usesLocalDraft ? ui.launchText : localDraftText;
 
     const setText = useCallback(
-        (next: string) => {
-            if (usesLocalDraft) setUi((p) => ({ ...p, launchText: next, triggerDismissed: false }));
-            else if (threadId) {
+        (next: string, immediate = false) => {
+            if (usesLocalDraft) {
+                setUi((p) => ({ ...p, launchText: next, triggerDismissed: false }));
+                return;
+            }
+            if (!threadId) return;
+            setLocalDraftText(next);
+            setUi((p) => (p.triggerDismissed ? { ...p, triggerDismissed: false } : p));
+            if (pendingSyncRef.current) {
+                window.clearTimeout(pendingSyncRef.current.timer);
+                pendingSyncRef.current = null;
+            }
+            if (immediate) {
+                lastSyncedTextRef.current = next;
                 client.setDraftText(threadId, next);
-                setUi((p) => (p.triggerDismissed ? { ...p, triggerDismissed: false } : p));
+            } else {
+                const tid = threadId;
+                const timer = window.setTimeout(() => {
+                    pendingSyncRef.current = null;
+                    lastSyncedTextRef.current = next;
+                    client.setDraftText(tid, next);
+                }, DRAFT_SYNC_DEBOUNCE_MS);
+                pendingSyncRef.current = { threadId: tid, text: next, timer };
             }
         },
         [client, usesLocalDraft, threadId],
@@ -436,7 +507,7 @@ export function Composer({
         const trimmed = text.trim();
         if (!trimmed) return;
         setStashEntries(pushPromptStash(project?.id, trimmed));
-        setText("");
+        setText("", true);
         patch({ openPopover: "none" });
         notify(t("Draft stashed"), "info");
     }, [notify, project?.id, setText, t, text]);
@@ -444,7 +515,7 @@ export function Composer({
     const handlePopStash = useCallback(
         (entry: PromptStashEntry) => {
             setStashEntries(removePromptStash(project?.id, entry.id));
-            setText(entry.text);
+            setText(entry.text, true);
             patch({ openPopover: "none" });
             focusTextareaEnd(entry.text.length);
         },
@@ -454,7 +525,7 @@ export function Composer({
     const handleInsertStash = useCallback(
         (entry: PromptStashEntry) => {
             const next = text.trim().length > 0 ? `${text.trimEnd()}\n${entry.text}` : entry.text;
-            setText(next);
+            setText(next, true);
             patch({ openPopover: "none" });
             focusTextareaEnd(next.length);
         },
@@ -708,8 +779,7 @@ export function Composer({
         const { name: cmd } = parsed.spec;
         const args = parsed.rawArgs;
         const clearInput = () => {
-            if (usesLocalDraft) patch({ launchText: "" });
-            else if (threadId) client.setDraftText(threadId, "");
+            setText("", true);
         };
         const handled = (fn?: () => void): true => {
             fn?.();
@@ -866,7 +936,7 @@ export function Composer({
         const next = `${text.slice(0, trigger.start)}${item.insertText}${text.slice(trigger.end)}`;
         const pos = trigger.start + item.insertText.length;
         caretRef.current = pos;
-        setText(next);
+        setText(next, true);
         patch({ triggerDismissed: true, triggerIdx: 0 });
         window.requestAnimationFrame(() => {
             textareaRef.current?.focus();
@@ -874,14 +944,19 @@ export function Composer({
         });
     };
 
+    const effectiveDraft =
+        !usesLocalDraft && threadId
+            ? { ...(draft ?? { text: "", attachments: [] }), text }
+            : undefined;
     const canSend = usesLocalDraft
         ? (ui.launchText.trim().length > 0 || ui.launchAttachments.length > 0) &&
           !ui.sending &&
           ui.launchUploadingCount === 0
-        : Boolean(draft && selectDraftCanSend(draft)) && !ui.sending;
+        : Boolean(effectiveDraft && selectDraftCanSend(effectiveDraft)) && !ui.sending;
 
     const handleSend = async (altMode = false) => {
         if (!canSend) return;
+        flushDraftSync(text);
         const trimmed = text.trim();
         if (isCreateOnSend && onCreateThread) {
             patch({ sending: true });
@@ -961,6 +1036,11 @@ export function Composer({
                 : undefined;
         try {
             await client.sendDraft(threadId, sendMode ? { mode: sendMode } : {});
+            if (prevThreadIdRef.current === threadId) {
+                const clearedText = client.store.getState().ui.draftsByThread[threadId]?.text ?? "";
+                lastSyncedTextRef.current = clearedText;
+                setLocalDraftText(clearedText);
+            }
         } catch (err) {
             if (optId) client.removeOptimisticMessage(threadId, optId);
             notify(err instanceof Error ? err.message : String(err), "error");
@@ -1094,6 +1174,7 @@ export function Composer({
                 caretRef.current = e.target.selectionStart ?? e.target.value.length;
                 setText(e.target.value);
             }}
+            onBlur={() => flushDraftSync()}
             onSelect={(e) => {
                 caretRef.current = e.currentTarget.selectionStart ?? 0;
             }}
@@ -1452,17 +1533,21 @@ export function Composer({
                     </div>
                 )}
 
-                <ModelPickerPopover
-                    open={ui.openPopover === "model"}
-                    anchorRef={ui.isMobile ? cardRef : modelBtnRef}
-                    onClose={() => patch({ openPopover: "none" })}
-                    driverInstanceId={effDriverId}
-                    modelId={effModel}
-                    reasoningEffort={effReasoning}
-                    allowCrossDriver={isLaunchpad || surface === "main"}
-                    onSelectModel={handleSelectModel}
-                    onSelectReasoningEffort={isOwned ? handleReasoning : undefined}
-                />
+                {ui.openPopover === "model" && (
+                    <Suspense fallback={null}>
+                        <ModelPickerPopover
+                            open
+                            anchorRef={ui.isMobile ? cardRef : modelBtnRef}
+                            onClose={() => patch({ openPopover: "none" })}
+                            driverInstanceId={effDriverId}
+                            modelId={effModel}
+                            reasoningEffort={effReasoning}
+                            allowCrossDriver={isLaunchpad || surface === "main"}
+                            onSelectModel={handleSelectModel}
+                            onSelectReasoningEffort={isOwned ? handleReasoning : undefined}
+                        />
+                    </Suspense>
+                )}
 
                 <ComposerPermissionsPopover
                     open={ui.openPopover === "perm"}

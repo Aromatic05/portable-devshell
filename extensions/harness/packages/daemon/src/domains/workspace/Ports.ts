@@ -10,6 +10,7 @@ import type { WorkspaceTarget } from "./Types.js";
 
 const execFileAsync = promisify(execFile);
 const PORT_CACHE_TTL_MS = 3_000;
+const PORT_CACHE_MAX_ENTRIES = 128;
 const PORT_SCAN_TIMEOUT_MS = 3_000;
 
 export interface ListPortsOptions {
@@ -207,16 +208,29 @@ export class PortDiscoveryCache {
         let entries: readonly ListeningPortEntry[];
         const cached = this.#cache.get(key);
         if (cached && cached.expiresAt > now) {
+            this.#cache.delete(key);
+            this.#cache.set(key, cached);
             entries = cached.entries;
         } else {
+            if (cached) this.#cache.delete(key);
             const existing = this.#inFlight.get(key);
             if (existing) {
                 entries = await existing;
             } else {
                 const pending = scanListeningPorts(pool, target)
                     .then((scanned) => {
+                        const nowSet = Date.now();
+                        this.#cache.delete(key);
+                        for (const [k, v] of this.#cache) {
+                            if (v.expiresAt <= nowSet) this.#cache.delete(k);
+                        }
+                        while (this.#cache.size >= PORT_CACHE_MAX_ENTRIES) {
+                            const oldest = this.#cache.keys().next().value;
+                            if (oldest === undefined) break;
+                            this.#cache.delete(oldest);
+                        }
                         this.#cache.set(key, {
-                            expiresAt: Date.now() + PORT_CACHE_TTL_MS,
+                            expiresAt: nowSet + PORT_CACHE_TTL_MS,
                             entries: scanned,
                         });
                         return scanned;

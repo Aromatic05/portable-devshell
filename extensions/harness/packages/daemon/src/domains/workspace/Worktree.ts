@@ -24,6 +24,7 @@ import {
 } from "./Types.js";
 
 const AUTO_WORKTREE_BRANCH_RE = /^harness\/wt_[a-zA-Z0-9_-]+$/u;
+const WORKTREE_SCAN_CONCURRENCY = 8;
 
 interface ThreadWorkspaceOverride {
     readonly path?: string;
@@ -536,31 +537,65 @@ export class WorktreeManager {
                 "SELECT id, workspace_override_json FROM threads WHERE status NOT IN ('terminated', 'frozen')",
             )
             .all() as { id: string; workspace_override_json: string | null }[];
-        const activeThreadIds = new Set(activeRows.map((r) => r.id));
+        const activeThreadIds = new Set<string>();
+        const activeWorkspacePaths = new Map<string, boolean>();
+        for (const row of activeRows) {
+            activeThreadIds.add(row.id);
+            const ov = parseWorkspaceOverride(row.workspace_override_json);
+            if (!ov?.path) continue;
+            const owned = Boolean(ov.ownedByHarness);
+            const localKey = `L\0${normalizeTargetPath(true, ov.path)}`;
+            const remoteKey = `R\0${normalizeTargetPath(false, ov.path)}`;
+            activeWorkspacePaths.set(localKey, activeWorkspacePaths.get(localKey) || owned);
+            activeWorkspacePaths.set(remoteKey, activeWorkspacePaths.get(remoteKey) || owned);
+        }
+
         const gitOpts = { env: options.env, signal: options.signal, allowFailure: true };
         const git = (target: WorkspaceTarget, args: readonly string[]) =>
             runGit(this.pool, target, args, gitOpts);
+        const projectTargetCache = new Map<string, WorkspaceTarget | null>();
+        const baseShaCache = new Map<string, Promise<string | undefined>>();
 
-        const reports: CleanableWorktreeReport[] = [];
-        for (const wt of worktrees) {
-            let repoTarget: WorkspaceTarget;
-            try {
-                repoTarget = this.#resolveProjectTarget(wt.projectId);
-            } catch {
-                continue;
+        const resolveTargetCached = (projectId: string): WorkspaceTarget | undefined => {
+            if (projectTargetCache.has(projectId)) {
+                return projectTargetCache.get(projectId) ?? undefined;
             }
+            try {
+                const target = this.#resolveProjectTarget(projectId);
+                projectTargetCache.set(projectId, target);
+                return target;
+            } catch {
+                projectTargetCache.set(projectId, null);
+                return undefined;
+            }
+        };
+
+        const resolveBaseShaCached = (
+            projectId: string,
+            repoTarget: WorkspaceTarget,
+            baseRef: string | undefined,
+        ): Promise<string | undefined> => {
+            const key = `${projectId}\0${baseRef?.trim() ?? ""}`;
+            let pending = baseShaCache.get(key);
+            if (!pending) {
+                pending = this.#resolveScanBaseSha(repoTarget, baseRef, gitOpts);
+                baseShaCache.set(key, pending);
+            }
+            return pending;
+        };
+
+        const scanOne = async (wt: WorktreeInfo): Promise<CleanableWorktreeReport | undefined> => {
+            const repoTarget = resolveTargetCached(wt.projectId);
+            if (!repoTarget) return undefined;
+
             const isLocal = this.pool.isLocalInstance(repoTarget.instance);
             const normalizedWtPath = normalizeTargetPath(isLocal, wt.path);
-
-            let hasActiveThread = Boolean(wt.threadId && activeThreadIds.has(wt.threadId));
-            let externalOverride = false;
-            for (const row of activeRows) {
-                const ov = parseWorkspaceOverride(row.workspace_override_json);
-                if (ov?.path && normalizeTargetPath(isLocal, ov.path) === normalizedWtPath) {
-                    hasActiveThread = true;
-                    if (ov.ownedByHarness) externalOverride = true;
-                }
-            }
+            const pathKey = `${isLocal ? "L" : "R"}\0${normalizedWtPath}`;
+            const matchedOverride = activeWorkspacePaths.get(pathKey);
+            const hasActiveThread =
+                Boolean(wt.threadId && activeThreadIds.has(wt.threadId)) ||
+                matchedOverride !== undefined;
+            const externalOverride = matchedOverride === true;
 
             const reasons: string[] = [];
             const ownedByExternal = wt.ownedByHarness === true || externalOverride;
@@ -581,7 +616,7 @@ export class WorktreeManager {
                 cleanWorkingTree = statusRes.exitCode === 0 && !statusRes.stdout.trim();
                 if (!cleanWorkingTree) reasons.push("dirty_working_tree");
 
-                const baseSha = await this.#resolveScanBaseSha(repoTarget, wt.baseRef, gitOpts);
+                const baseSha = await resolveBaseShaCached(wt.projectId, repoTarget, wt.baseRef);
                 if (baseSha) {
                     mergedIntoBase =
                         (await git(wtTarget, ["merge-base", "--is-ancestor", "HEAD", baseSha]))
@@ -627,7 +662,7 @@ export class WorktreeManager {
                 if (hasUnpushedCommits) reasons.push("unpushed_commits");
             }
 
-            reports.push({
+            return {
                 id: wt.id,
                 projectId: wt.projectId,
                 path: wt.path,
@@ -642,9 +677,20 @@ export class WorktreeManager {
                     !hasActiveThread &&
                     (missingOnDisk || (cleanWorkingTree && mergedIntoBase && !hasUnpushedCommits)),
                 reasons,
-            });
-        }
-        return reports;
+            };
+        };
+
+        const results = new Array<CleanableWorktreeReport | undefined>(worktrees.length);
+        let nextIndex = 0;
+        const worker = async (): Promise<void> => {
+            while (nextIndex < worktrees.length) {
+                const idx = nextIndex++;
+                results[idx] = await scanOne(worktrees[idx]!);
+            }
+        };
+        const workerCount = Math.min(WORKTREE_SCAN_CONCURRENCY, worktrees.length);
+        await Promise.all(Array.from({ length: workerCount }, () => worker()));
+        return results.filter((r): r is CleanableWorktreeReport => r !== undefined);
     }
 
     async pruneCleanableWorktrees(

@@ -1,5 +1,5 @@
 import type { GitDiffFile, StepItem, Turn } from "@portable-devshell/harness-contracts";
-import { memo, useEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useEffect, useRef, useState } from "react";
 
 import {
     useHarness,
@@ -37,7 +37,10 @@ import {
     toolMatchesQuery,
 } from "./SemanticToolCallView.js";
 import { TasksSummaryRow } from "./TurnProcessGroup.js";
-import { UiRenderView } from "./UiRenderView.js";
+
+const UiRenderView = lazy(() =>
+    import("./UiRenderView.js").then((m) => ({ default: m.UiRenderView })),
+);
 
 export { SemanticToolCallView as ToolRowView, toolMatchesQuery };
 
@@ -580,7 +583,11 @@ export const StepItemView = memo(function StepItemView({
             );
 
         case "ui_render":
-            return <UiRenderView title={item.title} spec={item.spec} />;
+            return (
+                <Suspense fallback={null}>
+                    <UiRenderView title={item.title} spec={item.spec} />
+                </Suspense>
+            );
 
         case "diff_summary": {
             const MAX_VISIBLE_FILES = 6;

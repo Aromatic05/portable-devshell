@@ -16,6 +16,7 @@ import { truncateUtf8Bytes } from "../../base/index.js";
 export const MAX_TURN_SKILLS = 3;
 export const MAX_TURN_SKILL_BYTES = 16 * 1024;
 const DEFAULT_SCAN_CACHE_TTL_MS = 5_000;
+const MAX_SCAN_CACHE_ENTRIES = 64;
 
 const EXPLICIT_SKILL_TOKEN_RE = /(?:^|[\s([{"'`])\/skill:([a-z0-9][a-z0-9._-]*)/giu;
 const LEADING_SLASH_SKILL_RE = /^\s*\/([a-z0-9][a-z0-9._-]*)(?=\s|$)/iu;
@@ -400,9 +401,17 @@ export class SkillsDomain {
         const key = projectPath ? resolve(projectPath) : "";
         const cached = this.scanCache.get(key);
         if (cached && this.cacheTtlMs > 0 && Date.now() - cached.scannedAt < this.cacheTtlMs) {
+            this.scanCache.delete(key);
+            this.scanCache.set(key, cached);
             return cached.entries;
         }
         const entries = await this.scanRoots(projectPath);
+        this.scanCache.delete(key);
+        while (this.scanCache.size >= MAX_SCAN_CACHE_ENTRIES) {
+            const oldest = this.scanCache.keys().next().value;
+            if (oldest === undefined) break;
+            this.scanCache.delete(oldest);
+        }
         this.scanCache.set(key, { scannedAt: Date.now(), entries });
         return entries;
     }

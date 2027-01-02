@@ -33,6 +33,8 @@ export interface PendingEffectsDrainResult {
 }
 
 const DEFAULT_MAX_ATTEMPTS = 5;
+const EXHAUSTED_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 
 function rowToEffect(row: Record<string, unknown>): PendingEffectRecord {
     let payload: Record<string, unknown> = {};
@@ -72,6 +74,7 @@ export class PendingEffects {
     private soonTimer?: NodeJS.Timeout;
     private drainPromise?: Promise<PendingEffectsDrainResult>;
     private started = false;
+    private lastPruneAtMs = 0;
 
     constructor(
         private readonly store: Store,
@@ -127,10 +130,23 @@ export class PendingEffects {
         ).map(rowToEffect);
     }
 
+    pruneExhausted(): number {
+        const nowMs = this.nowFn().getTime();
+        const cutoff = new Date(nowMs - EXHAUSTED_RETENTION_MS).toISOString();
+        const info = this.store
+            .stmt("DELETE FROM pending_effects WHERE attempts >= max_attempts AND created_at < ?")
+            .run(cutoff);
+        const deleted = Number(info.changes);
+        if (deleted > 0) this.store.noteWrite();
+        this.lastPruneAtMs = nowMs;
+        return deleted;
+    }
+
     start(): void {
         if (this.started) return;
         this.started = true;
         this.abortCtrl = new AbortController();
+        this.pruneExhausted();
         this.pollTimer = setInterval(() => void this.drain().catch(() => {}), this.pollIntervalMs);
         this.pollTimer.unref();
         void this.drain().catch(() => {});
@@ -183,14 +199,26 @@ export class PendingEffects {
     }
 
     async #drainInternal(limit: number): Promise<PendingEffectsDrainResult> {
+        const nowMs = this.nowFn().getTime();
+        if (this.lastPruneAtMs === 0 || nowMs - this.lastPruneAtMs >= PRUNE_INTERVAL_MS) {
+            this.pruneExhausted();
+        }
+        const registeredKinds = Array.from(this.handlers.keys());
+        if (registeredKinds.length === 0) {
+            return { processed: 0, succeeded: 0, failed: 0 };
+        }
+        const placeholders = registeredKinds.map(() => "?").join(", ");
         const rows = this.store
             .stmt(
                 `SELECT * FROM pending_effects
-                 WHERE attempts < max_attempts AND next_run_at <= ?
+                 WHERE attempts < max_attempts AND next_run_at <= ? AND kind IN (${placeholders})
                  ORDER BY next_run_at ASC, created_at ASC
                  LIMIT ?`,
             )
-            .all(this.nowFn().toISOString(), limit) as Record<string, unknown>[];
+            .all(new Date(nowMs).toISOString(), ...registeredKinds, limit) as Record<
+            string,
+            unknown
+        >[];
 
         let processed = 0;
         let succeeded = 0;

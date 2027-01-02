@@ -54,7 +54,6 @@
     flex-shrink: 0;
 }
 .tabBtn:hover,
-.tabClose:hover,
 .fileRowWrap:hover {
     background: var(--bg-hover);
     color: var(--text-primary);
@@ -63,15 +62,6 @@
     background: var(--bg-active);
     color: var(--text-primary);
     font-weight: 500;
-}
-.tabClose {
-    width: 16px;
-    height: 16px;
-    border-radius: var(--radius-xs);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--text-muted);
 }
 .sheetHeaderActions,
 .inlineActions {
@@ -622,29 +612,6 @@
     flex-shrink: 0;
 }
 
-.terminalDrawer {
-    position: relative;
-    flex: 0 0 auto;
-    min-height: 130px;
-    border-top: 1px solid var(--border-strong);
-    background: var(--bg-code);
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-}
-.terminalResizeHandle {
-    position: absolute;
-    top: -3px;
-    left: 0;
-    right: 0;
-    height: 7px;
-    cursor: row-resize;
-    z-index: var(--z-sticky);
-    touch-action: none;
-}
-.terminalResizeHandle:hover {
-    background: var(--accent-blue-soft);
-}
 .terminalPane {
     background: var(--bg-code);
 }

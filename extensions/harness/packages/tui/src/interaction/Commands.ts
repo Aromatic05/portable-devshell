@@ -4,6 +4,7 @@ import {
     selectActiveSession,
     selectActiveThread,
     selectSessionTimeline,
+    selectThreadContext,
     selectThreadTimeline,
     selectTurnTps,
     selectVisibleModels,
@@ -727,8 +728,9 @@ async function executeSlashCommand(
                 const quotas = await ctx.client.providers.listQuotas().catch(() => []);
                 const lines: string[] = [];
                 if (thread) {
-                    const inputTok = thread.context?.inputTokens ?? 0;
-                    const win = thread.context?.window;
+                    const threadCtx = selectThreadContext(state, thread.id);
+                    const inputTok = threadCtx?.inputTokens ?? 0;
+                    const win = threadCtx?.window;
                     const tps = selectTurnTps(
                         [...(state.server.turnsByThread[thread.id] ?? [])]
                             .reverse()

@@ -1,3 +1,4 @@
+import { selectThreadContext } from "@portable-devshell/harness-client-runtime";
 import type { DriverInstanceConfig, DriverKind } from "@portable-devshell/harness-contracts";
 
 import {
@@ -42,21 +43,24 @@ export interface HandoffInlineBarProps {
 
 export function HandoffInlineBar({ sessionId, threadId, mode = "switch" }: HandoffInlineBarProps) {
     const { client } = useHarnessClient();
-    const { pendingSwitch, thread, drivers, autoHandoff, minTokens } = useHarnessSelector(
-        (st) => ({
-            pendingSwitch: st.server.sessions[sessionId]?.pendingSwitch,
-            thread: st.server.threads[threadId],
-            drivers: st.server.drivers,
-            autoHandoff: st.server.settings.autoHandoffOnCacheExpiry,
-            minTokens: st.server.settings.handoffMinTokens,
-        }),
-        (a, b) =>
-            a.pendingSwitch === b.pendingSwitch &&
-            a.thread === b.thread &&
-            a.drivers === b.drivers &&
-            a.autoHandoff === b.autoHandoff &&
-            a.minTokens === b.minTokens,
-    );
+    const { pendingSwitch, thread, threadContext, drivers, autoHandoff, minTokens } =
+        useHarnessSelector(
+            (st) => ({
+                pendingSwitch: st.server.sessions[sessionId]?.pendingSwitch,
+                thread: st.server.threads[threadId],
+                threadContext: selectThreadContext(st, threadId),
+                drivers: st.server.drivers,
+                autoHandoff: st.server.settings.autoHandoffOnCacheExpiry,
+                minTokens: st.server.settings.handoffMinTokens,
+            }),
+            (a, b) =>
+                a.pendingSwitch === b.pendingSwitch &&
+                a.thread === b.thread &&
+                a.threadContext === b.threadContext &&
+                a.drivers === b.drivers &&
+                a.autoHandoff === b.autoHandoff &&
+                a.minTokens === b.minTokens,
+        );
     const { locale, t } = useI18n();
     const runAction = useRunAction();
 
@@ -64,13 +68,13 @@ export function HandoffInlineBar({ sessionId, threadId, mode = "switch" }: Hando
     const isCache = mode === "cache_expired";
     if (isCache) {
         if (pendingSwitch || thread.status === "running" || !autoHandoff) return null;
-        const expiresMs = thread.context?.cacheExpiresAt
-            ? Date.parse(thread.context.cacheExpiresAt)
+        const expiresMs = threadContext?.cacheExpiresAt
+            ? Date.parse(threadContext.cacheExpiresAt)
             : Number.NaN;
         if (
             !Number.isFinite(expiresMs) ||
             expiresMs > Date.now() ||
-            (thread.context?.inputTokens ?? 0) < (minTokens ?? 40_000)
+            (threadContext?.inputTokens ?? 0) < (minTokens ?? 40_000)
         )
             return null;
     } else if (!pendingSwitch) {

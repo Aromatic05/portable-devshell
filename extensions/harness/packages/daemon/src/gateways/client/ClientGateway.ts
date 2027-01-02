@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { extname, join, relative, resolve, sep } from "node:path";
 import { Readable, type Duplex } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
+import { gzipSync } from "node:zlib";
 
 import { createAdaptorServer } from "@hono/node-server";
 import {
@@ -104,9 +105,23 @@ const ACTIVE_ATTACHMENT_MIMES = new Set([
 
 const DEFAULT_ATTACHMENT_MAX_BYTES = 50 * 1024 * 1024;
 const MAX_WS_PAYLOAD_BYTES = 16 * 1024 * 1024;
+const RPC_WS_TRANSIENT_DROP_BYTES = 512 * 1024;
+const RPC_WS_MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
 const TERMINAL_WS_HIGH_WATER_BYTES = 1024 * 1024;
 const TERMINAL_WS_LOW_WATER_BYTES = 256 * 1024;
 const WS_HEARTBEAT_INTERVAL_MS = 30_000;
+const COMPRESSIBLE_STATIC_EXTS = new Set([
+    ".js",
+    ".mjs",
+    ".css",
+    ".html",
+    ".svg",
+    ".json",
+    ".txt",
+    ".map",
+]);
+const GZIP_MIN_BYTES = 1024;
+const GZIP_CACHE_MAX_ENTRIES = 64;
 const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const SIGNAL_TO_PTY_BYTE: Readonly<Record<string, string>> = {
     SIGINT: "\x03",
@@ -237,6 +252,33 @@ const injectBaseHref = (html: string, prefix: string): string =>
               `<head$1><base href="${prefix.replace(/"/gu, "&quot;")}/" />`,
           );
 
+function acceptsGzip(header: string | null): boolean {
+    if (!header) return false;
+    for (const part of header.split(",")) {
+        const [enc, ...params] = part.trim().toLowerCase().split(";");
+        if (enc?.trim() !== "gzip") continue;
+        for (const p of params) {
+            const match = /^q\s*=\s*(.+)$/u.exec(p.trim());
+            if (match) {
+                const q = Number(match[1]);
+                if (Number.isFinite(q) && q <= 0) return false;
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+function matchesIfNoneMatch(header: string | null, etag: string): boolean {
+    if (!header) return false;
+    const norm = (tag: string) => tag.trim().replace(/^W\//u, "");
+    const target = norm(etag);
+    return header.split(",").some((part) => {
+        const trimmed = part.trim();
+        return trimmed === "*" || norm(trimmed) === target;
+    });
+}
+
 const errJson = (
     c: Context<GatewayHonoEnv>,
     code: string,
@@ -333,6 +375,8 @@ export class ClientGateway {
 
     private webDistDir?: string;
     private cachedIndexHtml?: string;
+    private cachedIndexKey?: string;
+    private readonly gzipCache = new Map<string, Buffer>();
     private draining = false;
     private closed = false;
     private httpServer?: HttpServer;
@@ -410,6 +454,8 @@ export class ClientGateway {
 
     reloadWebDist(): { readonly webDistDir?: string; readonly exists: boolean } {
         this.cachedIndexHtml = undefined;
+        this.cachedIndexKey = undefined;
+        this.gzipCache.clear();
         return {
             ...(this.webDistDir ? { webDistDir: this.webDistDir } : {}),
             exists: Boolean(this.webDistDir && existsSync(this.webDistDir)),
@@ -503,6 +549,7 @@ export class ClientGateway {
         this.rpcClients.clear();
         this.terminalClients.clear();
         this.wsTickets.clear();
+        this.gzipCache.clear();
         this.rpcWss.close();
         this.terminalWss.close();
         const server = this.httpServer;
@@ -776,36 +823,107 @@ export class ClientGateway {
                 if (info?.isFile()) {
                     const ext = extname(candidate).toLowerCase();
                     const mime = MIME_BY_EXT[ext] ?? "application/octet-stream";
-                    const buf = await readFile(candidate);
-                    return new Response(
-                        ext === ".html" ? injectBaseHref(buf.toString("utf8"), prefix) : buf,
-                        {
-                            status: 200,
+                    const cacheControl =
+                        ext !== ".html" && trimmed.startsWith("assets/")
+                            ? "public, max-age=31536000, immutable"
+                            : "no-cache";
+                    const etag = `W/"${info.size.toString(16)}-${Math.trunc(info.mtimeMs).toString(16)}"`;
+                    if (matchesIfNoneMatch(req.headers.get("if-none-match"), etag)) {
+                        return new Response(null, {
+                            status: 304,
                             headers: {
-                                "content-type": mime,
-                                "cache-control":
-                                    ext !== ".html" && trimmed.startsWith("assets/")
-                                        ? "public, max-age=31536000, immutable"
-                                        : "no-cache",
+                                etag,
+                                "cache-control": cacheControl,
+                                ...(COMPRESSIBLE_STATIC_EXTS.has(ext)
+                                    ? { vary: "Accept-Encoding" }
+                                    : {}),
                             },
-                        },
-                    );
+                        });
+                    }
+                    const buf = await readFile(candidate);
+                    const rawBuf =
+                        ext === ".html" && prefix
+                            ? Buffer.from(injectBaseHref(buf.toString("utf8"), prefix), "utf8")
+                            : buf;
+                    const cacheKey = `${candidate}:${info.mtimeMs}:${info.size}${ext === ".html" && prefix ? `:${prefix}` : ""}`;
+                    return this.buildStaticResponse(req, rawBuf, {
+                        cacheKey,
+                        ext,
+                        mime,
+                        cacheControl,
+                        etag,
+                    });
                 }
             }
         }
 
         try {
-            this.cachedIndexHtml ??= await readFile(join(rootDir, "index.html"), "utf8");
-            return new Response(injectBaseHref(this.cachedIndexHtml, prefix), {
-                status: 200,
-                headers: {
-                    "content-type": "text/html; charset=utf-8",
-                    "cache-control": "no-cache",
-                },
+            const indexPath = join(rootDir, "index.html");
+            if (this.cachedIndexHtml === undefined) {
+                const [html, info] = await Promise.all([
+                    readFile(indexPath, "utf8"),
+                    stat(indexPath),
+                ]);
+                this.cachedIndexHtml = html;
+                this.cachedIndexKey = `${indexPath}:${info.mtimeMs}:${info.size}`;
+            }
+            const rawBuf = Buffer.from(injectBaseHref(this.cachedIndexHtml, prefix), "utf8");
+            return this.buildStaticResponse(req, rawBuf, {
+                cacheKey: `${this.cachedIndexKey ?? indexPath}:${prefix}`,
+                ext: ".html",
+                mime: "text/html; charset=utf-8",
+                cacheControl: "no-cache",
             });
         } catch {
             return new Response("index.html not found", { status: 404 });
         }
+    }
+
+    private getGzippedStatic(cacheKey: string, raw: Buffer): Buffer {
+        const hit = this.gzipCache.get(cacheKey);
+        if (hit) {
+            this.gzipCache.delete(cacheKey);
+            this.gzipCache.set(cacheKey, hit);
+            return hit;
+        }
+        const compressed = gzipSync(raw);
+        if (this.gzipCache.size >= GZIP_CACHE_MAX_ENTRIES) {
+            const oldest = this.gzipCache.keys().next().value;
+            if (oldest !== undefined) this.gzipCache.delete(oldest);
+        }
+        this.gzipCache.set(cacheKey, compressed);
+        return compressed;
+    }
+
+    private buildStaticResponse(
+        req: Request,
+        rawBuf: Buffer,
+        opts: {
+            readonly cacheKey: string;
+            readonly ext: string;
+            readonly mime: string;
+            readonly cacheControl: string;
+            readonly etag?: string;
+        },
+    ): Response {
+        const compressible = COMPRESSIBLE_STATIC_EXTS.has(opts.ext);
+        const useGzip =
+            compressible &&
+            rawBuf.byteLength >= GZIP_MIN_BYTES &&
+            acceptsGzip(req.headers.get("accept-encoding"));
+        const body = useGzip ? this.getGzippedStatic(opts.cacheKey, rawBuf) : rawBuf;
+        const headers: Record<string, string> = {
+            "content-type": opts.mime,
+            "content-length": String(body.byteLength),
+            "cache-control": opts.cacheControl,
+            ...(opts.etag ? { etag: opts.etag } : {}),
+            ...(compressible ? { vary: "Accept-Encoding" } : {}),
+            ...(useGzip ? { "content-encoding": "gzip" } : {}),
+        };
+        return new Response(req.method === "HEAD" ? null : new Uint8Array(body), {
+            status: 200,
+            headers,
+        });
     }
 
     // ─── WebSocket Upgrades (`/rpc` & `/ws/terminal`) ────────────────────────
@@ -995,8 +1113,24 @@ export class ClientGateway {
 
     private broadcastRpc(envelope: ChangeEventEnvelope | TransientFrame): void {
         if (this.rpcClients.size === 0) return;
-        const payload = JSON.stringify(envelope);
-        for (const ws of this.rpcClients) safeWsSend(ws, payload);
+        const isDroppableTransient =
+            envelope.type === "transient" &&
+            (envelope.kind === "item.delta" || envelope.kind === "usage.updated");
+        let payload: string | undefined;
+        for (const ws of this.rpcClients) {
+            if (ws.readyState !== WebSocket.OPEN) continue;
+            const buffered = ws.bufferedAmount;
+            if (buffered > RPC_WS_MAX_BUFFERED_BYTES) {
+                this.rpcClients.delete(ws);
+                safeWsClose(ws, 1008, "slow consumer");
+                continue;
+            }
+            if (isDroppableTransient && buffered > RPC_WS_TRANSIENT_DROP_BYTES) {
+                continue;
+            }
+            payload ??= JSON.stringify(envelope);
+            safeWsSend(ws, payload);
+        }
     }
 
     private async attachTerminalSocket(ws: WebSocket, url: URL): Promise<void> {

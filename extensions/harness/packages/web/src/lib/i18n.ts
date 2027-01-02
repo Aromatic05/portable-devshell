@@ -1,7 +1,5 @@
 import { useSyncExternalStore } from "react";
 
-import { ZH } from "./i18n/zh.js";
-
 export type Locale = "zh" | "en";
 export type I18nKey = string;
 export type I18nParams = Readonly<Record<string, string | number>>;
@@ -27,12 +25,47 @@ function detectLocale(): Locale {
 }
 
 let currentLocale: Locale = detectLocale();
+let zhDict: Readonly<Record<string, string>> = {};
+let zhLoaded = false;
+let zhLoadPromise: Promise<void> | null = null;
 const listeners = new Set<() => void>();
+
+function notifyListeners(): void {
+    for (const fn of listeners) fn();
+}
+
+export function translate(locale: Locale, key: I18nKey, params?: I18nParams): string {
+    const raw = locale === "zh" ? (zhDict[key] ?? key) : key;
+    if (!params) return raw;
+    return raw.replace(/\{(\w+)\}/gu, (_, k: string) =>
+        Object.prototype.hasOwnProperty.call(params, k) ? String(params[k]) : `{${k}}`,
+    );
+}
+
+const EN_T: Translator = (key, params) => translate("en", key, params);
+let zhT: Translator = (key, params) => translate("zh", key, params);
+
+function ensureZhLoaded(): void {
+    if (zhLoaded || zhLoadPromise) return;
+    zhLoadPromise = import("./i18n/zh.js")
+        .then((mod) => {
+            zhDict = mod.ZH;
+            zhLoaded = true;
+            zhT = (key, params) => translate("zh", key, params);
+            notifyListeners();
+        })
+        .catch(() => {
+            zhLoadPromise = null;
+        });
+}
+
+if (currentLocale === "zh") ensureZhLoaded();
 
 export const getLocale = (): Locale => currentLocale;
 
 export function setModuleLocale(next: Locale | "zh-CN"): void {
     const normalized = normalizeLocale(next);
+    if (normalized === "zh") ensureZhLoaded();
     if (normalized === currentLocale) return;
     currentLocale = normalized;
     try {
@@ -43,17 +76,10 @@ export function setModuleLocale(next: Locale | "zh-CN"): void {
     if (typeof document !== "undefined") {
         document.documentElement.lang = normalized === "zh" ? "zh-CN" : "en";
     }
-    for (const fn of listeners) fn();
+    notifyListeners();
 }
 
 export const setLocale = setModuleLocale;
-
-export function initLocale(): Locale {
-    if (typeof document !== "undefined") {
-        document.documentElement.lang = currentLocale === "zh" ? "zh-CN" : "en";
-    }
-    return currentLocale;
-}
 
 const subscribeLocale = (fn: () => void) => {
     listeners.add(fn);
@@ -62,26 +88,16 @@ const subscribeLocale = (fn: () => void) => {
     };
 };
 
-export function translate(locale: Locale, key: I18nKey, params?: I18nParams): string {
-    const raw = locale === "zh" ? (ZH[key] ?? key) : key;
-    if (!params) return raw;
-    return raw.replace(/\{(\w+)\}/gu, (_, k: string) =>
-        Object.prototype.hasOwnProperty.call(params, k) ? String(params[k]) : `{${k}}`,
-    );
-}
+const getLocaleSnapshot = (): string => `${currentLocale}:${zhLoaded ? 1 : 0}`;
 
-const T_BY_LOCALE: Record<Locale, Translator> = {
-    zh: (key, params) => translate("zh", key, params),
-    en: (key, params) => translate("en", key, params),
-};
-
-export const t: Translator = (key, params) => T_BY_LOCALE[currentLocale](key, params);
+export const t: Translator = (key, params) => (currentLocale === "zh" ? zhT : EN_T)(key, params);
 
 export function useI18n(): {
     readonly locale: Locale;
     readonly t: Translator;
     readonly setLocale: (next: Locale | "zh-CN") => void;
 } {
-    const locale = useSyncExternalStore(subscribeLocale, getLocale, getLocale);
-    return { locale, t: T_BY_LOCALE[locale], setLocale: setModuleLocale };
+    useSyncExternalStore(subscribeLocale, getLocaleSnapshot, getLocaleSnapshot);
+    const locale = currentLocale;
+    return { locale, t: locale === "zh" ? zhT : EN_T, setLocale: setModuleLocale };
 }
