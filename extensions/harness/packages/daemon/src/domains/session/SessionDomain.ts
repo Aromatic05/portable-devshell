@@ -42,7 +42,7 @@ import {
     type HarnessHandle,
 } from "@portable-devshell/harness-driver-core";
 
-import type { ChangeBus, DomainEventSpec, Store } from "../../base/index.js";
+import type { ChangeBus, DomainEventSpec, PendingEffects, Store } from "../../base/index.js";
 import type {
     AllocateMcpScopeInput,
     McpGateway,
@@ -51,6 +51,7 @@ import type {
 import type { McpScope } from "../../gateways/mcp/ToolRegistry.js";
 import type { ProviderDomain } from "../provider/ProviderDomain.js";
 import type { WorkspaceDomain } from "../workspace/WorkspaceDomain.js";
+import { attemptUsageLimitFailover } from "./AccountFailover.js";
 import { BackgroundPrewarm, type BackgroundPrewarmOptions } from "./BackgroundPrewarm.js";
 import {
     DEFAULT_CONTEXT_POLICY,
@@ -107,6 +108,7 @@ export interface SessionDomainOptions {
     readonly providers: ProviderDomain;
     readonly mcpGateway: McpGateway;
     readonly workspace?: WorkspaceDomain;
+    readonly pendingEffects?: PendingEffects;
     readonly contributors?: readonly ContextContributor[];
     readonly resolveContextPolicy?: () => Partial<ContextPolicyConfig>;
     readonly resolvePermissionRules?: PermissionRuleResolver;
@@ -200,6 +202,7 @@ export interface SpawnSubagentInput {
     readonly boundary?: CapabilityBoundary;
     readonly spawnedBy?: { readonly turnId: string; readonly callId?: string };
     readonly wakeParent?: boolean;
+    readonly isolateWorktree?: boolean;
     readonly role?: "subagent" | "automation";
     readonly rootSegment?: string;
 }
@@ -253,6 +256,7 @@ export class SessionDomain {
     readonly liveRegistry: LiveRegistry;
     readonly prewarm: BackgroundPrewarm;
 
+    private readonly pendingEffects?: PendingEffects;
     private readonly s: SessionStore;
     private readonly projectedSync: ProjectedSync;
     private readonly eraHandoff: EraHandoffController;
@@ -270,6 +274,7 @@ export class SessionDomain {
         this.providers = options.providers;
         this.mcpGateway = options.mcpGateway;
         this.workspace = options.workspace;
+        this.pendingEffects = options.pendingEffects;
         if (options.contributors) this.contributors.push(...options.contributors);
         this.resolveContextPolicyFn = options.resolveContextPolicy;
         this.resolvePermissionRulesFn = options.resolvePermissionRules;
@@ -322,6 +327,7 @@ export class SessionDomain {
             projectedSync: this.projectedSync,
             prewarm: this.prewarm,
             ...(this.workspace ? { workspace: this.workspace } : {}),
+            ...(this.pendingEffects ? { pendingEffects: this.pendingEffects } : {}),
             getContextPolicy: () => this.getContextPolicy(),
             resolveModelContextWindow: (dId, mId) => this.resolveModelContextWindow(dId, mId),
             buildMcpScopeInput: (p, sess, th) => this.buildMcpScopeInput(p, sess, th),
@@ -332,6 +338,18 @@ export class SessionDomain {
                 this.createAndAwaitInteraction(tid, req, turnId, sig),
             materializePendingSwitch: (sid) => this.eraHandoff.materializePendingSwitch(sid),
             maybeWakeLiveParent: (cid) => this.maybeWakeLiveParent(cid),
+            attemptUsageLimitFailover: (input) =>
+                attemptUsageLimitFailover(
+                    {
+                        s: this.s,
+                        providers: this.providers,
+                        switchDriver: (sid, drvId, mdl) => this.switchDriver(sid, drvId, mdl),
+                        materializePendingSwitch: (sid) =>
+                            this.eraHandoff.materializePendingSwitch(sid),
+                        redispatchTurn: (tid, req) => this.runner.dispatchOrQueueTurn(tid, req),
+                    },
+                    input,
+                ),
             onMainTurnCompleted: (sid, tid, prompt, reply) =>
                 this.scheduleAutoTitle(sid, tid, prompt, reply),
         });
@@ -590,14 +608,38 @@ export class SessionDomain {
         });
     }
 
+    private enqueueWorktreeRemovals(
+        worktreeIds: readonly string[],
+        callerSessionId?: string,
+    ): void {
+        if (!this.pendingEffects) return;
+        for (const worktreeId of worktreeIds) {
+            this.pendingEffects.enqueue("worktree.remove", {
+                worktreeId,
+                ...(callerSessionId ? { callerSessionId } : {}),
+                force: true,
+                deleteBranch: true,
+                skipIfProtected: true,
+            });
+        }
+    }
+
     async settleSession(sessionId: string): Promise<Session> {
         const settled = await this.setSessionLifecycle(sessionId, "settled", "session.settled", {
             freezeThreads: true,
         });
         if (this.workspace) {
-            await this.workspace
-                .cleanupSessionWorktrees(sessionId, { force: true, deleteBranch: true })
-                .catch(() => {});
+            if (this.pendingEffects) {
+                this.enqueueWorktreeRemovals(
+                    this.workspace.listWorktrees({ sessionId }).map((w) => w.id),
+                    sessionId,
+                );
+                await this.pendingEffects.drain().catch(() => {});
+            } else {
+                await this.workspace
+                    .cleanupSessionWorktrees(sessionId, { force: true, deleteBranch: true })
+                    .catch(() => {});
+            }
         }
         return settled;
     }
@@ -616,19 +658,23 @@ export class SessionDomain {
             : [];
         const deleted = this.s.commitTx("session.deleted", () => {
             const info = this.s.run("DELETE FROM sessions WHERE id = ?", sessionId);
-            return info.changes === 0
-                ? { result: false, payload: null, skipPublish: true }
-                : { result: true, payload: { sessionId, projectId: existing.projectId } };
+            if (info.changes === 0) return { result: false, payload: null, skipPublish: true };
+            this.enqueueWorktreeRemovals(capturedWorktreeIds);
+            return { result: true, payload: { sessionId, projectId: existing.projectId } };
         });
-        if (deleted && this.workspace) {
-            for (const wtId of capturedWorktreeIds) {
-                await this.workspace
-                    .removeWorktree(wtId, {
-                        force: true,
-                        deleteBranch: true,
-                        skipIfProtected: true,
-                    })
-                    .catch(() => {});
+        if (deleted && this.workspace && capturedWorktreeIds.length > 0) {
+            if (this.pendingEffects) {
+                await this.pendingEffects.drain().catch(() => {});
+            } else {
+                for (const wtId of capturedWorktreeIds) {
+                    await this.workspace
+                        .removeWorktree(wtId, {
+                            force: true,
+                            deleteBranch: true,
+                            skipIfProtected: true,
+                        })
+                        .catch(() => {});
+                }
             }
         }
         return deleted;
@@ -1551,45 +1597,88 @@ export class SessionDomain {
             (driver.id === parent.driverInstanceId ? parent.model : driver.models[0]?.id);
         const role = input.role ?? "subagent";
 
-        const created = await this.liveRegistry.sessionMutex.run(session.id, async () => {
-            const now = this.s.nowIso();
-            const isHiddenRoot = role === "automation" || input.rootSegment !== undefined;
-            const threadId = newId("thr");
-            return this.s.commitTx("thread.created", () => {
-                this.s.insertThreadRow(
-                    compactObject({
-                        id: threadId,
-                        sessionId: session.id,
-                        parentThreadId: isHiddenRoot ? undefined : parent.id,
-                        segment: isHiddenRoot
-                            ? (input.rootSegment ??
-                              this.s.nextHiddenRootSegment(session.id, "auto"))
-                            : this.s.allocateUniqueChildSegment(
-                                  session.id,
-                                  parent.id,
-                                  input.name || input.agentType || "worker",
-                              ),
-                        displayName: input.name,
-                        agentType: input.agentType,
-                        spawnedBy: input.spawnedBy,
-                        role,
-                        status: "idle" as const,
-                        backing: inheritOwnedBacking(parent),
-                        driverInstanceId: driver.id,
-                        driverKind: driver.kind,
-                        model,
-                        reasoningEffort: input.reasoningEffort ?? parent.reasoningEffort,
-                        workspaceOverride: parent.workspaceOverride
-                            ? { ...parent.workspaceOverride, ownedByHarness: false }
-                            : undefined,
-                        boundary,
-                        createdAt: now,
-                    }) as InsertThreadRowInput,
-                );
-                const thread = this.s.getThread(threadId)!;
-                return { result: thread, payload: { thread } };
+        const createdWt =
+            input.isolateWorktree && this.workspace
+                ? await (() => {
+                      const project = this.s.requireProject(session.projectId);
+                      return this.workspace!.createWorktree(
+                          compactObject({
+                              projectId: project.id,
+                              sessionId: session.id,
+                              repoTarget: compactObject({
+                                  instance: project.instance,
+                                  path: project.path,
+                                  attachedEnvironments: project.attachedEnvironments,
+                              }),
+                              baseRef: project.worktreePolicy?.baseRef,
+                              policy: project.worktreePolicy,
+                          }) as Parameters<WorkspaceDomain["createWorktree"]>[0],
+                      );
+                  })()
+                : undefined;
+
+        let created: Thread;
+        try {
+            created = await this.liveRegistry.sessionMutex.run(session.id, async () => {
+                const now = this.s.nowIso();
+                const isHiddenRoot = role === "automation" || input.rootSegment !== undefined;
+                const threadId = newId("thr");
+                return this.s.commitTx("thread.created", () => {
+                    this.s.insertThreadRow(
+                        compactObject({
+                            id: threadId,
+                            sessionId: session.id,
+                            parentThreadId: isHiddenRoot ? undefined : parent.id,
+                            segment: isHiddenRoot
+                                ? (input.rootSegment ??
+                                  this.s.nextHiddenRootSegment(session.id, "auto"))
+                                : this.s.allocateUniqueChildSegment(
+                                      session.id,
+                                      parent.id,
+                                      input.name || input.agentType || "worker",
+                                  ),
+                            displayName: input.name,
+                            agentType: input.agentType,
+                            spawnedBy: input.spawnedBy,
+                            role,
+                            status: "idle" as const,
+                            backing: inheritOwnedBacking(parent),
+                            driverInstanceId: driver.id,
+                            driverKind: driver.kind,
+                            model,
+                            reasoningEffort: input.reasoningEffort ?? parent.reasoningEffort,
+                            workspaceOverride: createdWt
+                                ? {
+                                      path: createdWt.worktree.path,
+                                      branch: createdWt.worktree.branch,
+                                      ownedByHarness: false,
+                                  }
+                                : parent.workspaceOverride
+                                  ? { ...parent.workspaceOverride, ownedByHarness: false }
+                                  : undefined,
+                            boundary,
+                            createdAt: now,
+                        }) as InsertThreadRowInput,
+                    );
+                    if (createdWt) {
+                        this.s.run(
+                            "UPDATE worktrees SET thread_id = ? WHERE id = ?",
+                            threadId,
+                            createdWt.worktree.id,
+                        );
+                    }
+                    const thread = this.s.getThread(threadId)!;
+                    return { result: thread, payload: { thread } };
+                });
             });
-        });
+        } catch (err) {
+            if (createdWt && this.workspace) {
+                await this.workspace
+                    .removeWorktree(createdWt.worktree.id, { force: true, deleteBranch: true })
+                    .catch(() => {});
+            }
+            throw err;
+        }
 
         if (input.wakeParent === false || role === "automation")
             this.wakeParentDisabled.add(created.id);
@@ -2500,6 +2589,65 @@ export class SessionDomain {
         return cleaned || undefined;
     }
 
+    async runAutoTitle(
+        sessionId: string,
+        threadId: string,
+        prompt: string,
+        reply: string,
+        signal?: AbortSignal,
+    ): Promise<void> {
+        const settings = this.s.readGlobalSettings();
+        const sess = this.s.getSession(sessionId);
+        if (!sess) return;
+
+        let finalTitle = sess.title !== "New Session" ? sess.title : undefined;
+        if (settings?.autoTitle !== false && !sess.titleLocked && sess.title === "New Session") {
+            const thread = this.s.getThread(threadId);
+            const cleaned = await this.generateCleanTitle({
+                ...(thread ? { thread } : {}),
+                userText: prompt,
+                assistantText: reply,
+                ...(signal ? { signal } : {}),
+            });
+            if (cleaned) {
+                const cur = this.s.getSession(sessionId);
+                if (cur && !cur.titleLocked && cur.title === "New Session") {
+                    this.s.commitEvents(() => {
+                        const now = this.s.nowIso();
+                        this.s.run(
+                            "UPDATE sessions SET title = ?, revision = ?, updated_at = ? WHERE id = ?",
+                            cleaned,
+                            cur.revision + 1,
+                            now,
+                            sessionId,
+                        );
+                        const updated = this.s.requireSession(sessionId);
+                        return {
+                            result: updated,
+                            events: [ev("session.updated", { session: updated })],
+                        };
+                    });
+                    finalTitle = cleaned;
+                }
+            }
+        }
+        await this.maybeRenameWorktreeBranch(threadId, finalTitle ?? prompt, signal);
+    }
+
+    private async maybeRenameWorktreeBranch(
+        threadId: string,
+        label: string,
+        signal?: AbortSignal,
+    ): Promise<void> {
+        if (!this.workspace || !label.trim()) return;
+        const thread = this.s.getThread(threadId);
+        const ov = thread?.workspaceOverride;
+        if (!ov?.path || !ov.branch?.startsWith("harness/wt_")) return;
+        await this.workspace
+            .renameWorktreeBranch(ov.path, label, signal ? { signal } : undefined)
+            .catch(() => {});
+    }
+
     private scheduleAutoTitle(
         sessionId: string,
         threadId: string,
@@ -2507,36 +2655,26 @@ export class SessionDomain {
         reply: string,
     ): void {
         const settings = this.s.readGlobalSettings();
-        if (settings?.autoTitle === false) return;
         const sess = this.s.getSession(sessionId);
-        if (!sess || sess.titleLocked || sess.title !== "New Session") return;
+        if (!sess) return;
+        const needsTitle =
+            settings?.autoTitle !== false && !sess.titleLocked && sess.title === "New Session";
         const thread = this.s.getThread(threadId);
-        void this.generateCleanTitle({
-            ...(thread ? { thread } : {}),
-            userText: prompt,
-            assistantText: reply,
-        })
-            .then((cleaned) => {
-                if (!cleaned) return;
-                const cur = this.s.getSession(sessionId);
-                if (!cur || cur.titleLocked || cur.title !== "New Session") return;
-                this.s.commitEvents(() => {
-                    const now = this.s.nowIso();
-                    this.s.run(
-                        "UPDATE sessions SET title = ?, revision = ?, updated_at = ? WHERE id = ?",
-                        cleaned,
-                        cur.revision + 1,
-                        now,
-                        sessionId,
-                    );
-                    const updated = this.s.requireSession(sessionId);
-                    return {
-                        result: updated,
-                        events: [ev("session.updated", { session: updated })],
-                    };
-                });
-            })
-            .catch(() => {});
+        const needsBranchRename = Boolean(
+            this.workspace && thread?.workspaceOverride?.branch?.startsWith("harness/wt_"),
+        );
+        if (!needsTitle && !needsBranchRename) return;
+
+        if (this.pendingEffects) {
+            this.pendingEffects.enqueue("session.title", {
+                sessionId,
+                threadId,
+                prompt,
+                assistantText: reply,
+            });
+            return;
+        }
+        void this.runAutoTitle(sessionId, threadId, prompt, reply).catch(() => {});
     }
 
     private resolveDriverInstance(preferredId?: string): DriverInstanceConfig {

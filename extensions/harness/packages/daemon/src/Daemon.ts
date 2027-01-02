@@ -21,6 +21,7 @@ import { OpenCodeDriver } from "@portable-devshell/harness-driver-opencode";
 import { PiDriver } from "@portable-devshell/harness-driver-pi";
 
 import { ChangeBus } from "./base/ChangeBus.js";
+import { PendingEffects } from "./base/PendingEffects.js";
 import { Store } from "./base/Store.js";
 import {
     AutomationDomain,
@@ -381,6 +382,7 @@ export class HarnessDaemon {
     readonly dataDir: string;
     readonly store: Store;
     readonly bus: ChangeBus;
+    readonly pendingEffects: PendingEffects;
     readonly pool: DevShellPool;
     readonly toolRegistry: ToolRegistry;
     readonly mcpGateway: McpGateway;
@@ -420,6 +422,14 @@ export class HarnessDaemon {
         this.bus = new ChangeBus({
             initialRevision: this.store.getRevision(),
             eventLogId: this.store.getEventLogId(),
+        });
+        this.pendingEffects = new PendingEffects(this.store, {
+            ...(options.onError
+                ? {
+                      onError: (err, eff) =>
+                          options.onError?.(err, `pending_effects:${eff.kind}:${eff.id}`),
+                  }
+                : {}),
         });
         this.pool = new DevShellPool(
             compactObject({
@@ -501,6 +511,7 @@ export class HarnessDaemon {
             providers: this.providers,
             mcpGateway: this.mcpGateway,
             workspace: this.workspace,
+            pendingEffects: this.pendingEffects,
             contributors: [
                 {
                     name: "memory",
@@ -540,6 +551,43 @@ export class HarnessDaemon {
         this.providers.setCredentialsChangedHandler((driverInstanceId) =>
             this.sessions.invalidateDriverHandles(driverInstanceId).then(() => {}),
         );
+
+        const strOf = (p: Record<string, unknown>, k: string) =>
+            typeof p[k] === "string" ? p[k] : "";
+        this.pendingEffects.registerHandler("worktree.remove", async (p, signal) => {
+            const worktreeId = strOf(p, "worktreeId");
+            if (!worktreeId) return;
+            const callerSessionId = strOf(p, "callerSessionId");
+            await this.workspace.removeWorktree(worktreeId, {
+                force: p.force !== false,
+                deleteBranch: p.deleteBranch !== false,
+                skipIfProtected: p.skipIfProtected !== false,
+                ...(callerSessionId ? { callerSessionId } : {}),
+                signal,
+            });
+        });
+        this.pendingEffects.registerHandler("checkpoint.prune", async (p, signal) => {
+            const [instance, path, scope] = [
+                strOf(p, "instance"),
+                strOf(p, "path"),
+                strOf(p, "scope"),
+            ];
+            if (!instance || !path || !scope) return;
+            const keepLast =
+                typeof p.keepLast === "number" && Number.isFinite(p.keepLast) ? p.keepLast : 30;
+            await this.workspace.pruneCheckpoints({ instance, path }, { scope, keepLast, signal });
+        });
+        this.pendingEffects.registerHandler("session.title", async (p, signal) => {
+            const [sessionId, threadId] = [strOf(p, "sessionId"), strOf(p, "threadId")];
+            if (!sessionId || !threadId) return;
+            await this.sessions.runAutoTitle(
+                sessionId,
+                threadId,
+                strOf(p, "prompt"),
+                strOf(p, "assistantText"),
+                signal,
+            );
+        });
 
         this.review = new ReviewDomain({
             ...base,
@@ -728,6 +776,7 @@ export class HarnessDaemon {
         this.inbox.start();
         this.automation.start();
         this.channels.start();
+        this.pendingEffects.start();
 
         const sig = this.startupProbeCtrl.signal;
         void this.devShellTools.sync(undefined, sig).catch(() => {});
@@ -866,6 +915,7 @@ export class HarnessDaemon {
         }
 
         // 3. Stop auxiliary domains, timers, and bus subscriptions
+        await this.pendingEffects.stop();
         this.automation.close();
         await this.channels.close();
         this.inbox.stop();

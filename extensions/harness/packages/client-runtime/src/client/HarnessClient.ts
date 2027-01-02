@@ -429,6 +429,8 @@ export class HarnessClient {
             p: { readonly sessionId: string; readonly unread: boolean },
             o?: RpcRequestOptions,
         ) => this.inboxNs.update(p, o),
+        markRead: (p: { readonly sessionId: string }, o?: RpcRequestOptions) =>
+            this.inboxNs.update({ sessionId: p.sessionId, unread: false }, o),
         snooze: (
             p: { readonly sessionId: string; readonly snoozedUntil: string | null },
             o?: RpcRequestOptions,

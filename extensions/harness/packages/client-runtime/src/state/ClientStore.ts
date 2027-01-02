@@ -83,7 +83,7 @@ export interface ServerSlice {
 }
 
 export interface UiRoute {
-    readonly view: "chat" | "bots";
+    readonly view: "chat" | "bots" | "fleet";
     readonly sessionId?: string;
     readonly threadId?: string;
 }

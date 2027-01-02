@@ -672,9 +672,30 @@ export const Sidebar = memo(function Sidebar({ onCollapse, onCloseMobile }: Side
         openNewThread({ mode: "session", ...(projectId ? { projectId } : {}) });
     const wakeSession = (sid: string) =>
         void run(() => client.inbox.snooze({ sessionId: sid, snoozedUntil: null }));
+    const fleetAttentionBadge = useMemo(() => {
+        let attention = 0;
+        for (const g of groupedProjects) {
+            for (const it of g.sessions) {
+                if (it.session.lifecycle !== "alive") continue;
+                if (it.pendingInteractionCount > 0 || it.activeThread?.status === "failed") {
+                    attention += 1;
+                }
+            }
+        }
+        return attention;
+    }, [groupedProjects]);
+
     const toggleBots = () => {
         client.navigate({
             view: slice.route.view === "bots" ? "chat" : "bots",
+            ...(slice.route.sessionId ? { sessionId: slice.route.sessionId } : {}),
+            ...(slice.route.threadId ? { threadId: slice.route.threadId } : {}),
+        });
+        closeOnMobile();
+    };
+    const toggleFleet = () => {
+        client.navigate({
+            view: slice.route.view === "fleet" ? "chat" : "fleet",
             ...(slice.route.sessionId ? { sessionId: slice.route.sessionId } : {}),
             ...(slice.route.threadId ? { threadId: slice.route.threadId } : {}),
         });
@@ -790,6 +811,17 @@ export const Sidebar = memo(function Sidebar({ onCollapse, onCloseMobile }: Side
                         )}
                     </div>
                     <nav className={s.sidebarNav}>
+                        <button
+                            type="button"
+                            className={`${s.sidebarNavItem}${slice.route.view === "fleet" ? ` ${s.sidebarNavItemActive}` : ""}`}
+                            onClick={toggleFleet}
+                        >
+                            <Ic.LayersIcon size={15} />
+                            <span className="h-grow">{t("Fleet")}</span>
+                            {fleetAttentionBadge > 0 && (
+                                <Tag variant="amber">{fleetAttentionBadge}</Tag>
+                            )}
+                        </button>
                         <button
                             type="button"
                             className={`${s.sidebarNavItem}${slice.route.view === "bots" ? ` ${s.sidebarNavItemActive}` : ""}`}

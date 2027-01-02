@@ -26,6 +26,9 @@ import shellStyles from "./styles/Shell.module.css";
 const BotsView = lazy(() =>
     import("./components/bots/BotsView.js").then((m) => ({ default: m.BotsView })),
 );
+const FleetBoardView = lazy(() =>
+    import("./components/fleet/FleetBoardView.js").then((m) => ({ default: m.FleetBoardView })),
+);
 const WorkspaceSheet = lazy(() =>
     import("./components/inspector/WorkspaceSheet.js").then((m) => ({
         default: m.WorkspaceSheet,
@@ -64,13 +67,14 @@ interface ShellUiState {
 const RESERVED_SEGMENTS = new Set(["api", "assets", "ws", "rpc", "terminal", "index.html"]);
 
 function parseBrowserRoute(basePath: string): {
-    readonly view?: "bots" | "chat";
+    readonly view?: "bots" | "fleet" | "chat";
     readonly sessionId?: string;
     readonly threadId?: string;
 } {
     if (typeof window === "undefined") return {};
     const qs = new URLSearchParams(window.location.search);
-    if (qs.get("view") === "bots") return { view: "bots" };
+    const qView = qs.get("view");
+    if (qView === "bots" || qView === "fleet") return { view: qView };
     const qSess = qs.get("session")?.trim();
     const qThr = qs.get("thread")?.trim();
     if (qSess || qThr)
@@ -93,7 +97,7 @@ function parseBrowserRoute(basePath: string): {
                 return x;
             }
         });
-    if (segs[0] === "bots") return { view: "bots" };
+    if (segs[0] === "bots" || segs[0] === "fleet") return { view: segs[0] };
     if (segs.length >= 2 && !RESERVED_SEGMENTS.has(segs[0]!))
         return { view: "chat", threadId: segs[1] };
     return {};
@@ -170,9 +174,9 @@ function AppShell() {
             if (didAutoSelectRef.current) return true;
             const s = client.store.getState();
             const want = initialUrlRouteRef.current;
-            if (want.view === "bots") {
+            if (want.view === "bots" || want.view === "fleet") {
                 didAutoSelectRef.current = true;
-                client.navigate({ view: "bots" });
+                client.navigate({ view: want.view });
                 return true;
             }
             if (s.ui.route.sessionId) {
@@ -229,9 +233,9 @@ function AppShell() {
         const qs = new URLSearchParams();
         if (endpoint.token) qs.set("token", endpoint.token);
         let pathname = window.location.pathname;
-        if (route.view === "bots") {
-            if (usePathRoutes) pathname = `${basePath}/bots`;
-            else qs.set("view", "bots");
+        if (route.view === "bots" || route.view === "fleet") {
+            if (usePathRoutes) pathname = `${basePath}/${route.view}`;
+            else qs.set("view", route.view);
         } else if (route.sessionId) {
             const sess = s.server.sessions[route.sessionId];
             const proj = sess ? s.server.projects[sess.projectId] : undefined;
@@ -469,6 +473,13 @@ function AppShell() {
                     {route.view === "bots" ? (
                         <Suspense fallback={null}>
                             <BotsView
+                                sidebarOpen={shell.sidebarOpen}
+                                onToggleSidebar={toggleSidebar}
+                            />
+                        </Suspense>
+                    ) : route.view === "fleet" ? (
+                        <Suspense fallback={null}>
+                            <FleetBoardView
                                 sidebarOpen={shell.sidebarOpen}
                                 onToggleSidebar={toggleSidebar}
                             />
