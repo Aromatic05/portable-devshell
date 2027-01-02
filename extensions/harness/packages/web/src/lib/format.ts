@@ -364,7 +364,10 @@ export function stripToolPrefix(name: string): string {
 const TOOL_RULES: readonly [SemanticToolCategory, readonly string[]][] = [
     ["event_wait", ["event_wait", "wait_event", "wait_for_event", "agent_poll"]],
     ["trigger", ["trigger", "schedule"]],
-    ["channel", ["channel", "send_channel", "bot_send"]],
+    [
+        "channel",
+        ["channel", "chat_send", "chat_react", "chat_channels", "send_channel", "bot_send"],
+    ],
     ["shell", ["bash", "shell", "exec", "command", "terminal"]],
     ["file_edit", ["edit", "write", "patch", "replace", "create_file", "delete_file"]],
     ["search", ["grep", "glob", "search", "find", "codegraph"]],
@@ -460,11 +463,23 @@ export function extractToolArgPreview(toolName: string, input?: JsonValue): stri
                 : `${lbl ? `"${compactPreview(lbl, 48)}"` : "trigger"}${tags.length ? ` [${tags.join(", ")}]` : ""}`;
         }
         if (kind === "channel") {
-            const act = f("action"),
-                msg = f("text message");
-            if (act === "list") return "list bound channels";
+            const leaf = stripToolPrefix(toolName).toLowerCase();
+            const act = f("action");
+            const msg = f("text message caption");
+            if (act === "list" || leaf === "chat_channels") return "list bound channels";
+            if (leaf === "chat_react") {
+                const emoji = f("emoji");
+                const mid = f("messageId");
+                return `react ${emoji ?? ""}${mid ? ` #${mid}` : ""}`.trim();
+            }
             if (act === "reply") return `reply${msg ? `: "${compactPreview(msg, 60)}"` : ""}`;
-            return `-> ${f("channelId bindingId") ?? "channel"}${f("chatId externalChatId") ? ` (${f("chatId externalChatId")})` : ""}${msg ? `: "${compactPreview(msg, 56)}"` : ""}`;
+            const modeTag =
+                input.asForward === true ? "[forward] " : input.asImage === true ? "[card] " : "";
+            const target = f("chatId externalChatId");
+            if (msg) {
+                return `${modeTag}${target ? `(${target}) ` : ""}${compactPreview(msg, 72)}`;
+            }
+            return `-> ${f("channelId bindingId") ?? "channel"}${target ? ` (${target})` : ""}`;
         }
     }
     const hit = firstStringField(input, PREV_KEYS);

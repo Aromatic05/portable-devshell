@@ -28,6 +28,7 @@ import { Hono, type Context } from "hono";
 import { WebSocket, WebSocketServer } from "ws";
 
 import { safeTokenEquals, truncateUtf8Bytes, type ChangeBus } from "../../base/index.js";
+import { wrapWsSocket } from "../../domains/channel/PlatformAdapters.js";
 import type { McpGateway } from "../mcp/McpGateway.js";
 import { AttachmentStore } from "./Attachments.js";
 import {
@@ -384,6 +385,7 @@ export class ClientGateway {
 
     private readonly rpcWss: WebSocketServer;
     private readonly terminalWss: WebSocketServer;
+    private readonly onebotWss: WebSocketServer;
     private readonly rpcClients = new Set<WebSocket>();
     private readonly terminalClients = new Set<WebSocket>();
     private readonly wsAlive = new WeakMap<WebSocket, boolean>();
@@ -437,6 +439,10 @@ export class ClientGateway {
                 protocols.has(HARNESS_WS_SUBPROTOCOL) ? HARNESS_WS_SUBPROTOCOL : false,
         });
         this.terminalWss = new WebSocketServer({
+            noServer: true,
+            maxPayload: MAX_WS_PAYLOAD_BYTES,
+        });
+        this.onebotWss = new WebSocketServer({
             noServer: true,
             maxPayload: MAX_WS_PAYLOAD_BYTES,
         });
@@ -552,6 +558,7 @@ export class ClientGateway {
         this.gzipCache.clear();
         this.rpcWss.close();
         this.terminalWss.close();
+        this.onebotWss.close();
         const server = this.httpServer;
         this.httpServer = undefined;
         if (server) {
@@ -751,10 +758,14 @@ export class ClientGateway {
 
         app.post("/api/webhooks/:channelId", async (c) => {
             if (this.draining) return c.json({ ok: false, error: "daemon.draining" }, 503);
+            const rawBody = Buffer.from(await c.req.arrayBuffer());
+            if (rawBody.byteLength > 5 * 1024 * 1024) {
+                return c.json({ ok: false, error: "Webhook payload too large" }, 413);
+            }
+            const rawText = rawBody.toString("utf8");
             let body: unknown = {};
             try {
-                const raw = await c.req.text();
-                body = raw.trim() ? JSON.parse(raw) : {};
+                body = rawText.trim() ? JSON.parse(rawText) : {};
             } catch {
                 return c.json({ ok: false, error: "Invalid JSON webhook body" }, 400);
             }
@@ -764,8 +775,9 @@ export class ClientGateway {
                 c.req.param("channelId"),
                 body,
                 headers,
+                rawBody,
             );
-            return c.json(res, res.status as 200 | 202 | 400 | 401 | 404 | 409 | 503);
+            return c.json(res, res.status as 200 | 202 | 400 | 401 | 403 | 404 | 409 | 429 | 503);
         });
 
         app.post("/api/callbacks/:callbackId", async (c) => {
@@ -930,8 +942,37 @@ export class ClientGateway {
 
     private handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
         if (this.closed) return rejectUpgrade(socket, 503, "Service Unavailable");
-        const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
+        let url: URL;
+        try {
+            url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
+        } catch {
+            return rejectUpgrade(socket, 400, "Invalid request URL");
+        }
         const path = resolvedPath(url.pathname, req.headers["x-forwarded-prefix"]);
+        if (path.startsWith("/api/ws/onebot/")) {
+            if (this.draining) return rejectUpgrade(socket, 503, "Service Unavailable");
+            let botId: string;
+            try {
+                botId = decodeURIComponent(path.slice("/api/ws/onebot/".length));
+            } catch {
+                return rejectUpgrade(socket, 400, "Invalid OneBot botId");
+            }
+            if (!botId || botId.includes("/")) {
+                return rejectUpgrade(socket, 400, "Invalid OneBot botId");
+            }
+            const headers: Record<string, string | undefined> = {};
+            for (const [k, v] of Object.entries(req.headers)) {
+                headers[k.toLowerCase()] = Array.isArray(v) ? v[0] : v;
+            }
+            const check = this.domains.channels.validateOneBotReverseWs(botId, headers);
+            if (!check.ok) {
+                return rejectUpgrade(socket, check.status, check.reason ?? "Unauthorized");
+            }
+            this.onebotWss.handleUpgrade(req, socket, head, (ws) => {
+                this.domains.channels.attachOneBotReverseWs(botId, wrapWsSocket(ws), check.selfId);
+            });
+            return;
+        }
         const purpose = WS_PATH_PURPOSE[path];
         const rawTicket = url.searchParams.get("ticket")?.trim() || undefined;
         if (!this.hasAuth() && !isAllowedLocalOrigin(req.headers.origin, req.headers.host)) {

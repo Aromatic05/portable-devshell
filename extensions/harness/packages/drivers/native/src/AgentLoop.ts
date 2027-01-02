@@ -16,6 +16,7 @@ import {
 } from "@portable-devshell/harness-driver-core";
 
 import { buildUserMessage, NativeContext } from "./NativeContext.js";
+import { clipToolOutputForContext, fitMessagesToBudget } from "./RequestBudget.js";
 import { validateToolArgs } from "./StrictSchema.js";
 import type { ModelChannel, NativeReasoningBlock, NativeToolCall } from "./Types.js";
 
@@ -55,6 +56,8 @@ export interface AgentLoopParams {
     readonly prompt: string;
     readonly attachments?: readonly AttachmentRef[];
     readonly extraSystemInstructions?: string;
+    readonly turnContext?: string;
+    readonly contextWindow?: number;
     readonly toolExecutor?: DriverToolExecutor;
     readonly sink: DriverEventSink;
     readonly signal: AbortSignal;
@@ -83,7 +86,7 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<TurnOutcome
 
     let latestInputTokens = 0;
     let cumulativeOutputTokens = 0;
-    let latestCachedTokens = 0;
+    let latestCachedTokens: number | undefined;
     let hasUsage = false;
 
     const buildTiming = (): TurnTiming => ({
@@ -99,7 +102,7 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<TurnOutcome
         return {
             inputTokens: latestInputTokens,
             outputTokens: cumulativeOutputTokens,
-            ...(latestCachedTokens > 0 ? { cachedTokens: latestCachedTokens } : {}),
+            ...(latestCachedTokens !== undefined ? { cachedTokens: latestCachedTokens } : {}),
             totalTokens: latestInputTokens + cumulativeOutputTokens,
         };
     };
@@ -141,11 +144,19 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<TurnOutcome
         if (signal.aborted) return makeOutcome("aborted");
 
         sink.onStartupPhase?.("preparing_context");
+        const activeTurnStartIndex = context.messageCount;
+        const baseSys = context.getSystemInstructions()?.trim();
+        const ephemeralTurnCtx =
+            [params.extraSystemInstructions?.trim(), params.turnContext?.trim()]
+                .filter((s): s is string => Boolean(s) && s !== baseSys)
+                .join("\n\n") || undefined;
         const userMsg = await buildUserMessage(params.prompt, params.attachments, signal);
         if (signal.aborted) return makeOutcome("aborted");
         context.appendUser(userMsg);
 
         let segmentIndex = 0;
+        let lastReportedEvicted = 0;
+        let lastReportedClipped = 0;
 
         for (let step = 0; step < maxSteps; step++) {
             if (signal.aborted) return makeOutcome("aborted");
@@ -159,7 +170,35 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<TurnOutcome
                 : [];
             const toolMap = new Map(tools.map((t) => [t.name, t]));
 
-            const messages = context.compileMessages(params.extraSystemInstructions);
+            const systemMessage = baseSys
+                ? ({ role: "system", content: baseSys } as const)
+                : undefined;
+            const budgeted = fitMessagesToBudget({
+                systemMessage,
+                messages: context.getMessages(),
+                tools,
+                contextWindow: params.contextWindow,
+                activeTurnStartIndex,
+                turnContext: ephemeralTurnCtx,
+            });
+            if (
+                budgeted.evictedCount > lastReportedEvicted ||
+                budgeted.clippedToolCount > lastReportedClipped
+            ) {
+                lastReportedEvicted = budgeted.evictedCount;
+                lastReportedClipped = budgeted.clippedToolCount;
+                sink.onStatusNote?.(
+                    `Request budget trimmed ${budgeted.evictedCount} older message(s) and clipped ${budgeted.clippedToolCount} tool output(s) to fit context window.`,
+                    "info",
+                );
+            }
+            if (budgeted.overBudget) {
+                sink.onStatusNote?.(
+                    `Active turn still exceeds estimated context budget (${budgeted.estimatedTokens}/${budgeted.budgetTokens} tokens).`,
+                    "warning",
+                );
+            }
+            const messages = budgeted.messages;
             const stepRequestStart = performance.now();
             if (startupMs === undefined) {
                 startupMs = stepRequestStart - turnStart;
@@ -242,6 +281,9 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<TurnOutcome
                                 ? { cachedTokens: chunk.cachedTokens }
                                 : {}),
                             totalTokens: chunk.inputTokens + chunk.outputTokens,
+                            ...(params.contextWindow
+                                ? { contextWindow: params.contextWindow }
+                                : {}),
                         });
                         break;
                     case "incomplete":
@@ -380,7 +422,7 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<TurnOutcome
                     context.appendToolResult({
                         toolCallId: call.id,
                         toolName: call.name,
-                        content: truncateToolContextOutput(result.output),
+                        content: clipToolOutputForContext(result.output, params.contextWindow),
                         ...(result.isError ? { isError: true } : {}),
                     });
                 } catch (toolErr: unknown) {

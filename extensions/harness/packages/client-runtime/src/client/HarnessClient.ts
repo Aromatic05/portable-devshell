@@ -310,8 +310,10 @@ export class HarnessClient {
         void this.store.dispatch({ type: "ui/set_new_thread_intent", intent });
     readonly setRequestedFile = (sessionId: string, filePath?: string): void =>
         void this.store.dispatch({ type: "ui/set_requested_file", sessionId, filePath });
-    readonly setBotsTab = (tab: "bots" | "channels"): void =>
+    readonly setBotsTab = (tab: "bots" | "channels" | "profiles"): void =>
         void this.store.dispatch({ type: "ui/set_bots_tab", tab });
+    readonly setBotsIntent = (intent?: UiSlice["botsIntent"]): void =>
+        void this.store.dispatch({ type: "ui/set_bots_intent", intent });
     readonly pushToast = (toast: ToastNotice): void =>
         void this.store.dispatch({ type: "ui/push_toast", toast });
     readonly dismissToast = (id: number): void =>

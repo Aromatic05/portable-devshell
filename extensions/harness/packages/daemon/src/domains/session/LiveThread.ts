@@ -42,6 +42,7 @@ export class LiveThread {
     lastActivityAt: number;
     evicted = false;
     needsHandleReset = false;
+    staticPrefixHash?: string;
 
     constructor(init: LiveThreadInit) {
         this.threadId = init.threadId;

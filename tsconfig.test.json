@@ -100,7 +100,8 @@
             ],
             "@portable-devshell/harness-client-runtime": [
                 "./extensions/harness/packages/client-runtime/src/index.ts"
-            ]
+            ],
+            "@portable-devshell/harness-bot": ["./extensions/harness/packages/bot/src/index.ts"]
         },
         "rootDir": "."
     },

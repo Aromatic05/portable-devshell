@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { lstatSync, readFileSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
 
@@ -24,11 +25,15 @@ export interface SaveAttachmentInput {
     readonly name: string;
     readonly mimeType?: string;
     readonly data: Uint8Array;
+    readonly ownerSessionId?: string;
+    readonly ownerMemoryScopeId?: string;
 }
 
 export interface StoredAttachment {
     readonly meta: AttachmentRef;
     readonly filePath: string;
+    readonly ownerSessionId?: string;
+    readonly ownerMemoryScopeId?: string;
 }
 
 export interface AttachmentGcResult {
@@ -80,12 +85,46 @@ export class AttachmentStore {
         const metaPath = join(this.dir, `${id}.json`);
         await Fs.atomicWrite(binPath, input.data);
         try {
-            await Fs.atomicWrite(metaPath, JSON.stringify(ref));
+            await Fs.atomicWrite(
+                metaPath,
+                JSON.stringify({
+                    ...ref,
+                    ...(input.ownerSessionId ? { ownerSessionId: input.ownerSessionId } : {}),
+                    ...(input.ownerMemoryScopeId
+                        ? { ownerMemoryScopeId: input.ownerMemoryScopeId }
+                        : {}),
+                }),
+            );
         } catch (error) {
             await rm(binPath, { force: true }).catch(() => undefined);
             throw error;
         }
         return ref;
+    }
+
+    resolveFilePath(
+        id: string,
+        scope?: { readonly sessionId?: string; readonly memoryScopeId?: string },
+    ): string | undefined {
+        if (!SAFE_ID_RE.test(id)) return undefined;
+        const binPath = join(this.dir, `${id}.bin`);
+        const metaPath = join(this.dir, `${id}.json`);
+        try {
+            if (!lstatSync(binPath).isFile()) return undefined;
+            const parsed = JSON.parse(readFileSync(metaPath, "utf8")) as {
+                ownerSessionId?: string;
+                ownerMemoryScopeId?: string;
+            };
+            if (parsed.ownerMemoryScopeId && scope?.memoryScopeId !== parsed.ownerMemoryScopeId) {
+                return undefined;
+            }
+            if (parsed.ownerSessionId && scope?.sessionId !== parsed.ownerSessionId) {
+                return undefined;
+            }
+            return binPath;
+        } catch {
+            return undefined;
+        }
     }
 
     async get(id: string): Promise<StoredAttachment | undefined> {
@@ -95,7 +134,17 @@ export class AttachmentStore {
         try {
             const [rawMeta, info] = await Promise.all([readFile(metaPath, "utf8"), stat(binPath)]);
             if (!info.isFile()) return undefined;
-            return { meta: JSON.parse(rawMeta) as AttachmentRef, filePath: binPath };
+            const parsed = JSON.parse(rawMeta) as AttachmentRef & {
+                ownerSessionId?: string;
+                ownerMemoryScopeId?: string;
+            };
+            const { ownerSessionId, ownerMemoryScopeId, ...meta } = parsed;
+            return {
+                meta,
+                filePath: binPath,
+                ...(ownerSessionId ? { ownerSessionId } : {}),
+                ...(ownerMemoryScopeId ? { ownerMemoryScopeId } : {}),
+            };
         } catch {
             return undefined;
         }
@@ -186,4 +235,33 @@ export function collectReferencedAttachmentIds(store: Store): Set<string> {
         "attachments",
     );
     return ids;
+}
+
+export function isAttachmentReferencedInSession(
+    store: Store,
+    sessionId: string,
+    attachmentId: string,
+): boolean {
+    const ids = new Set<string>();
+    const scan = (sql: string, field?: string) => {
+        for (const row of store.stmt(sql).all(sessionId) as Record<string, string>[]) {
+            const raw = Object.values(row)[0];
+            if (!raw) continue;
+            try {
+                const parsed = JSON.parse(raw) as unknown;
+                addIds(field ? (parsed as Record<string, unknown>)[field] : parsed, ids);
+            } catch {
+                // ignore malformed JSON
+            }
+        }
+    };
+    scan(
+        "SELECT attachments_json FROM turns WHERE thread_id IN (SELECT id FROM threads WHERE session_id = ?) AND attachments_json IS NOT NULL",
+    );
+    if (ids.has(attachmentId)) return true;
+    scan(
+        "SELECT payload_json FROM items WHERE thread_id IN (SELECT id FROM threads WHERE session_id = ?) AND kind = 'user_message'",
+        "attachments",
+    );
+    return ids.has(attachmentId);
 }

@@ -143,11 +143,12 @@ function SidebarContextMenuBody({
                         openNewThread({ mode: "session", parallel: true, projectId: p.id })
                     ),
                 )}
-                {mi(
-                    <Ic.SettingsIcon size={13} />,
-                    t("Project Settings…"),
-                    () => (onClose(), openSettings("projects", p.id)),
-                )}
+                {!p.isScratch &&
+                    mi(
+                        <Ic.SettingsIcon size={13} />,
+                        t("Project Settings…"),
+                        () => (onClose(), openSettings("projects", p.id)),
+                    )}
                 {p.path &&
                     mi(
                         <Ic.CopyIcon size={13} />,

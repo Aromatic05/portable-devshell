@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import {
     ControlOfflineError,
@@ -11,6 +11,7 @@ import {
     compactObject,
     type DriverInstanceConfig,
     type JsonValue,
+    type TurnOrigin,
 } from "@portable-devshell/harness-contracts";
 import { AgyDriver } from "@portable-devshell/harness-driver-agy";
 import { ClaudeDriver } from "@portable-devshell/harness-driver-claude";
@@ -29,11 +30,16 @@ import {
 } from "./domains/automation/AutomationDomain.js";
 import { BoardDomain } from "./domains/board/BoardDomain.js";
 import {
-    ChannelDomain,
-    type ChannelInboundDispatchInput,
-} from "./domains/channel/ChannelDomain.js";
+    createChannelPersonaContributor,
+    createChannelRuntimeCallbacks,
+    createHarnessOverviewToolRegistration,
+} from "./BotWiring.js";
+import { ChannelDomain } from "./domains/channel/ChannelDomain.js";
+import { BotPersistenceStore } from "./domains/channel/BotPersistenceStore.js";
+import { BotStore } from "./domains/channel/BotStore.js";
 import { InboxDomain } from "./domains/inbox/InboxDomain.js";
 import { MemoryDomain } from "./domains/memory/MemoryDomain.js";
+import { MemoryStore } from "./domains/memory/MemoryStore.js";
 import { ProjectDomain } from "./domains/project/ProjectDomain.js";
 import { ProviderDomain, type CreateDriverInput } from "./domains/provider/ProviderDomain.js";
 import { ReviewDomain } from "./domains/review/ReviewDomain.js";
@@ -42,7 +48,10 @@ import { SessionDomain, type RecoveryReport } from "./domains/session/SessionDom
 import { SettingsPolicyDomain } from "./domains/settings/SettingsPolicyDomain.js";
 import { SkillsDomain } from "./domains/skills/SkillsDomain.js";
 import { WorkspaceDomain } from "./domains/workspace/WorkspaceDomain.js";
-import { collectReferencedAttachmentIds } from "./gateways/client/Attachments.js";
+import {
+    collectReferencedAttachmentIds,
+    isAttachmentReferencedInSession,
+} from "./gateways/client/Attachments.js";
 import {
     ClientGateway,
     type ClientGatewayOptions,
@@ -64,6 +73,8 @@ export interface HarnessDaemonOptions {
     readonly port?: number;
     readonly dataDir?: string;
     readonly dbPath?: string;
+    readonly memoryDbPath?: string;
+    readonly botDbPath?: string;
     readonly webDistDir?: string;
     readonly token?: string;
     readonly scopedTokens?: ClientGatewayOptions["scopedTokens"];
@@ -381,6 +392,8 @@ function createDevShellToolProjector(
 export class HarnessDaemon {
     readonly dataDir: string;
     readonly store: Store;
+    readonly memoryStore: MemoryStore;
+    readonly botStore: BotStore;
     readonly bus: ChangeBus;
     readonly pendingEffects: PendingEffects;
     readonly pool: DevShellPool;
@@ -399,6 +412,7 @@ export class HarnessDaemon {
     readonly sessions: SessionDomain;
     readonly automation: AutomationDomain;
     readonly channels: ChannelDomain;
+    readonly botPersistence: BotPersistenceStore;
     readonly gateway: ClientGateway;
 
     private readonly unregisterTools: (() => void)[] = [];
@@ -418,7 +432,30 @@ export class HarnessDaemon {
         this.attachmentGcIntervalMs =
             options.attachmentGcIntervalMs ?? DEFAULT_ATTACHMENT_GC_INTERVAL_MS;
 
-        this.store = new Store({ dbPath: options.dbPath ?? join(this.dataDir, "harness.db") });
+        const coreDbPath = options.dbPath ?? join(this.dataDir, "harness.db");
+        const memoryDbPath =
+            options.memoryDbPath ??
+            (coreDbPath === ":memory:" ? ":memory:" : join(dirname(coreDbPath), "memory.db"));
+        const botDbPath =
+            options.botDbPath ??
+            (coreDbPath === ":memory:" ? ":memory:" : join(dirname(coreDbPath), "bot.db"));
+        this.store = new Store({ dbPath: coreDbPath });
+        let memoryStore: MemoryStore | undefined;
+        try {
+            memoryStore = new MemoryStore({
+                dbPath: memoryDbPath,
+                legacyCoreStore: this.store,
+            });
+            this.memoryStore = memoryStore;
+            this.botStore = new BotStore({
+                dbPath: botDbPath,
+                legacyCoreStore: this.store,
+            });
+        } catch (err) {
+            memoryStore?.close();
+            this.store.close();
+            throw err;
+        }
         this.bus = new ChangeBus({
             initialRevision: this.store.getRevision(),
             eventLogId: this.store.getEventLogId(),
@@ -502,7 +539,11 @@ export class HarnessDaemon {
             pool: this.pool,
             scratchRootDir: join(this.dataDir, "scratch"),
         });
-        this.memory = new MemoryDomain(base);
+        this.memory = new MemoryDomain({
+            memoryStore: this.memoryStore,
+            coreStore: this.store,
+            bus: this.bus,
+        });
         this.inbox = new InboxDomain(base);
         this.skills = new SkillsDomain({ homeDir: home });
 
@@ -511,19 +552,77 @@ export class HarnessDaemon {
             providers: this.providers,
             mcpGateway: this.mcpGateway,
             workspace: this.workspace,
+            exportDir: join(this.dataDir, "exports"),
+            registerExportAttachment: (input) => this.gateway.attachments.save(input),
+            onArchiveThreadTail: (threadId, summaryHint) => {
+                this.memory.archiveThreadTail(threadId, summaryHint);
+            },
+            onInvalidateThreadHistory: (threadId, afterSeq, nowIso) => {
+                this.memory.invalidateThreadHistory(threadId, afterSeq, nowIso);
+            },
+            isRollbackBlocked: (sessionId) =>
+                this.channels &&
+                (this.channels.listBindings({ sessionId }).length > 0 ||
+                    this.channels.isBotSession(sessionId))
+                    ? "Cannot roll back a Bot-bound session because external chat messages cannot be undone. Use /new to start a fresh conversation era instead."
+                    : undefined,
             pendingEffects: this.pendingEffects,
             contributors: [
                 {
                     name: "memory",
-                    contribute: ({ project, session, thread }) => {
-                        const text = this.memory.buildMemoryContext(
+                    contribute: ({ project, session, thread, origin }) => {
+                        const effectiveScopeId = origin?.memoryScopeId ?? session.memoryScopeId;
+                        // Fail closed: never leak Owner's NULL-scope global/project memories into
+                        // non-owner or restricted bot turns.
+                        if (
+                            origin?.kind === "bot" &&
+                            !effectiveScopeId &&
+                            (origin.senderRole !== "owner" ||
+                                origin.toolProfile === "none" ||
+                                origin.toolProfile === "readonly")
+                        ) {
+                            return undefined;
+                        }
+                        const primaryText = this.memory.buildMemoryContext(
                             project.id,
                             session.id,
                             thread.id,
+                            effectiveScopeId ? { memoryScopeId: effectiveScopeId } : {},
                         );
-                        return text
-                            ? { systemInstruction: `## Persistent Memories\n${text}` }
-                            : undefined;
+                        const parts: string[] = [];
+                        if (primaryText) parts.push(`## Persistent Memories\n${primaryText}`);
+                        // Bot sessions keep memory strictly bound to `session:<id>`; only append
+                        // project-scoped memories when explicitly opted in AND the session is
+                        // strictly Owner-only (no group bindings and no non-owner DM bindings).
+                        const isBotGroupTurn =
+                            origin?.kind === "bot" &&
+                            (origin.chatType === "group" ||
+                                origin.chatType === "supergroup" ||
+                                origin.chatType === "room" ||
+                                origin.chatType === "channel");
+                        if (
+                            effectiveScopeId &&
+                            !project.isScratch &&
+                            !isBotGroupTurn &&
+                            (origin?.kind !== "bot" || origin.senderRole === "owner") &&
+                            this.channels?.isOwnerOnlySession(session.id) &&
+                            this.channels?.getPersona(session.id)?.policy?.allowProjectMemory ===
+                                true
+                        ) {
+                            const projEntries = this.memory.list({
+                                scope: "project",
+                                projectId: project.id,
+                                memoryScopeId: null,
+                                limit: 15,
+                            });
+                            if (projEntries.length > 0) {
+                                const lines = projEntries.map(
+                                    (e) => `- [project:${e.key}] ${e.title}: ${e.content}`,
+                                );
+                                parts.push(`## Linked Project Memories\n${lines.join("\n")}`);
+                            }
+                        }
+                        return parts.length > 0 ? { turnContext: parts.join("\n\n") } : undefined;
                     },
                 },
                 {
@@ -536,7 +635,7 @@ export class HarnessDaemon {
                         });
                         return r.instructions || r.allowedTools
                             ? compactObject({
-                                  systemInstruction: r.instructions || undefined,
+                                  turnContext: r.instructions || undefined,
                                   skillAllowedTools: r.allowedTools,
                               })
                             : undefined;
@@ -544,6 +643,8 @@ export class HarnessDaemon {
                 },
             ],
             resolveContextPolicy: () => this.settings.getSettings(),
+            resolveAttachmentPath: (id, scope) =>
+                this.gateway?.attachments.resolveFilePath(id, scope),
             resolvePermissionRules: (scope) =>
                 this.settings.getEffectiveRules(scope.projectId, scope.sessionId, scope.threadId),
             ...(options.prewarmOptions ? { prewarmOptions: options.prewarmOptions } : {}),
@@ -619,19 +720,42 @@ export class HarnessDaemon {
         });
 
         const dispatchAutomationTrigger = async (input: AutomationDispatchInput): Promise<void> => {
+            if (input.staticText) {
+                if (!input.bindingId) {
+                    throw new Error(`Static trigger "${input.triggerId}" has no target bindingId`);
+                }
+                await this.channels.sendMessage({
+                    sessionId: input.sessionId,
+                    bindingId: input.bindingId,
+                    text: input.staticText,
+                });
+                return;
+            }
             const targetThreadId =
                 input.threadId ?? this.sessions.getSession(input.sessionId)?.activeThreadId;
             if (!targetThreadId) return;
+            const prompt = input.silentWhenOk
+                ? `${input.prompt}\n\n[If nothing requires attention, reply with exactly NO_REPLY or HEARTBEAT_OK.]`
+                : input.prompt;
+            const origin: TurnOrigin = compactObject({
+                kind: "trigger" as const,
+                triggerId: input.triggerId,
+                bindingId: input.bindingId,
+                silentWhenOk: input.silentWhenOk || undefined,
+                capturedAt: new Date().toISOString(),
+            }) as TurnOrigin;
             if (input.isolated) {
                 await this.sessions.spawnSubagent(targetThreadId, {
                     name: input.triggerName,
                     role: "automation",
-                    prompt: input.prompt,
+                    prompt,
+                    origin,
                     wakeParent: false,
                 });
             } else {
                 await this.sessions.sendMessage(targetThreadId, {
-                    prompt: input.prompt,
+                    prompt,
+                    origin,
                     mode: input.deliveryMode ?? "followUp",
                 });
             }
@@ -640,36 +764,75 @@ export class HarnessDaemon {
         this.automation = new AutomationDomain({
             ...base,
             dispatchPrompt: dispatchAutomationTrigger,
+            isSessionBusy: (sessionId, threadId) => {
+                const tid = threadId ?? this.sessions.getSession(sessionId)?.activeThreadId;
+                const st = tid ? this.sessions.getThread(tid)?.status : undefined;
+                return st === "running" || st === "waiting";
+            },
+            resolveOriginBindingId: (sessionId, threadId) => {
+                const tid = threadId ?? this.sessions.getSession(sessionId)?.activeThreadId;
+                if (!tid) return undefined;
+                const row = this.store
+                    .stmt(
+                        `SELECT origin_json FROM turns
+                         WHERE thread_id = ? AND origin_json IS NOT NULL
+                         ORDER BY created_at DESC LIMIT 1`,
+                    )
+                    .get(tid) as { origin_json?: string } | undefined;
+                if (!row?.origin_json) return undefined;
+                try {
+                    const origin = JSON.parse(row.origin_json) as TurnOrigin;
+                    return typeof origin.bindingId === "string" ? origin.bindingId : undefined;
+                } catch {
+                    return undefined;
+                }
+            },
+            validateBindingId: (sessionId, bindingId) =>
+                this.channels.listBindings({ sessionId }).some((b) => b.id === bindingId),
             ...errOpt,
         });
 
+        this.botPersistence = new BotPersistenceStore(this.botStore);
         this.channels = new ChannelDomain({
             ...base,
-            dispatchInbound: async (input: ChannelInboundDispatchInput) => {
-                const tid = this.sessions.getSession(input.sessionId)?.activeThreadId;
-                if (!tid) return;
-                await this.sessions.sendMessage(tid, {
-                    prompt: input.senderName ? `[${input.senderName}] ${input.text}` : input.text,
-                    mode: "followUp",
-                });
+            botStore: this.botStore,
+            botPersistence: this.botPersistence,
+            ensureSessionMemoryScope: (sid) => this.sessions.ensureSessionMemoryScope(sid),
+            cryptoStoreDir: join(this.dataDir, "matrix-crypto"),
+            saveAttachment: (input) => this.gateway.attachments.save(input),
+            resolveAttachment: async (id, scope) => {
+                const found = await this.gateway.attachments.get(id);
+                if (!found) return undefined;
+                if (
+                    scope.memoryScopeId &&
+                    found.ownerMemoryScopeId &&
+                    found.ownerMemoryScopeId !== scope.memoryScopeId
+                ) {
+                    return undefined;
+                }
+                const allowed =
+                    found.ownerSessionId !== undefined
+                        ? found.ownerSessionId === scope.sessionId
+                        : isAttachmentReferencedInSession(this.store, scope.sessionId, id);
+                if (!allowed) return undefined;
+                return {
+                    filePath: found.filePath,
+                    name: found.meta.name,
+                    mimeType: found.meta.mimeType,
+                };
             },
-            resolveOrCreateSession: async ({ bot, senderName }) => {
-                const project = await this.projects.openScratch();
-                return this.sessions.createSession({
-                    projectId: project.id,
-                    title: senderName ? `${bot.name} (${senderName})` : bot.name,
-                    approvalProfile: "ask",
-                }).session.id;
-            },
+            ...createChannelRuntimeCallbacks({
+                store: this.store,
+                sessions: this.sessions,
+                projects: this.projects,
+                settings: this.settings,
+                memory: this.memory,
+                automation: this.automation,
+                getChannels: () => this.channels,
+            }),
             ...errOpt,
         });
-        this.sessions.addContributor({
-            name: "channel_persona",
-            contribute: ({ session }) => {
-                const prompt = this.channels.getActivePersona(session.id)?.systemPrompt?.trim();
-                return prompt ? { systemInstruction: prompt } : undefined;
-            },
-        });
+        this.sessions.addContributor(createChannelPersonaContributor(this.channels, this.sessions));
 
         this.devShellTools = createDevShellToolProjector(
             this.toolRegistry,
@@ -693,10 +856,33 @@ export class HarnessDaemon {
             this.toolRegistry.register(this.board.getToolRegistration()),
             this.toolRegistry.register(this.automation.getToolRegistration()),
             this.toolRegistry.register(this.channels.getToolRegistration()),
+            this.toolRegistry.register(
+                createHarnessOverviewToolRegistration(this.channels, this.sessions, this.projects),
+            ),
             () => this.devShellTools.dispose(),
         );
 
         this.unsubDaemonBus.push(
+            this.bus.subscribeTopic("session", (event) => {
+                if (event.kind !== "session.deleted") return;
+                const payload =
+                    event.payload && typeof event.payload === "object"
+                        ? (event.payload as Record<string, unknown>)
+                        : undefined;
+                const sid =
+                    typeof payload?.sessionId === "string"
+                        ? payload.sessionId
+                        : typeof payload?.id === "string"
+                          ? payload.id
+                          : undefined;
+                if (sid) {
+                    try {
+                        this.channels.cleanupDeletedSession(sid);
+                    } catch (err) {
+                        options.onError?.(err, `channels:cleanupDeletedSession:${sid}`);
+                    }
+                }
+            }),
             this.bus.subscribeTopic("settings", (event) => {
                 if (event.kind === "settings.updated") {
                     this.toolRegistry.notifyToolsChanged();
@@ -735,6 +921,13 @@ export class HarnessDaemon {
                     settings: this.settings,
                     automation: this.automation,
                     channels: this.channels,
+                    getEndpointInfo: () => {
+                        const directBaseUrl = this.gateway.getBaseUrl().replace(/\/+$/u, "");
+                        return {
+                            directBaseUrl,
+                            directWsBaseUrl: directBaseUrl.replace(/^http/u, "ws"),
+                        };
+                    },
                 },
                 onDrain: (timeoutMs: number) => this.drain(timeoutMs),
             }) as ClientGatewayOptions,
@@ -775,6 +968,8 @@ export class HarnessDaemon {
         this.mcpGateway.setBridgeBaseUrl(`http://127.0.0.1:${bound.port}/mcp/bridge`);
         this.inbox.start();
         this.automation.start();
+        this.memory.replayPreparedPassiveBatches();
+        this.botPersistence.recoverInterruptedSendingOnStartup();
         this.channels.start();
         this.pendingEffects.start();
 
@@ -928,6 +1123,8 @@ export class HarnessDaemon {
         for (const unregister of this.unregisterTools.splice(0)) unregister();
         this.mcpGateway.dispose();
         await this.pool.close();
+        this.memoryStore.close();
+        this.botStore.close();
         this.store.close();
     }
 }

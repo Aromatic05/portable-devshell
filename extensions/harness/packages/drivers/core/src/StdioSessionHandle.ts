@@ -471,14 +471,17 @@ export class StdioSessionHandle implements HarnessHandle {
             }
 
             const parts: string[] = [];
-            if (
-                this.firstTurnPending &&
-                !this.systemPromptSentViaMeta &&
-                (input.systemInstructions || this.options.systemInstructions)
-            ) {
-                parts.push((input.systemInstructions ?? this.options.systemInstructions)!.trim());
-            } else if (!this.firstTurnPending && input.systemInstructions?.trim()) {
-                parts.push(input.systemInstructions.trim());
+            const staticSys = this.options.systemInstructions?.trim();
+            const extraSys = input.systemInstructions?.trim();
+            const turnCtx = input.turnContext?.trim();
+            if (this.firstTurnPending && !this.systemPromptSentViaMeta && staticSys) {
+                parts.push(staticSys);
+            }
+            if (extraSys && extraSys !== staticSys) {
+                parts.push(extraSys);
+            }
+            if (turnCtx && turnCtx !== staticSys && turnCtx !== extraSys) {
+                parts.push(turnCtx);
             }
             if (input.handoff?.summary) parts.push(`[Context Handoff]\n${input.handoff.summary}`);
             parts.push(input.prompt);
@@ -933,10 +936,10 @@ export class StdioSessionHandle implements HarnessHandle {
             );
             return selectPermOutcome("deny", opts);
         }
-        if (
-            this.approvalProfile === "auto" ||
-            (this.approvalProfile === "workspace-auto" && identity.isBridge)
-        ) {
+        // Harness MCP bridge tools (mcp__devshell-harness__*) are authoritatively gated by
+        // McpGateway.evaluatePolicy(...) with capability boundaries, approvalProfile, and
+        // permission_rules — pass them through ACP so we never double-prompt or bypass rules.
+        if (this.approvalProfile === "auto" || identity.isBridge) {
             return selectPermOutcome("allow", opts);
         }
 

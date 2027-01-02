@@ -279,9 +279,14 @@ export function SettingsModal({
 
     const activeTab: SettingsTabId = settingsIntent.tab ?? initialTab ?? "general";
     const scopedProjectId = settingsIntent.projectId ?? initialProjectId ?? "";
-    const scopedProject = scopedProjectId ? projectsMap[scopedProjectId] : undefined;
+    const rawScopedProject = scopedProjectId ? projectsMap[scopedProjectId] : undefined;
+    const scopedProject =
+        rawScopedProject && !rawScopedProject.isScratch ? rawScopedProject : undefined;
     const projects = useMemo(
-        () => Object.values(projectsMap).sort((a, b) => a.name.localeCompare(b.name)),
+        () =>
+            Object.values(projectsMap)
+                .filter((p) => !p.isScratch)
+                .sort((a, b) => a.name.localeCompare(b.name)),
         [projectsMap],
     );
     const drivers = useMemo(() => Object.values(driversMap), [driversMap]);
@@ -617,22 +622,46 @@ export function SettingsModal({
 
                 <div className={styles.settingsMain}>
                     <div className={styles.settingsScopeBar}>
-                        <div className={styles.row} style={{ flexWrap: "wrap" }}>
-                            <span className={styles.muted}>{t("Applying settings for")}</span>
-                            <SelectMenu
-                                value={scopedProjectId}
-                                ariaLabel={t("Settings project scope")}
-                                options={[
-                                    { value: "", label: t("All Projects") },
-                                    ...projects.map((p) => ({ value: p.id, label: p.name })),
-                                ]}
-                                onChange={setScopedProject}
-                            />
-                            <span className={styles.muted}>{t("on")}</span>
+                        <div className={styles.row} style={{ flexWrap: "wrap", gap: 8 }}>
+                            {scopedProject ? (
+                                <>
+                                    <strong>{t("Project Settings")}</strong>
+                                    {projects.length > 1 ? (
+                                        <SelectMenu
+                                            value={scopedProject.id}
+                                            ariaLabel={t("Settings project scope")}
+                                            options={projects.map((p) => ({
+                                                value: p.id,
+                                                label: p.name,
+                                            }))}
+                                            onChange={setScopedProject}
+                                        />
+                                    ) : (
+                                        <Tag>{scopedProject.name}</Tag>
+                                    )}
+                                </>
+                            ) : (
+                                <strong>
+                                    {t(
+                                        activeTab === "general"
+                                            ? "General"
+                                            : activeTab === "prompts"
+                                              ? "Prompts"
+                                              : activeTab === "providers"
+                                                ? "Providers"
+                                                : activeTab === "memory"
+                                                  ? "Memory"
+                                                  : activeTab === "environments"
+                                                    ? "Environments"
+                                                    : "Projects",
+                                    )}
+                                </strong>
+                            )}
                             <button
                                 type="button"
                                 onClick={() => setTab("environments", "")}
                                 style={{ display: "inline-flex" }}
+                                title={t("View runtime environments")}
                             >
                                 <Tag variant={readyCount > 0 ? "emerald" : "neutral"}>
                                     <Dot status={readyCount > 0 ? "completed" : "failed"} />

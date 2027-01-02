@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { ApprovalProfile, ReasoningEffort } from "@portable-devshell/harness-contracts";
 import {
     DriverError,
+    truncateOutputHeadTail,
     type DriverEventSink,
     type DriverToolExecutor,
     type HarnessHandle,
@@ -54,6 +55,7 @@ export class NativeSession implements HarnessHandle {
 
     private model: string;
     private reasoningEffort?: ReasoningEffort;
+    private lastContextWindow?: number;
     private activeAbort?: AbortController;
     private steerQueue: PendingSteer[] = [];
     private closed = false;
@@ -92,6 +94,9 @@ export class NativeSession implements HarnessHandle {
 
         if (input.model?.trim()) this.model = input.model.trim();
         if (input.reasoningEffort !== undefined) this.reasoningEffort = input.reasoningEffort;
+        if (input.contextWindow && input.contextWindow > 0) {
+            this.lastContextWindow = input.contextWindow;
+        }
         if (input.handoff && this.context.isEmpty()) this.context.seedHandoff(input.handoff);
 
         sink.onExternalSessionId?.(this.externalSessionId);
@@ -114,6 +119,8 @@ export class NativeSession implements HarnessHandle {
                 prompt: input.prompt,
                 attachments: input.attachments,
                 extraSystemInstructions: input.systemInstructions,
+                turnContext: input.turnContext,
+                contextWindow: input.contextWindow,
                 toolExecutor: this.toolExecutor,
                 sink,
                 signal: combinedSignal,
@@ -179,6 +186,14 @@ export class NativeSession implements HarnessHandle {
         if (!this.model) throw new Error("Cannot compact native session without an active model");
 
         const transcript = this.context.formatTranscriptForCompaction();
+        const maxCompactChars = Math.max(
+            16_000,
+            Math.floor((this.lastContextWindow ?? 128_000) * 0.7 * 3),
+        );
+        const boundedTranscript =
+            transcript.length > maxCompactChars
+                ? truncateOutputHeadTail(transcript, maxCompactChars).text
+                : transcript;
         let summary = "";
         let sawDone = false;
 
@@ -188,7 +203,7 @@ export class NativeSession implements HarnessHandle {
                 { role: "system", content: COMPACTION_SYSTEM_PROMPT },
                 {
                     role: "user",
-                    content: `Summarize the following conversation for seamless continuation:\n\n${transcript}`,
+                    content: `Summarize the following conversation for seamless continuation:\n\n${boundedTranscript}`,
                 },
             ],
             tools: [],

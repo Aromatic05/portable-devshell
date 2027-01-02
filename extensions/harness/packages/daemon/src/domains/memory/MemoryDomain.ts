@@ -3,16 +3,13 @@ import { randomUUID } from "node:crypto";
 import type { JsonValue, MemoryEntry, MemoryScope } from "@portable-devshell/harness-contracts";
 
 import {
-    buildScopeVisibilitySql,
+    buildMemoryVisibilitySql,
     clampLimit,
-    commitDomainTx,
     normalizeScopeAnchors,
-    rowToMemoryEntry,
     toolError,
     toolJson,
     type ChangeBus,
     type ScopeAnchors,
-    type SearchMemoriesOptions,
     type Store,
 } from "../../base/index.js";
 import type {
@@ -20,14 +17,18 @@ import type {
     ToolDomainRegistration,
     ToolExecutionResult,
 } from "../../gateways/mcp/ToolRegistry.js";
+import { rowToMemoryEntry, type MemoryStore, type SearchMemoriesOptions } from "./MemoryStore.js";
+import { PassiveMemoryStore, type PassiveTopicStatus } from "./PassiveMemoryStore.js";
 
 export interface MemoryDomainOptions {
-    readonly store: Store;
+    readonly memoryStore: MemoryStore;
+    readonly coreStore: Store;
     readonly bus: ChangeBus;
 }
 
 export interface ListMemoriesFilter {
     readonly scope?: MemoryScope;
+    readonly memoryScopeId?: string | null;
     readonly projectId?: string;
     readonly sessionId?: string;
     readonly threadId?: string;
@@ -41,6 +42,7 @@ export type SearchDomainMemoriesOptions = SearchMemoriesOptions;
 export interface UpsertMemoryInput {
     readonly id?: string;
     readonly scope: MemoryScope;
+    readonly memoryScopeId?: string;
     readonly projectId?: string;
     readonly sessionId?: string;
     readonly threadId?: string;
@@ -52,6 +54,7 @@ export interface UpsertMemoryInput {
 }
 
 export interface MemoryContextOptions {
+    readonly memoryScopeId?: string;
     readonly maxEntries?: number;
     readonly maxChars?: number;
 }
@@ -73,6 +76,12 @@ function buildMemoryWhere(filter: SearchDomainMemoriesOptions): {
         clauses.push("m.scope = ?");
         params.push(filter.scope);
     }
+    if (filter.memoryScopeId === null) {
+        clauses.push("m.memory_scope_id IS NULL");
+    } else if (filter.memoryScopeId) {
+        clauses.push("m.memory_scope_id = ?");
+        params.push(filter.memoryScopeId);
+    }
     if (filter.projectId) {
         clauses.push("m.project_id = ?");
         params.push(filter.projectId);
@@ -86,7 +95,7 @@ function buildMemoryWhere(filter: SearchDomainMemoriesOptions): {
         params.push(filter.threadId);
     }
     if (filter.visibleTo) {
-        const vis = buildScopeVisibilitySql("m", filter.visibleTo);
+        const vis = buildMemoryVisibilitySql("m", filter.visibleTo);
         clauses.push(vis.clause);
         params.push(...vis.params);
     }
@@ -94,7 +103,14 @@ function buildMemoryWhere(filter: SearchDomainMemoriesOptions): {
 }
 
 function isVisibleInContext(entry: MemoryEntry, scope: ScopeAnchors): boolean {
-    if (!scope.projectId && !scope.sessionId && !scope.threadId) return true;
+    if (scope.memoryScopeId) {
+        if (entry.memoryScopeId !== scope.memoryScopeId) return false;
+    } else if (entry.memoryScopeId) {
+        return false;
+    }
+    if (!scope.projectId && !scope.sessionId && !scope.threadId) {
+        return entry.scope === "global";
+    }
     switch (entry.scope) {
         case "global":
             return true;
@@ -108,7 +124,7 @@ function isVisibleInContext(entry: MemoryEntry, scope: ScopeAnchors): boolean {
 }
 
 export function buildMemoryContext(
-    store: Store,
+    store: MemoryStore,
     projectId?: string,
     sessionId?: string,
     threadId?: string,
@@ -116,7 +132,8 @@ export function buildMemoryContext(
 ): string {
     const maxEntries = clampLimit(opts.maxEntries, 20, 100);
     const maxChars = clampLimit(opts.maxChars, 8000, 32000);
-    const vis = buildScopeVisibilitySql("m", {
+    const vis = buildMemoryVisibilitySql("m", {
+        ...(opts.memoryScopeId ? { memoryScopeId: opts.memoryScopeId } : {}),
         ...(projectId ? { projectId } : {}),
         ...(sessionId ? { sessionId } : {}),
         ...(threadId ? { threadId } : {}),
@@ -160,12 +177,76 @@ export function buildMemoryContext(
 }
 
 export class MemoryDomain {
-    private readonly store: Store;
+    private readonly store: MemoryStore;
+    private readonly coreStore: Store;
     private readonly bus: ChangeBus;
+    private readonly passive: PassiveMemoryStore;
 
     constructor(options: MemoryDomainOptions) {
-        this.store = options.store;
+        this.store = options.memoryStore;
+        this.coreStore = options.coreStore;
         this.bus = options.bus;
+        this.passive = new PassiveMemoryStore(this.store, this.coreStore);
+    }
+
+    archiveThreadTail(
+        threadId: string,
+        summaryHint?: string,
+    ): { readonly batchId?: string; readonly archivedEvents: number } {
+        return this.passive.archiveThreadTail(threadId, summaryHint);
+    }
+
+    replayPreparedPassiveBatches(): { readonly replayed: number; readonly invalidated: number } {
+        return this.passive.replayPreparedBatches();
+    }
+
+    invalidateThreadHistory(threadId: string, afterSeq: number, nowIso: string): void {
+        this.passive.invalidateThreadHistory(threadId, afterSeq, nowIso);
+    }
+
+    listScopes(): string[] {
+        const activeRows = this.store
+            .stmt(
+                `SELECT DISTINCT memory_scope_id AS sid FROM memories
+                 WHERE memory_scope_id IS NOT NULL AND memory_scope_id != ''`,
+            )
+            .all() as { sid: string }[];
+        const passiveRows = this.store
+            .stmt(
+                `SELECT DISTINCT memory_scope_id AS sid FROM passive_topics
+                 WHERE memory_scope_id IS NOT NULL AND memory_scope_id != ''`,
+            )
+            .all() as { sid: string }[];
+        return Array.from(
+            new Set([...activeRows.map((r) => r.sid), ...passiveRows.map((r) => r.sid)]),
+        ).sort();
+    }
+
+    listPassiveTopics(memoryScopeId: string, limit = 50) {
+        return this.passive.listTopics(memoryScopeId, { limit: clampLimit(limit, 50, 200) });
+    }
+
+    listPassiveEvents(memoryScopeId: string, topicId?: string, limit = 50) {
+        const capped = clampLimit(limit, 50, 200);
+        if (topicId) {
+            return (this.passive.getTopicTimeline(memoryScopeId, topicId)?.events ?? []).slice(
+                0,
+                capped,
+            );
+        }
+        return this.passive.listRecentEvents(memoryScopeId, capped);
+    }
+
+    deletePassiveTopic(memoryScopeId: string, topicId: string): boolean {
+        const info = this.store.transaction(() => {
+            this.store
+                .stmt("DELETE FROM passive_events WHERE memory_scope_id = ? AND topic_id = ?")
+                .run(memoryScopeId, topicId);
+            return this.store
+                .stmt("DELETE FROM passive_topics WHERE memory_scope_id = ? AND topic_id = ?")
+                .run(memoryScopeId, topicId);
+        });
+        return Number(info.changes ?? 0) > 0;
     }
 
     list(filter: ListMemoriesFilter = {}): MemoryEntry[] {
@@ -200,17 +281,30 @@ export class MemoryDomain {
         if (!content) throw new Error("Memory content must not be empty");
 
         const anchors = normalizeScopeAnchors(input.scope, input);
+        const memoryScopeId = anchors.memoryScopeId ?? null;
         const projectId = anchors.projectId ?? null;
         const sessionId = anchors.sessionId ?? null;
         const threadId = anchors.threadId ?? null;
 
-        return commitDomainTx(this.store, this.bus, "memory", "memory.upserted", () => {
-            const now = new Date().toISOString();
+        const now = new Date().toISOString();
+        const result = this.store.transaction(() => {
             const existing =
                 (input.id ? this.get(input.id) : undefined) ??
-                this.findByScopeAndKey(input.scope, key, projectId, sessionId, threadId);
+                this.findByScopeAndKey(
+                    input.scope,
+                    key,
+                    memoryScopeId,
+                    projectId,
+                    sessionId,
+                    threadId,
+                );
 
             if (existing) {
+                if (input.id && (existing.memoryScopeId ?? null) !== memoryScopeId) {
+                    throw new Error(
+                        `Memory "${existing.id}" belongs to a different memoryScopeId and cannot be re-parented`,
+                    );
+                }
                 const tagsJson =
                     input.tags === undefined
                         ? existing.tags?.length
@@ -222,13 +316,14 @@ export class MemoryDomain {
                 this.store
                     .stmt(
                         `UPDATE memories
-                         SET scope = ?, project_id = ?, session_id = ?, thread_id = ?,
+                         SET scope = ?, memory_scope_id = ?, project_id = ?, session_id = ?, thread_id = ?,
                              key = ?, title = ?, content = ?, tags_json = ?, pinned = ?,
                              updated_at = ?
                          WHERE id = ?`,
                     )
                     .run(
                         input.scope,
+                        memoryScopeId,
                         projectId,
                         sessionId,
                         threadId,
@@ -241,7 +336,7 @@ export class MemoryDomain {
                         existing.id,
                     );
                 const updated = this.get(existing.id)!;
-                return { result: updated, payload: { memory: updated } };
+                return updated;
             }
 
             const id = input.id?.trim() || `mem_${randomUUID().slice(0, 12)}`;
@@ -250,13 +345,14 @@ export class MemoryDomain {
             this.store
                 .stmt(
                     `INSERT INTO memories (
-                        id, scope, project_id, session_id, thread_id,
+                        id, scope, memory_scope_id, project_id, session_id, thread_id,
                         key, title, content, tags_json, pinned, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 )
                 .run(
                     id,
                     input.scope,
+                    memoryScopeId,
                     projectId,
                     sessionId,
                     threadId,
@@ -269,16 +365,22 @@ export class MemoryDomain {
                     now,
                 );
             const created = this.get(id)!;
-            return { result: created, payload: { memory: created } };
+            return created;
         });
+        const revision = this.coreStore.bumpRevision();
+        this.bus.publishCommitted(revision, "memory", "memory.upserted", { memory: result }, now);
+        return result;
     }
 
     delete(id: string): boolean {
-        return commitDomainTx(this.store, this.bus, "memory", "memory.deleted", () => {
-            const info = this.store.stmt("DELETE FROM memories WHERE id = ?").run(id);
-            if (info.changes === 0) return { result: false, payload: null, skipPublish: true };
-            return { result: true, payload: { id } };
+        const deleted = this.store.transaction(() => {
+            return this.store.stmt("DELETE FROM memories WHERE id = ?").run(id).changes > 0;
         });
+        if (deleted) {
+            const revision = this.coreStore.bumpRevision();
+            this.bus.publishCommitted(revision, "memory", "memory.deleted", { id });
+        }
+        return deleted;
     }
 
     search(query: string, opts: SearchDomainMemoriesOptions = {}): MemoryEntry[] {
@@ -313,7 +415,7 @@ export class MemoryDomain {
                 {
                     name: "memory",
                     description:
-                        "Read, search, save, or delete persistent memories scoped to global, project, session, or thread.",
+                        "Read, search, save, or delete persistent memories. Defaults to layer='active' (explicit facts/preferences). Use layer='passive' to browse/search archived conversation topics & timelines or maintain topic/event metadata (source anchors are read-only).",
                     tier: "direct",
                     inputSchema: {
                         type: "object",
@@ -324,6 +426,12 @@ export class MemoryDomain {
                                 type: "string",
                                 enum: ["list", "get", "search", "upsert", "delete"],
                             },
+                            layer: {
+                                type: "string",
+                                enum: ["active", "passive"],
+                                description:
+                                    "Memory layer: 'active' (default) for explicit facts, 'passive' for archived conversation topics/events.",
+                            },
                             id: { type: "string" },
                             scope: {
                                 type: "string",
@@ -331,7 +439,14 @@ export class MemoryDomain {
                             },
                             key: { type: "string" },
                             title: { type: "string" },
+                            summary: { type: "string" },
                             content: { type: "string" },
+                            status: {
+                                type: "string",
+                                enum: ["ongoing", "resolved", "archived", "merged"],
+                            },
+                            topicId: { type: "string" },
+                            mergeIntoTopicId: { type: "string" },
                             query: { type: "string" },
                             tags: { type: "array", items: { type: "string" } },
                             pinned: { type: "boolean" },
@@ -352,14 +467,18 @@ export class MemoryDomain {
             return toolError("memory input must be an object");
         }
         const scopeCtx: ScopeAnchors = {
+            ...(ctx?.scope?.memoryScopeId ? { memoryScopeId: ctx.scope.memoryScopeId } : {}),
             ...(ctx?.scope?.projectId ? { projectId: ctx.scope.projectId } : {}),
             ...(ctx?.scope?.sessionId ? { sessionId: ctx.scope.sessionId } : {}),
             ...(ctx?.scope?.threadId ? { threadId: ctx.scope.threadId } : {}),
         };
-        const hasAnchors = Boolean(scopeCtx.projectId || scopeCtx.sessionId || scopeCtx.threadId);
         const args = input as Record<string, unknown>;
         const action = String(args.action ?? "");
+        const layer = args.layer === "passive" ? "passive" : "active";
         try {
+            if (layer === "passive") {
+                return this.handlePassiveToolCall(action, args, scopeCtx);
+            }
             switch (action) {
                 case "list": {
                     const scope = args.scope as MemoryScope | undefined;
@@ -367,7 +486,7 @@ export class MemoryDomain {
                         ...(scope ? { scope } : {}),
                         ...(typeof args.pinned === "boolean" ? { pinned: args.pinned } : {}),
                         ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
-                        ...(hasAnchors ? { visibleTo: scopeCtx } : {}),
+                        visibleTo: scopeCtx,
                     });
                     return toolJson({ entries });
                 }
@@ -384,7 +503,7 @@ export class MemoryDomain {
                     const entries = this.search(query, {
                         ...(scope ? { scope } : {}),
                         ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
-                        ...(hasAnchors ? { visibleTo: scopeCtx } : {}),
+                        visibleTo: scopeCtx,
                     });
                     return toolJson({ entries });
                 }
@@ -398,7 +517,11 @@ export class MemoryDomain {
                     }
                     const scope =
                         (args.scope as MemoryScope | undefined) ??
-                        (scopeCtx.projectId ? "project" : "global");
+                        (scopeCtx.memoryScopeId?.startsWith("session:") && scopeCtx.sessionId
+                            ? "session"
+                            : scopeCtx.projectId
+                              ? "project"
+                              : "global");
                     const key = typeof args.key === "string" ? args.key : "";
                     const title = typeof args.title === "string" ? args.title : key;
                     const content = typeof args.content === "string" ? args.content : "";
@@ -435,9 +558,79 @@ export class MemoryDomain {
         }
     }
 
+    private handlePassiveToolCall(
+        action: string,
+        args: Record<string, unknown>,
+        scopeCtx: ScopeAnchors,
+    ): ToolExecutionResult {
+        const memoryScopeId =
+            scopeCtx.memoryScopeId?.trim() ||
+            (scopeCtx.sessionId ? `session:${scopeCtx.sessionId}` : undefined);
+        if (!memoryScopeId) {
+            return toolError("Passive memory requires an active session or memoryScopeId");
+        }
+        const limit = typeof args.limit === "number" ? args.limit : undefined;
+        switch (action) {
+            case "list": {
+                const status =
+                    typeof args.status === "string"
+                        ? (args.status as PassiveTopicStatus)
+                        : undefined;
+                return toolJson({
+                    layer: "passive",
+                    memoryScopeId,
+                    topics: this.passive.listTopics(memoryScopeId, {
+                        ...(status ? { status } : {}),
+                        ...(limit !== undefined ? { limit } : {}),
+                    }),
+                    recentEvents: this.passive.listRecentEvents(memoryScopeId, limit),
+                });
+            }
+            case "get": {
+                const id = typeof args.id === "string" ? args.id.trim() : "";
+                if (!id) throw new Error("id (top_...) is required for passive memory get");
+                const timeline = this.passive.getTopicTimeline(memoryScopeId, id);
+                return toolJson({ layer: "passive", timeline });
+            }
+            case "search": {
+                const query = typeof args.query === "string" ? args.query : "";
+                return toolJson({
+                    layer: "passive",
+                    memoryScopeId,
+                    ...this.passive.search(memoryScopeId, query, limit),
+                });
+            }
+            case "upsert": {
+                const id = typeof args.id === "string" ? args.id : "";
+                const result = this.passive.maintain(memoryScopeId, {
+                    id,
+                    ...(typeof args.title === "string" ? { title: args.title } : {}),
+                    ...(typeof args.summary === "string" ? { summary: args.summary } : {}),
+                    ...(typeof args.status === "string"
+                        ? { status: args.status as PassiveTopicStatus }
+                        : {}),
+                    ...(typeof args.topicId === "string" ? { topicId: args.topicId } : {}),
+                    ...(typeof args.mergeIntoTopicId === "string"
+                        ? { mergeIntoTopicId: args.mergeIntoTopicId }
+                        : {}),
+                });
+                return toolJson({ layer: "passive", ...result });
+            }
+            case "delete": {
+                const id = typeof args.id === "string" ? args.id : "";
+                if (!id) throw new Error("id is required for passive memory delete");
+                const forgotten = this.passive.forget(memoryScopeId, id);
+                return toolJson({ layer: "passive", forgotten, id });
+            }
+            default:
+                return toolError(`Unsupported passive memory action "${action}"`);
+        }
+    }
+
     private findByScopeAndKey(
         scope: MemoryScope,
         key: string,
+        memoryScopeId: string | null,
         projectId: string | null,
         sessionId: string | null,
         threadId: string | null,
@@ -446,12 +639,14 @@ export class MemoryDomain {
             .stmt(
                 `SELECT * FROM memories
                  WHERE scope = ? AND key = ?
+                   AND memory_scope_id IS ?
                    AND project_id IS ?
                    AND session_id IS ?
                    AND thread_id IS ?
                  LIMIT 1`,
             )
-            .get(scope, key, projectId, sessionId, threadId) as Record<string, unknown> | undefined;
+            .get(scope, key, memoryScopeId, projectId, sessionId, threadId) as
+            Record<string, unknown> | undefined;
         return row ? rowToMemoryEntry(row) : undefined;
     }
 }

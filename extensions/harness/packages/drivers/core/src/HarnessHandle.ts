@@ -23,8 +23,11 @@ export interface TurnDispatchInput {
     readonly prompt: string;
     readonly attachments?: readonly AttachmentRef[];
     readonly systemInstructions?: string;
+    /** Per-turn dynamic context (memory, active skills, subagents, origin) injected at turn boundary. */
+    readonly turnContext?: string;
     readonly handoff?: ContextHandoff;
     readonly model?: string;
+    readonly contextWindow?: number;
     readonly reasoningEffort?: ReasoningEffort;
     readonly approvalProfile?: ApprovalProfile;
     readonly cwd?: string;

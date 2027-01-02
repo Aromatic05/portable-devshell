@@ -26,6 +26,7 @@ import {
     type ThreadStatus,
     type TokenUsage,
     type Turn,
+    type TurnOrigin,
 } from "@portable-devshell/harness-contracts";
 
 import {
@@ -84,6 +85,8 @@ export const rowToSession = (r: Row): Session =>
         id: String(r.id),
         projectId: String(r.project_id),
         activeThreadId: colStr(r.active_thread_id),
+        memoryScopeId: colStr(r.memory_scope_id),
+        profileId: colStr(r.profile_id),
         title: String(r.title),
         titleLocked: r.title_locked ? true : undefined,
         lifecycle: r.lifecycle as SessionLifecycle,
@@ -101,6 +104,7 @@ export const rowToTurn = (r: Row): Turn =>
         state: r.state as Turn["state"],
         prompt: String(r.prompt),
         attachments: jParse<AttachmentRef[]>(r.attachments_json),
+        origin: jParse<TurnOrigin>(r.origin_json),
         checkpointRef: colStr(r.checkpoint_ref),
         usage: jParse<TokenUsage>(r.usage_json),
         timing: jParse<Turn["timing"]>(r.timing_json),
@@ -337,14 +341,32 @@ export class SessionStore {
         return this.appendItemInTx(item).event;
     }
 
-    enqueueTurn(threadId: string, prompt: string, attachments?: readonly AttachmentRef[]): Turn {
-        return this.enqueueTurnIdempotent<Turn>({ threadId, prompt, attachments }).result;
+    enqueueTurn(
+        threadId: string,
+        prompt: string,
+        attachments?: readonly AttachmentRef[],
+        opts?: {
+            readonly origin?: TurnOrigin;
+            readonly idempotencyKey?: string;
+            readonly sessionId?: string;
+        },
+    ): Turn {
+        return this.enqueueTurnIdempotent<Turn>({
+            threadId,
+            prompt,
+            attachments,
+            ...(opts?.origin ? { origin: opts.origin } : {}),
+            ...(opts?.idempotencyKey
+                ? { idempotencyKey: opts.idempotencyKey, idempotencyMethod: "threads.send" }
+                : {}),
+        }).result;
     }
 
     enqueueTurnIdempotent<R = Turn>(input: {
         readonly threadId: string;
         readonly prompt: string;
         readonly attachments?: readonly AttachmentRef[];
+        readonly origin?: TurnOrigin;
         readonly idempotencyKey?: string;
         readonly idempotencyMethod?: string;
         readonly buildResult?: (turn: Turn) => R;
@@ -367,11 +389,12 @@ export class SessionStore {
             const now = this.nowIso();
             const turnId = newId("trn");
             this.run(
-                "INSERT INTO turns (id, thread_id, state, prompt, attachments_json, created_at) VALUES (?, ?, 'queued', ?, ?, ?)",
+                "INSERT INTO turns (id, thread_id, state, prompt, attachments_json, origin_json, created_at) VALUES (?, ?, 'queued', ?, ?, ?, ?)",
                 turnId,
                 input.threadId,
                 input.prompt,
                 input.attachments?.length ? JSON.stringify(input.attachments) : null,
+                input.origin ? JSON.stringify(input.origin) : null,
                 now,
             );
             const turn = this.requireTurn(turnId);
@@ -391,9 +414,28 @@ export class SessionStore {
         });
     }
 
+    getLatestTurn = (threadId: string): Turn | undefined => {
+        const r = this.one(
+            "SELECT * FROM turns WHERE thread_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            threadId,
+        );
+        return r ? rowToTurn(r) : undefined;
+    };
+
     getOldestQueuedTurn = (threadId: string): Turn | undefined => {
         const r = this.one(
-            "SELECT * FROM turns WHERE thread_id = ? AND state = 'queued' ORDER BY created_at ASC, rowid ASC LIMIT 1",
+            `SELECT * FROM turns
+             WHERE thread_id = ? AND state = 'queued'
+             ORDER BY
+               CASE
+                 WHEN origin_json IS NULL THEN 3
+                 WHEN json_valid(origin_json) AND json_extract(origin_json, '$.senderRole') = 'owner' THEN 3
+                 WHEN json_valid(origin_json) AND json_extract(origin_json, '$.senderRole') = 'trusted' THEN 2
+                 ELSE 1
+               END DESC,
+               created_at ASC,
+               rowid ASC
+             LIMIT 1`,
             threadId,
         );
         return r ? rowToTurn(r) : undefined;

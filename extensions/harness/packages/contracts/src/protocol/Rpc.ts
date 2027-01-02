@@ -1,5 +1,15 @@
 import type {
     BoardPost,
+    BotEndpointInfo,
+    BotInboxRecord,
+    BotInboxStatus,
+    BotOutboxRecord,
+    BotOutboxStatus,
+    BotPairingChallenge,
+    BotPrincipalRecord,
+    BotPrincipalRole,
+    BotProfile,
+    BotQuotaUsage,
     BotRecord,
     BotTestResult,
     ChannelBinding,
@@ -7,6 +17,7 @@ import type {
     CleanableWorktreeReport,
     DiffComment,
     DirectoryBrowseResponse,
+    DiscoveredChat,
     DriverInstanceConfig,
     DriverModelInfo,
     DriverQuotaSnapshot,
@@ -18,6 +29,7 @@ import type {
     GlobalSettings,
     LinkedPr,
     ListeningPortEntry,
+    MatrixE2eeStatus,
     MemoryEntry,
     MemoryScope,
     PermissionRule,
@@ -243,6 +255,8 @@ export interface RpcMethods {
             readonly executionMode?: ExecutionMode;
             readonly approvalProfile?: ApprovalProfile;
             readonly reasoningEffort?: ReasoningEffort;
+            readonly memoryScopeId?: string;
+            readonly profileId?: string;
             readonly useWorktree?: boolean;
             readonly baseRef?: string;
             readonly groupId?: string;
@@ -542,7 +556,11 @@ export interface RpcMethods {
     "workspace.listInstances": RpcNoArg<readonly JsonObject[]>;
     // memory
     "memory.list": RpcOpt<
-        WsTarget & { readonly scope?: MemoryScope; readonly limit?: number },
+        WsTarget & {
+            readonly scope?: MemoryScope;
+            readonly memoryScopeId?: string;
+            readonly limit?: number;
+        },
         readonly MemoryEntry[]
     >;
     "memory.upsert": RpcReq<CreateOf<MemoryEntry> & { readonly id?: string }, MemoryEntry>;
@@ -550,9 +568,23 @@ export interface RpcMethods {
     "memory.search": RpcReq<
         Pick<WsTarget, "projectId" | "sessionId"> & {
             readonly query: string;
+            readonly memoryScopeId?: string;
             readonly limit?: number;
         },
         readonly MemoryEntry[]
+    >;
+    "memory.listScopes": RpcNoArg<readonly string[]>;
+    "memory.listPassiveTopics": RpcReq<
+        { readonly memoryScopeId: string; readonly limit?: number },
+        readonly JsonObject[]
+    >;
+    "memory.listPassiveEvents": RpcReq<
+        { readonly memoryScopeId: string; readonly topicId?: string; readonly limit?: number },
+        readonly JsonObject[]
+    >;
+    "memory.deletePassiveTopic": RpcReq<
+        { readonly memoryScopeId: string; readonly topicId: string },
+        DelRes
     >;
     // board
     "board.list": RpcReq<Sid & { readonly topic?: string }, readonly BoardPost[]>;
@@ -624,6 +656,13 @@ export interface RpcMethods {
             | "isolated"
             | "once"
             | "deliveryMode"
+            | "at"
+            | "timezone"
+            | "activeHours"
+            | "idleOnly"
+            | "silentWhenOk"
+            | "bindingId"
+            | "staticText"
         >,
         TriggerRecord
     >;
@@ -633,7 +672,9 @@ export interface RpcMethods {
     "channels.listBots": RpcNoArg<readonly BotRecord[]>;
     "channels.createBot": RpcReq<CreateOf<BotRecord, "enabled">, BotRecord>;
     "channels.updateBot": RpcReq<
-        { readonly botId: string } & Partial<Pick<BotRecord, "name" | "enabled" | "config">>,
+        { readonly botId: string } & Partial<Pick<BotRecord, "name" | "enabled" | "config">> & {
+                readonly profileId?: string | null;
+            },
         BotRecord
     >;
     "channels.deleteBot": RpcReq<{ readonly botId: string }, DelRes>;
@@ -642,7 +683,7 @@ export interface RpcMethods {
     "channels.setPersona": RpcReq<
         Sid & { readonly name: string } & PickPatch<
                 SessionPersona,
-                "description" | "systemPrompt" | "avatar" | "enabled"
+                "description" | "systemPrompt" | "avatar" | "policy" | "enabled"
             >,
         SessionPersona
     >;
@@ -651,17 +692,100 @@ export interface RpcMethods {
         readonly ChannelBinding[]
     >;
     "channels.createBinding": RpcReq<
-        Omit<ChannelBinding, "id" | "enabled" | "createdAt"> & { readonly enabled?: boolean },
+        Omit<ChannelBinding, "id" | "enabled" | "createdAt" | "bindingVersion"> & {
+            readonly enabled?: boolean;
+        },
         ChannelBinding
     >;
     "channels.updateBinding": RpcReq<
         { readonly bindingId: string } & PickPatch<
             ChannelBinding,
-            "label" | "replyMode" | "inboundEnabled" | "outboundEnabled" | "enabled"
+            | "sessionId"
+            | "chatType"
+            | "label"
+            | "replyMode"
+            | "inboundEnabled"
+            | "outboundEnabled"
+            | "policy"
+            | "enabled"
+            | "memoryScopeId"
+            | "profileId"
         >,
         ChannelBinding
     >;
     "channels.deleteBinding": RpcReq<{ readonly bindingId: string }, DelRes>;
+    "channels.listProfiles": RpcNoArg<readonly BotProfile[]>;
+    "channels.upsertProfile": RpcReq<
+        { readonly id?: string; readonly name: string } & PickPatch<
+            BotProfile,
+            "description" | "systemPrompt" | "avatar" | "defaultMemoryScopeId" | "enabled"
+        >,
+        BotProfile
+    >;
+    "channels.deleteProfile": RpcReq<{ readonly profileId: string }, DelRes>;
+    "channels.listPrincipals": RpcOpt<
+        { readonly botId?: string; readonly role?: BotPrincipalRole },
+        readonly BotPrincipalRecord[]
+    >;
+    "channels.upsertPrincipal": RpcReq<
+        {
+            readonly id?: string;
+            readonly botId: string;
+            readonly platformUserId: string;
+            readonly role: BotPrincipalRole;
+        } & PickPatch<BotPrincipalRecord, "displayName" | "capabilities" | "enabled">,
+        BotPrincipalRecord
+    >;
+    "channels.deletePrincipal": RpcReq<{ readonly principalId: string }, DelRes>;
+    "channels.endpointInfo": RpcNoArg<BotEndpointInfo>;
+    "channels.listPairings": RpcOpt<{ readonly botId?: string }, readonly BotPairingChallenge[]>;
+    "channels.approvePairing": RpcReq<
+        {
+            readonly code: string;
+            readonly role?: BotPrincipalRole;
+            readonly displayName?: string;
+            readonly sessionId?: string;
+        },
+        {
+            readonly ok: boolean;
+            readonly principal?: BotPrincipalRecord;
+            readonly binding?: ChannelBinding;
+            readonly error?: string;
+        }
+    >;
+    "channels.revokePairing": RpcReq<{ readonly code: string }, { readonly revoked: boolean }>;
+    "channels.listOutbox": RpcOpt<
+        {
+            readonly botId?: string;
+            readonly status?: BotOutboxStatus;
+            readonly turnId?: string;
+            readonly limit?: number;
+        },
+        readonly BotOutboxRecord[]
+    >;
+    "channels.redeliverOutbox": RpcReq<
+        { readonly outboxId: string },
+        {
+            readonly ok: boolean;
+            readonly status: BotOutboxStatus | "not_found";
+            readonly error?: string;
+        }
+    >;
+    "channels.discoverChats": RpcReq<{ readonly botId: string }, readonly DiscoveredChat[]>;
+    "channels.listInbox": RpcOpt<
+        {
+            readonly botId?: string;
+            readonly status?: BotInboxStatus;
+            readonly limit?: number;
+        },
+        readonly BotInboxRecord[]
+    >;
+    "channels.getQuotaUsage": RpcReq<{ readonly botId: string }, BotQuotaUsage>;
+    "channels.getE2eeStatus": RpcReq<{ readonly botId: string }, MatrixE2eeStatus>;
+    "channels.resolveVerification": RpcReq<
+        { readonly botId: string; readonly transactionId: string; readonly accept: boolean },
+        { readonly ok: boolean; readonly detail: string }
+    >;
     // search & export
     "search.query": RpcReq<
         Pick<WsTarget, "projectId" | "sessionId"> & {

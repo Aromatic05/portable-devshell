@@ -25,6 +25,7 @@ const BUILD_SEQUENCE = [
     "@portable-devshell/shared",
     "@portable-devshell/extension",
     "@portable-devshell/harness-contracts",
+    "@portable-devshell/harness-bot",
     "@portable-devshell/harness-driver-core",
     "@portable-devshell/harness-driver-native",
     "@portable-devshell/harness-driver-claude",
@@ -391,6 +392,17 @@ export async function packageHarnessExtension(options = {}) {
         await mkdir(stagedDaemonDist, { recursive: true });
         const stagedDaemonCli = join(stagedDaemonDist, "Cli.js");
         bundleDaemonCli(daemonEntrySrc, stagedDaemonCli);
+        const matrixCryptoWasmSrc = resolve(
+            harnessRoot,
+            "packages/bot/node_modules/@matrix-org/matrix-sdk-crypto-wasm/pkg/matrix_sdk_crypto_wasm_bg.wasm",
+        );
+        if (existsSync(matrixCryptoWasmSrc)) {
+            await mkdir(join(stagedDaemonDist, "pkg"), { recursive: true });
+            await cp(
+                matrixCryptoWasmSrc,
+                join(stagedDaemonDist, "pkg/matrix_sdk_crypto_wasm_bg.wasm"),
+            );
+        }
 
         // 4. Copy built WebUI static assets
         const stagedWebDistDir = join(stagedDirectory, "packages/web/dist");

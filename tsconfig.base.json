@@ -60,7 +60,8 @@
             ],
             "@portable-devshell/harness-client-runtime": [
                 "./extensions/harness/packages/client-runtime/dist/index.d.ts"
-            ]
+            ],
+            "@portable-devshell/harness-bot": ["./extensions/harness/packages/bot/dist/index.d.ts"]
         },
         "types": ["node"],
         "strict": true,

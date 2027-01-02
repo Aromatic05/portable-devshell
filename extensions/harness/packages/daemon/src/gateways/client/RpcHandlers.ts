@@ -68,6 +68,10 @@ export interface DaemonDomains {
     readonly settings: SettingsPolicyDomain;
     readonly automation: AutomationDomain;
     readonly channels: ChannelDomain;
+    readonly getEndpointInfo?: () => {
+        readonly directBaseUrl: string;
+        readonly directWsBaseUrl: string;
+    };
 }
 
 const badParam = (msg: string): never => {
@@ -140,7 +144,15 @@ const VALID_CONFLICT_ACTIONS = new Set<"continue" | "abort">(["continue", "abort
 const VALID_PERMISSION_DECISIONS = new Set<PermissionDecision>(["allow", "deny", "ask"]);
 const VALID_REPLY_MODES = new Set<ChannelReplyMode>(["fallback", "auto", "explicit_only"]);
 const optAtts = (p: JsonObject): AttachmentRef[] | undefined =>
-    Array.isArray(p.attachments) ? p.attachments.filter(isAttachmentRef) : undefined;
+    Array.isArray(p.attachments)
+        ? p.attachments.filter(isAttachmentRef).map((att) => ({
+              id: att.id.trim(),
+              name: att.name,
+              mimeType: att.mimeType,
+              size: att.size,
+              ...(att.url !== undefined ? { url: att.url } : {}),
+          }))
+        : undefined;
 const optStrArr = (p: JsonObject, k: string): string[] | undefined =>
     Array.isArray(p[k])
         ? (p[k] as unknown[]).filter((x): x is string => typeof x === "string")
@@ -423,6 +435,8 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
                         "executionMode",
                         "approvalProfile",
                         "reasoningEffort",
+                        "memoryScopeId",
+                        "profileId",
                     ],
                     [],
                     [],
@@ -1167,15 +1181,60 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
     );
 
     // ─── Memory, Board, Review, Inbox, Skills ────────────────────────────────
-    q("memory.list", (p) =>
-        memory.list(pickOpt(p, ["scope", "projectId", "sessionId", "threadId"], ["limit"])),
-    );
+    q("memory.list", (p) => {
+        const sessionId = rpcOptStr(p, "sessionId");
+        const explicitScope = rpcOptStr(p, "memoryScopeId");
+        const sessionScope = sessionId ? sessions.getSession(sessionId)?.memoryScopeId : undefined;
+        const resolvedScope = explicitScope ?? sessionScope ?? null;
+        return memory.list({
+            ...pickOpt(p, ["scope", "projectId", "sessionId", "threadId"], ["limit"]),
+            memoryScopeId: resolvedScope,
+        });
+    });
 
-    m("memory.upsert", (p) => memory.upsert(reqFields(p, ["scope", "key", "title", "content"])));
+    m("memory.upsert", (p) => {
+        const input = reqFields<Parameters<typeof memory.upsert>[0]>(p, [
+            "scope",
+            "key",
+            "title",
+            "content",
+        ]);
+        if (input.scope === "session" && input.sessionId) {
+            const scopeId =
+                sessions.ensureSessionMemoryScope(input.sessionId) ?? `session:${input.sessionId}`;
+            return memory.upsert({ ...input, memoryScopeId: scopeId });
+        }
+        return memory.upsert(input);
+    });
     m("memory.delete", delBy("memoryId", memory.delete.bind(memory)));
-    q("memory.search", (p) =>
-        memory.search(rpcReqStr(p, "query"), pickOpt(p, ["projectId", "sessionId"], ["limit"])),
+    q("memory.search", (p) => {
+        const sessionId = rpcOptStr(p, "sessionId");
+        const explicitScope = rpcOptStr(p, "memoryScopeId");
+        const sessionScope = sessionId ? sessions.getSession(sessionId)?.memoryScopeId : undefined;
+        const resolvedScope = explicitScope ?? sessionScope ?? null;
+        return memory.search(rpcReqStr(p, "query"), {
+            ...pickOpt(p, ["projectId", "sessionId"], ["limit"]),
+            memoryScopeId: resolvedScope,
+        });
+    });
+    q("memory.listScopes", () => memory.listScopes());
+    q("memory.listPassiveTopics", (p) =>
+        memory
+            .listPassiveTopics(rpcReqStr(p, "memoryScopeId"), rpcOptNum(p, "limit") ?? 50)
+            .map((t) => compactObject({ ...t }) as JsonObject),
     );
+    q("memory.listPassiveEvents", (p) =>
+        memory
+            .listPassiveEvents(
+                rpcReqStr(p, "memoryScopeId"),
+                rpcOptStr(p, "topicId"),
+                rpcOptNum(p, "limit") ?? 50,
+            )
+            .map((e) => compactObject({ ...e }) as JsonObject),
+    );
+    m("memory.deletePassiveTopic", (p) => ({
+        deleted: memory.deletePassiveTopic(rpcReqStr(p, "memoryScopeId"), rpcReqStr(p, "topicId")),
+    }));
 
     q("board.list", (p) => board.list(rpcReqStr(p, "sessionId"), pickOpt(p, ["topic"], ["limit"])));
     m("board.post", (p) => {
@@ -1302,14 +1361,31 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
     q("automation.listTriggers", (p) =>
         automation.listTriggers(pickOpt(p, ["sessionId"], ["limit"])).map(sanitizeTrigger),
     );
-    m("automation.createTrigger", (p) =>
-        sanitizeTrigger(
+    m("automation.createTrigger", (p) => {
+        const rawHours =
+            p.activeHours && typeof p.activeHours === "object" && !Array.isArray(p.activeHours)
+                ? (p.activeHours as { start?: unknown; end?: unknown })
+                : undefined;
+        const activeHours =
+            typeof rawHours?.start === "string" && typeof rawHours?.end === "string"
+                ? { start: rawHours.start, end: rawHours.end }
+                : undefined;
+        return sanitizeTrigger(
             automation.createTrigger(
                 pickOpt(
                     p,
-                    ["threadId", "deliveryMode", "callbackSecret", "taskId"],
+                    [
+                        "threadId",
+                        "deliveryMode",
+                        "callbackSecret",
+                        "taskId",
+                        "at",
+                        "timezone",
+                        "bindingId",
+                        "staticText",
+                    ],
                     ["intervalMs"],
-                    ["enabled", "isolated", "once"],
+                    ["enabled", "isolated", "once", "idleOnly", "silentWhenOk"],
                     {
                         sessionId: rpcReqStr(p, "sessionId"),
                         name: rpcReqStr(p, "name"),
@@ -1318,11 +1394,12 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
                         cronExpression: optRaw(p, "cronExpression"),
                         eventType: optRaw(p, "eventType"),
                         callbackToken: optRaw(p, "callbackToken"),
+                        ...(activeHours ? { activeHours } : {}),
                     },
                 ),
             ),
-        ),
-    );
+        );
+    });
     m(
         "automation.updateTrigger",
         patchBy("triggerId", (id, patch) =>
@@ -1366,32 +1443,145 @@ export function registerClientRpcRoutes(registry: DomainRouteRegistry, d: Daemon
         if (replyMode !== undefined && !VALID_REPLY_MODES.has(replyMode as ChannelReplyMode)) {
             badParam(`Invalid replyMode "${replyMode}"`);
         }
+        const { bindingId: _ignore, ...rest } = p;
         return channels.updateBinding(
             bindingId,
             compactObject({
+                ...rest,
                 label: p.label === null ? null : typeof p.label === "string" ? p.label : undefined,
                 replyMode: replyMode as ChannelReplyMode | undefined,
                 inboundEnabled: rpcOptBool(p, "inboundEnabled"),
                 outboundEnabled: rpcOptBool(p, "outboundEnabled"),
                 enabled: rpcOptBool(p, "enabled"),
-            }),
+            }) as Parameters<ChannelDomain["updateBinding"]>[1],
         );
     });
     m("channels.deleteBinding", delBy("bindingId", channels.deleteBinding.bind(channels)));
+    q("channels.listProfiles", () => channels.listProfiles());
+    m("channels.upsertProfile", (p) => channels.upsertProfile(reqFields(p, ["name"])));
+    m("channels.deleteProfile", delBy("profileId", channels.deleteProfile.bind(channels)));
+    q("channels.listPrincipals", (p) => channels.listPrincipals(pickOpt(p, ["botId", "role"])));
+    m("channels.upsertPrincipal", (p) =>
+        channels.upsertPrincipal(reqFields(p, ["botId", "platformUserId", "role"])),
+    );
+    m("channels.deletePrincipal", delBy("principalId", channels.deletePrincipal.bind(channels)));
+    q(
+        "channels.endpointInfo",
+        () => d.getEndpointInfo?.() ?? { directBaseUrl: "", directWsBaseUrl: "" },
+    );
+    q("channels.listPairings", (p) => channels.listPendingPairings(rpcOptStr(p, "botId")));
+    m("channels.approvePairing", (p) => {
+        const rawRole = rpcOptStr(p, "role");
+        if (
+            rawRole !== undefined &&
+            rawRole !== "owner" &&
+            rawRole !== "trusted" &&
+            rawRole !== "member"
+        ) {
+            badParam(`Invalid principal role "${rawRole}"`);
+        }
+        const role: "owner" | "trusted" | "member" | undefined =
+            rawRole === "owner" || rawRole === "trusted" || rawRole === "member"
+                ? rawRole
+                : undefined;
+        return channels.approvePairing({
+            code: rpcReqStr(p, "code"),
+            ...(role ? { role } : {}),
+            ...(rpcOptStr(p, "displayName") ? { displayName: rpcOptStr(p, "displayName") } : {}),
+            ...(rpcOptStr(p, "sessionId") ? { sessionId: rpcOptStr(p, "sessionId") } : {}),
+        });
+    });
+    m("channels.revokePairing", (p) => ({
+        revoked: channels.revokePairing(rpcReqStr(p, "code")),
+    }));
+    q("channels.listOutbox", (p) => {
+        const rawStatus = rpcOptStr(p, "status");
+        const validStatuses = new Set([
+            "pending",
+            "sending",
+            "delivered",
+            "retryable",
+            "failed",
+            "uncertain",
+        ]);
+        if (rawStatus !== undefined && !validStatuses.has(rawStatus)) {
+            badParam(`Invalid outbox status "${rawStatus}"`);
+        }
+        return channels.listOutbox(
+            compactObject({
+                botId: rpcOptStr(p, "botId"),
+                status: rawStatus as
+                    | "pending"
+                    | "sending"
+                    | "delivered"
+                    | "retryable"
+                    | "failed"
+                    | "uncertain"
+                    | undefined,
+                turnId: rpcOptStr(p, "turnId"),
+                limit: rpcOptNum(p, "limit"),
+            }),
+        );
+    });
+    m("channels.redeliverOutbox", (p) => channels.redeliverOutbox(rpcReqStr(p, "outboxId")));
+    q("channels.discoverChats", (p) => channels.discoverChats(rpcReqStr(p, "botId")));
+    q("channels.listInbox", (p) =>
+        channels.listInbox(
+            compactObject({
+                botId: rpcOptStr(p, "botId"),
+                status: rpcOptStr(p, "status") as
+                    "pending" | "processing" | "completed" | "failed" | undefined,
+                limit: rpcOptNum(p, "limit"),
+            }),
+        ),
+    );
+    q("channels.getQuotaUsage", (p) => channels.getQuotaUsage(rpcReqStr(p, "botId")));
+    q("channels.getE2eeStatus", (p) => channels.getMatrixE2eeStatus(rpcReqStr(p, "botId")));
+    m("channels.resolveVerification", (p) =>
+        channels.resolveMatrixVerification(
+            rpcReqStr(p, "botId"),
+            rpcReqStr(p, "transactionId"),
+            Boolean(p.accept),
+        ),
+    );
 
     q("search.query", (p) => {
         const query = rpcReqStr(p, "query");
         const projectId = rpcOptStr(p, "projectId");
         const sessionId = rpcOptStr(p, "sessionId");
+        const explicitScope = rpcOptStr(p, "memoryScopeId");
+        const sessionScope = sessionId ? sessions.getSession(sessionId)?.memoryScopeId : undefined;
+        const resolvedScope = explicitScope ?? sessionScope ?? null;
         const limit = rpcOptNum(p, "limit") ?? 50;
-        const hits = store.searchItems(query, compactObject({ projectId, sessionId, limit }));
+        let hits = store.searchItems(
+            query,
+            compactObject({
+                projectId,
+                sessionId,
+                limit: projectId && !sessionId ? limit * 3 : limit,
+            }),
+        );
+        if (projectId && !sessionId) {
+            const allowed = new Set(
+                sessions
+                    .listSessions({ projectId, includeArchived: true })
+                    .filter((s) =>
+                        resolvedScope ? s.memoryScopeId === resolvedScope : !s.memoryScopeId,
+                    )
+                    .map((s) => s.id),
+            );
+            hits = hits.filter((h) => allowed.has(h.sessionId)).slice(0, limit);
+        }
         const items = hits.map((h) => ({
             item: JSON.parse(h.payloadJson) as StepItem,
             sessionId: h.sessionId,
             snippet: h.text.slice(0, 240),
         }));
         const memories = rpcOptBool(p, "includeMemories")
-            ? memory.search(query, compactObject({ projectId, sessionId, limit }))
+            ? memory.search(query, {
+                  ...compactObject({ projectId, sessionId, limit }),
+                  memoryScopeId: resolvedScope,
+              })
             : undefined;
         return { items, ...(memories !== undefined ? { memories } : {}) };
     });

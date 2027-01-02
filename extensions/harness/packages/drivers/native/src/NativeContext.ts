@@ -184,6 +184,18 @@ export class NativeContext {
         this.systemInstructions = instructions;
     }
 
+    getSystemInstructions(): string | undefined {
+        return this.systemInstructions;
+    }
+
+    get messageCount(): number {
+        return this.messages.length;
+    }
+
+    getMessages(): readonly NativeMessage[] {
+        return this.messages;
+    }
+
     isEmpty(): boolean {
         return this.messages.length === 0;
     }
@@ -243,9 +255,11 @@ export class NativeContext {
 
     compileMessages(extraSystem?: string): readonly NativeMessage[] {
         const out: NativeMessage[] = [];
-        const sysParts = [this.systemInstructions?.trim(), extraSystem?.trim()].filter(
-            (s): s is string => Boolean(s),
-        );
+        const base = this.systemInstructions?.trim();
+        const extra = extraSystem?.trim();
+        const sysParts: string[] = [];
+        if (base) sysParts.push(base);
+        if (extra && extra !== base) sysParts.push(extra);
         if (sysParts.length > 0) out.push({ role: "system", content: sysParts.join("\n\n") });
         out.push(...this.messages);
         return out;

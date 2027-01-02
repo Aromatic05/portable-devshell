@@ -42,6 +42,8 @@ export interface PolicyEvaluationInput {
     readonly boundary?: CapabilityBoundary;
     readonly skillAllowedTools?: readonly string[];
     readonly isReadOnlyTool?: boolean;
+    readonly isInBandChatReply?: boolean;
+    readonly isSessionLocalLowRisk?: boolean;
     readonly outsideWorkspace?: boolean;
     readonly remoteInstance?: boolean;
 }
@@ -61,7 +63,7 @@ export interface PolicyEvaluationResult {
     readonly matchedRuleId?: string;
 }
 
-function matchGlob(pattern: string, value: string): boolean {
+export function matchGlob(pattern: string, value: string): boolean {
     const collapsed = pattern.replace(/\*+/gu, "*");
     if (collapsed === "*") return true;
     const escaped = collapsed
@@ -113,7 +115,7 @@ function pathWithin(parentRaw: string, childRaw: string): boolean {
 
 function isToolReadOnly(toolName: string, input?: JsonValue): boolean {
     const lower = toolName.trim().toLowerCase();
-    if (lower === "memory" || lower === "board") {
+    if (lower === "memory" || lower === "board" || lower === "trigger_manage") {
         const action =
             input && typeof input === "object" && !Array.isArray(input)
                 ? String((input as Record<string, unknown>).action ?? "").toLowerCase()
@@ -133,11 +135,23 @@ function extractCommandString(input?: JsonValue): string | undefined {
     return typeof raw === "string" ? raw : undefined;
 }
 
-function extractPathString(input?: JsonValue): string | undefined {
-    if (!input || typeof input !== "object" || Array.isArray(input)) return undefined;
+function collectPathStrings(input?: JsonValue, out: string[] = []): string[] {
+    if (!input || typeof input !== "object") return out;
+    if (Array.isArray(input)) {
+        for (const item of input) {
+            if (typeof item === "string") out.push(item);
+            else if (item && typeof item === "object") collectPathStrings(item, out);
+        }
+        return out;
+    }
     const obj = input as Record<string, unknown>;
-    const raw = obj.path ?? obj.filePath ?? obj.targetPath ?? obj.cwd;
-    return typeof raw === "string" ? raw : undefined;
+    for (const key of ["path", "filePath", "targetPath", "cwd"] as const) {
+        if (typeof obj[key] === "string") out.push(obj[key] as string);
+    }
+    for (const key of ["paths", "files", "patterns"] as const) {
+        if (Array.isArray(obj[key])) collectPathStrings(obj[key] as JsonValue, out);
+    }
+    return out;
 }
 
 export function evaluatePolicy(snapshot: PolicyEvaluationInput): PolicyEvaluationResult {
@@ -157,16 +171,20 @@ export function evaluatePolicy(snapshot: PolicyEvaluationInput): PolicyEvaluatio
             reason: `Tool "${tool}" is outside capability boundary allowedTools.`,
         };
     }
-    if (boundary?.readOnly && !readOnly) {
+    const isExplicitChatReply =
+        (tool === "chat_send" || tool === "chat_react" || tool === "chat_channels") &&
+        Boolean(boundary?.allowedTools?.includes(tool));
+    if (boundary?.readOnly && !readOnly && !isExplicitChatReply) {
         return { decision: "deny", reason: `Tool "${tool}" is blocked in read-only boundary.` };
     }
     if (boundary?.allowedPaths !== undefined) {
-        const targetPath = extractPathString(snapshot.input);
-        if (targetPath && !boundary.allowedPaths.some((p) => pathWithin(p, targetPath))) {
-            return {
-                decision: "deny",
-                reason: `Path "${targetPath}" is outside capability boundary allowedPaths.`,
-            };
+        for (const targetPath of collectPathStrings(snapshot.input)) {
+            if (!boundary.allowedPaths.some((p) => pathWithin(p, targetPath))) {
+                return {
+                    decision: "deny",
+                    reason: `Path "${targetPath}" is outside capability boundary allowedPaths.`,
+                };
+            }
         }
     }
 
@@ -234,7 +252,17 @@ export function evaluatePolicy(snapshot: PolicyEvaluationInput): PolicyEvaluatio
             };
             break;
         case "workspace-auto":
-            if (WORKSPACE_AUTO_ASK_TOOLS.has(tool.toLowerCase())) {
+            if (snapshot.isInBandChatReply) {
+                profileResult = {
+                    decision: "allow",
+                    reason: "In-band reply to triggering chat allowed.",
+                };
+            } else if (snapshot.isSessionLocalLowRisk) {
+                profileResult = {
+                    decision: "allow",
+                    reason: "Session-local low-risk action allowed.",
+                };
+            } else if (WORKSPACE_AUTO_ASK_TOOLS.has(tool.toLowerCase())) {
                 profileResult = {
                     decision: "ask",
                     reason: `Tool "${tool}" executes arbitrary commands/code and requires approval under workspace-auto.`,
@@ -258,7 +286,11 @@ export function evaluatePolicy(snapshot: PolicyEvaluationInput): PolicyEvaluatio
             break;
         case "ask":
         default:
-            profileResult = { decision: "ask", reason: "Approval required by ask profile." };
+            profileResult = snapshot.isInBandChatReply
+                ? { decision: "allow", reason: "In-band reply to triggering chat allowed." }
+                : snapshot.isSessionLocalLowRisk
+                  ? { decision: "allow", reason: "Session-local low-risk action allowed." }
+                  : { decision: "ask", reason: "Approval required by ask profile." };
             break;
     }
 
