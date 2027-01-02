@@ -27,12 +27,21 @@ const ENTITIES: Readonly<Record<string, string>> = {
     "&lt;": "<",
     "&gt;": ">",
     "&quot;": '"',
-    "&#x27;": "'",
-    "&#39;": "'",
+    "&apos;": "'",
+    "&nbsp;": " ",
     "&amp;": "&",
 };
 const unescapeHtml = (s: string): string =>
-    s.replace(/&(?:lt|gt|quot|#x27|#39|amp);/gu, (m) => ENTITIES[m] ?? m);
+    s.replace(
+        /&(?:#x([0-9a-f]+)|#(\d+)|(lt|gt|quot|apos|nbsp|amp));/giu,
+        (m, hex: string | undefined, dec: string | undefined, named: string | undefined) => {
+            if (hex || dec) {
+                const cp = Number.parseInt((hex ?? dec)!, hex ? 16 : 10);
+                return cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+            }
+            return named ? (ENTITIES[`&${named.toLowerCase()};`] ?? m) : m;
+        },
+    );
 const wrap = (s: string, w: number, trim = true): string => wrapAnsi(s, w, { hard: true, trim });
 
 function highlightCode(code: string, lang: string | undefined): string {
@@ -87,16 +96,16 @@ function renderInline(tokens: readonly Token[] | undefined): string {
                 case "escape":
                     return (token as Tokens.Escape).text;
                 case "codespan":
-                    return `${ANSI.cyn}\`${(token as Tokens.Codespan).text}\`${ANSI.r}`;
+                    return `${ANSI.cyn}\`${unescapeHtml((token as Tokens.Codespan).text)}\`${ANSI.r}`;
                 case "link": {
                     const l = token as Tokens.Link;
-                    const label = renderInline(l.tokens) || l.text || l.href;
+                    const label = renderInline(l.tokens) || unescapeHtml(l.text) || l.href;
                     return label === l.href
                         ? `${ANSI.u}${ANSI.blu}${l.href}${ANSI.r}`
                         : `${ANSI.u}${ANSI.blu}${label}${ANSI.r} ${ANSI.d}(${l.href})${ANSI.r}`;
                 }
                 case "image":
-                    return `${ANSI.d}[image: ${(token as Tokens.Image).text || (token as Tokens.Image).href}]${ANSI.r}`;
+                    return `${ANSI.d}[image: ${unescapeHtml((token as Tokens.Image).text || (token as Tokens.Image).href)}]${ANSI.r}`;
                 case "br":
                     return "\n";
                 default:
@@ -172,7 +181,7 @@ function renderList(list: Tokens.List, width: number, indent: number): string {
                       ? wrap(
                             (sub as Tokens.Text).tokens
                                 ? renderInline((sub as Tokens.Text).tokens)
-                                : (sub as Tokens.Text).text,
+                                : unescapeHtml((sub as Tokens.Text).text),
                             itemW,
                         )
                       : sub.type === "paragraph"

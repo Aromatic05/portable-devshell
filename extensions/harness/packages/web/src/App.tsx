@@ -1,5 +1,7 @@
 import { selectActiveSession, selectSessionSheet } from "@portable-devshell/harness-client-runtime";
 import {
+    lazy,
+    Suspense,
     useCallback,
     useEffect,
     useRef,
@@ -7,24 +9,48 @@ import {
     type PointerEvent as ReactPointerEvent,
 } from "react";
 
-import { BotsView } from "./components/bots/BotsView.js";
 import { ChatView } from "./components/chat/ChatView.js";
-import { WorkspaceSheet } from "./components/inspector/WorkspaceSheet.js";
-import { CommandPalette } from "./components/overlays/CommandPalette.js";
-import { NewThreadModal } from "./components/overlays/NewThreadModal.js";
-import { SettingsModal } from "./components/overlays/SettingsModal.js";
-import { ShortcutsModal } from "./components/overlays/ShortcutsModal.js";
 import { Sidebar } from "./components/sidebar/Sidebar.js";
 import { ToastStack } from "./components/ui/Primitives.js";
 import { RenderErrorBoundary } from "./components/ui/RenderErrorBoundary.js";
 import {
     HarnessProvider,
     useHarness,
+    useHarnessClient,
     useHarnessSelector,
     useI18n,
 } from "./context/HarnessContext.js";
 import { clamp } from "./lib/format.js";
 import shellStyles from "./styles/Shell.module.css";
+
+const BotsView = lazy(() =>
+    import("./components/bots/BotsView.js").then((m) => ({ default: m.BotsView })),
+);
+const WorkspaceSheet = lazy(() =>
+    import("./components/inspector/WorkspaceSheet.js").then((m) => ({
+        default: m.WorkspaceSheet,
+    })),
+);
+const CommandPalette = lazy(() =>
+    import("./components/overlays/CommandPalette.js").then((m) => ({
+        default: m.CommandPalette,
+    })),
+);
+const NewThreadModal = lazy(() =>
+    import("./components/overlays/NewThreadModal.js").then((m) => ({
+        default: m.NewThreadModal,
+    })),
+);
+const SettingsModal = lazy(() =>
+    import("./components/overlays/SettingsModal.js").then((m) => ({
+        default: m.SettingsModal,
+    })),
+);
+const ShortcutsModal = lazy(() =>
+    import("./components/overlays/ShortcutsModal.js").then((m) => ({
+        default: m.ShortcutsModal,
+    })),
+);
 
 interface ShellUiState {
     readonly sidebarOpen: boolean;
@@ -37,12 +63,7 @@ interface ShellUiState {
 
 const RESERVED_SEGMENTS = new Set(["api", "assets", "ws", "rpc", "terminal", "index.html"]);
 
-function detectProxyBase(): string {
-    if (typeof window === "undefined") return "";
-    return window.location.pathname.match(/^(\/.*?\/extensions\/harness)(?:\/|$)/u)?.[1] ?? "";
-}
-
-function parseBrowserRoute(proxyBase: string): {
+function parseBrowserRoute(basePath: string): {
     readonly view?: "bots" | "chat";
     readonly sessionId?: string;
     readonly threadId?: string;
@@ -59,8 +80,8 @@ function parseBrowserRoute(proxyBase: string): {
             ...(qThr ? { threadId: qThr } : {}),
         };
     const rel =
-        proxyBase && window.location.pathname.startsWith(proxyBase)
-            ? window.location.pathname.slice(proxyBase.length)
+        basePath && window.location.pathname.startsWith(basePath)
+            ? window.location.pathname.slice(basePath.length)
             : window.location.pathname;
     const segs = rel
         .split("/")
@@ -99,8 +120,13 @@ function createInitialShellState(): ShellUiState {
     };
 }
 
+function HarnessToasts() {
+    const { toasts, dismissToast } = useHarness();
+    return <ToastStack toasts={toasts} onDismiss={dismissToast} />;
+}
+
 function AppShell() {
-    const { client, toasts, dismissToast, openSettings, openNewThread } = useHarness();
+    const { client, endpoint, openSettings, openNewThread } = useHarnessClient();
     const { route, overlay, activeSessionId, activeSheet, chatWidth } = useHarnessSelector(
         (s) => {
             const activeSession = selectActiveSession(s);
@@ -129,7 +155,7 @@ function AppShell() {
     const [shell, setShell] = useState<ShellUiState>(createInitialShellState);
 
     const didAutoSelectRef = useRef(false);
-    const initialUrlRouteRef = useRef(parseBrowserRoute(detectProxyBase()));
+    const initialUrlRouteRef = useRef(parseBrowserRoute(endpoint.basePath));
     const swipeRef = useRef<{
         readonly x: number;
         readonly y: number;
@@ -194,34 +220,38 @@ function AppShell() {
         return unsub;
     }, [client]);
 
-    // Sync browser URL cleanly via replaceState whenever route changes
+    // Sync browser URL cleanly via replaceState whenever route changes (preserving ?token= if present)
     useEffect(() => {
         if (typeof window === "undefined" || !didAutoSelectRef.current) return;
-        const proxyBase = detectProxyBase();
+        const basePath = endpoint.basePath;
+        const usePathRoutes = /\/extensions\/harness$/u.test(basePath);
         const s = client.store.getState();
-        let nextUrl: string;
+        const qs = new URLSearchParams();
+        if (endpoint.token) qs.set("token", endpoint.token);
+        let pathname = window.location.pathname;
         if (route.view === "bots") {
-            nextUrl = proxyBase ? `${proxyBase}/bots` : `${window.location.pathname}?view=bots`;
+            if (usePathRoutes) pathname = `${basePath}/bots`;
+            else qs.set("view", "bots");
         } else if (route.sessionId) {
             const sess = s.server.sessions[route.sessionId];
             const proj = sess ? s.server.projects[sess.projectId] : undefined;
             const tid = route.threadId ?? sess?.activeThreadId ?? route.sessionId;
-            if (proxyBase) {
+            if (usePathRoutes) {
                 const slug = proj ? projectSlug(proj.name, proj.id) : "p";
-                nextUrl = `${proxyBase}/${encodeURIComponent(slug)}/${encodeURIComponent(tid)}`;
+                pathname = `${basePath}/${encodeURIComponent(slug)}/${encodeURIComponent(tid)}`;
             } else {
-                const qs = new URLSearchParams();
                 qs.set("session", route.sessionId);
                 if (route.threadId && route.threadId !== sess?.activeThreadId)
                     qs.set("thread", route.threadId);
-                nextUrl = `${window.location.pathname}?${qs.toString()}`;
             }
-        } else {
-            nextUrl = proxyBase || "/";
+        } else if (usePathRoutes) {
+            pathname = basePath;
         }
+        const search = qs.toString();
+        const nextUrl = search ? `${pathname}?${search}` : pathname;
         const cur = `${window.location.pathname}${window.location.search}`;
         if (cur !== nextUrl) window.history.replaceState(null, "", nextUrl);
-    }, [client, route.view, route.sessionId, route.threadId]);
+    }, [client, endpoint.basePath, endpoint.token, route.view, route.sessionId, route.threadId]);
 
     // Global keyboard shortcuts (IME & defaultPrevented safe)
     useEffect(() => {
@@ -271,11 +301,7 @@ function AppShell() {
                     if (activeSheet?.open) {
                         client.setSheetState(activeSessionId, { open: false });
                     } else {
-                        const kind =
-                            activeSheet?.activeTab && activeSheet.activeTab !== "launcher"
-                                ? activeSheet.activeTab
-                                : "files";
-                        client.openSheetPanel(activeSessionId, kind);
+                        client.openSheetPanel(activeSessionId, activeSheet?.activeTab ?? "files");
                     }
                 }
             } else if (mod && !e.altKey && e.key === ",") {
@@ -399,6 +425,10 @@ function AppShell() {
         () => setShell((prev) => ({ ...prev, terminalOpen: !prev.terminalOpen })),
         [],
     );
+    const openTerminal = useCallback(
+        () => setShell((prev) => (prev.terminalOpen ? prev : { ...prev, terminalOpen: true })),
+        [],
+    );
     const startTerminalResize = useCallback(
         (e: ReactPointerEvent) => startResize("terminal", e),
         [startResize],
@@ -437,7 +467,12 @@ function AppShell() {
             <main className={shellStyles.mainWrap}>
                 <RenderErrorBoundary fallbackTitle={t("Main View Error")}>
                     {route.view === "bots" ? (
-                        <BotsView />
+                        <Suspense fallback={null}>
+                            <BotsView
+                                sidebarOpen={shell.sidebarOpen}
+                                onToggleSidebar={toggleSidebar}
+                            />
+                        </Suspense>
                     ) : (
                         <ChatView
                             sidebarOpen={shell.sidebarOpen}
@@ -449,6 +484,7 @@ function AppShell() {
                             terminalOpen={shell.terminalOpen}
                             terminalHeight={shell.terminalHeight}
                             onToggleTerminal={toggleTerminal}
+                            onOpenTerminal={openTerminal}
                             onStartTerminalResize={startTerminalResize}
                         />
                     )}
@@ -465,18 +501,22 @@ function AppShell() {
                     />
                     <div className={shellStyles.sheetWrap} style={{ width: clampedSheetWidth }}>
                         <RenderErrorBoundary fallbackTitle={t("Workspace Sheet Error")}>
-                            <WorkspaceSheet key={activeSessionId} sessionId={activeSessionId} />
+                            <Suspense fallback={null}>
+                                <WorkspaceSheet key={activeSessionId} sessionId={activeSessionId} />
+                            </Suspense>
                         </RenderErrorBoundary>
                     </div>
                 </>
             )}
 
-            {overlay === "settings" && <SettingsModal onClose={closeOverlay} />}
-            {overlay === "palette" && <CommandPalette onClose={closeOverlay} />}
-            {overlay === "shortcuts" && <ShortcutsModal onClose={closeOverlay} />}
-            {overlay === "new_thread" && <NewThreadModal onClose={closeOverlay} />}
+            <Suspense fallback={null}>
+                {overlay === "settings" && <SettingsModal onClose={closeOverlay} />}
+                {overlay === "palette" && <CommandPalette onClose={closeOverlay} />}
+                {overlay === "shortcuts" && <ShortcutsModal onClose={closeOverlay} />}
+                {overlay === "new_thread" && <NewThreadModal onClose={closeOverlay} />}
+            </Suspense>
 
-            <ToastStack toasts={toasts} onDismiss={dismissToast} />
+            <HarnessToasts />
         </div>
     );
 }

@@ -8,8 +8,9 @@ import type {
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import {
-    useHarness,
-    useHarnessState,
+    shallowEqual,
+    useHarnessClient,
+    useHarnessSelector,
     useI18n,
     useRunAction,
 } from "../../../context/HarnessContext.js";
@@ -80,26 +81,33 @@ export function ProjectSettingsEditor({
     readonly onBackToAll?: () => void;
     readonly instances: readonly InstanceInfo[];
 }) {
-    const { client } = useHarness();
-    const state = useHarnessState();
+    const { client } = useHarnessClient();
+    const { projectsMap, driversMap, permissionRules } = useHarnessSelector(
+        (st) => ({
+            projectsMap: st.server.projects,
+            driversMap: st.server.drivers,
+            permissionRules: st.server.permissionRules,
+        }),
+        shallowEqual,
+    );
     const { t } = useI18n();
     const run = useRunAction();
 
     const [editingInstructions, setEditingInstructions] = useState(false);
 
     const projects = useMemo(
-        () => Object.values(state.server.projects).sort((a, b) => a.name.localeCompare(b.name)),
-        [state.server.projects],
+        () => Object.values(projectsMap).sort((a, b) => a.name.localeCompare(b.name)),
+        [projectsMap],
     );
-    const project = (projectId ? state.server.projects[projectId] : undefined) ?? projects[0];
+    const project = (projectId ? projectsMap[projectId] : undefined) ?? projects[0];
     const pid = project?.id ?? "";
-    const drivers = useMemo(() => Object.values(state.server.drivers), [state.server.drivers]);
+    const drivers = useMemo(() => Object.values(driversMap), [driversMap]);
     const rules = useMemo(
         () =>
-            Object.values(state.server.permissionRules).filter(
+            Object.values(permissionRules).filter(
                 (r) => r.scope === "project" && r.projectId === pid,
             ),
-        [state.server.permissionRules, pid],
+        [permissionRules, pid],
     );
 
     const reloadMemories = useCallback(async () => {
@@ -118,8 +126,22 @@ export function ProjectSettingsEditor({
 
     useEffect(() => {
         setEditingInstructions(false);
+        setUi({
+            nameDraft: undefined,
+            driverIdDraft: undefined,
+            modelDraft: undefined,
+            execModeDraft: undefined,
+            approvalDraft: undefined,
+            effortDraft: undefined,
+            worktreeDraft: undefined,
+            baseRefDraft: undefined,
+            instructionsDraft: undefined,
+            ruleTool: "",
+            rulePattern: "",
+            ruleNote: "",
+        });
         void reloadMemories();
-    }, [pid, reloadMemories]);
+    }, [pid, reloadMemories, setUi]);
 
     if (!project) return <EmptyState title={t("No projects registered yet.")} />;
 

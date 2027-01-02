@@ -35,7 +35,39 @@ const TONE_CLASS: Readonly<Record<string, string>> = {
     danger: styles.uiToneDanger ?? "",
 };
 const TREND_ARROW: Readonly<Record<string, string>> = { up: "↑", down: "↓", flat: "→" };
-const SAFE_IMG_RE = /^(?:https?:\/\/|data:image\/(?:png|jpe?g|gif|webp|avif|bmp);base64,)/iu;
+const SAFE_IMG_RE =
+    /^(?:https?:\/\/|\/(?!\/)|data:image\/(?:png|jpe?g|gif|webp|avif|bmp);base64,)/iu;
+const SAFE_CSS_COLOR_RE =
+    /^(?:#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})|(?:rgb|rgba|hsl|hsla|oklch)\(\s*[0-9.,%\s/+-]+\s*\)|var\(--[a-z0-9-]+\)|[a-z]{3,20})$/iu;
+const SAFE_ALIGN_ITEMS = new Set([
+    "flex-start",
+    "flex-end",
+    "center",
+    "stretch",
+    "baseline",
+    "start",
+    "end",
+]);
+const SAFE_JUSTIFY_CONTENT = new Set([
+    "flex-start",
+    "flex-end",
+    "center",
+    "space-between",
+    "space-around",
+    "space-evenly",
+    "start",
+    "end",
+]);
+const SAFE_TEXT_ALIGN = new Set(["left", "center", "right"]);
+
+function sanitizeCssColor(raw?: string): string | undefined {
+    const trimmed = raw?.trim();
+    return trimmed && SAFE_CSS_COLOR_RE.test(trimmed) ? trimmed : undefined;
+}
+function allowCss(raw: unknown, allowed: ReadonlySet<string>): string | undefined {
+    const v = asStr(raw);
+    return v && allowed.has(v) ? v : undefined;
+}
 const BAR_COLORS = [
     "var(--accent-blue)",
     "var(--accent-emerald)",
@@ -160,7 +192,9 @@ function ChartNodeView({
                                 className={styles.uiChartFill}
                                 style={{
                                     width: `${pct}%`,
-                                    background: p.color ?? BAR_COLORS[idx % BAR_COLORS.length],
+                                    background:
+                                        sanitizeCssColor(p.color) ??
+                                        BAR_COLORS[idx % BAR_COLORS.length],
                                 }}
                             />
                         </div>
@@ -208,6 +242,8 @@ function renderNode(rawInput: unknown, ctx: RenderCtx, key: string, depth = 0): 
             const isRow = dir === "row" || dir === "horizontal";
             const gap = toPx(raw.gap);
             const pad = toPx(raw.padding ?? raw.pad);
+            const align = allowCss(raw.align, SAFE_ALIGN_ITEMS);
+            const justify = allowCss(raw.justify, SAFE_JUSTIFY_CONTENT);
             const st: CSSProperties = {
                 ...(gap !== undefined ? { gap } : {}),
                 ...(pad !== undefined ? { padding: pad } : {}),
@@ -216,8 +252,8 @@ function renderNode(rawInput: unknown, ctx: RenderCtx, key: string, depth = 0): 
                     : raw.wrap === true
                       ? { flexWrap: "wrap" }
                       : {}),
-                ...(asStr(raw.align) ? { alignItems: asStr(raw.align) } : {}),
-                ...(asStr(raw.justify) ? { justifyContent: asStr(raw.justify) } : {}),
+                ...(align ? { alignItems: align } : {}),
+                ...(justify ? { justifyContent: justify } : {}),
             };
             const cls = [
                 isRow ? styles.uiRow : styles.uiStack,
@@ -431,7 +467,7 @@ function renderNode(rawInput: unknown, ctx: RenderCtx, key: string, depth = 0): 
                       ? {
                             key: asStr(c.key) ?? asStr(c.id) ?? String(i),
                             label: txt(c.label ?? c.title ?? c.key ?? "") ?? "",
-                            align: asStr(c.align),
+                            align: allowCss(c.align, SAFE_TEXT_ALIGN),
                             badge: Boolean(c.badge),
                         }
                       : { key: String(i), label: "", align: undefined, badge: false },
@@ -649,7 +685,7 @@ function renderNode(rawInput: unknown, ctx: RenderCtx, key: string, depth = 0): 
                 </div>
             );
         case "image": {
-            const src = asStr(raw.src);
+            const src = txt(raw.src)?.trim();
             if (!src || !SAFE_IMG_RE.test(src)) return null;
             return (
                 <figure key={key} className={styles.uiFigure}>
@@ -714,7 +750,7 @@ function UiRenderInner({ title, spec }: UiRenderViewProps) {
     const headerSub = asStr(raw.summary) ?? asStr(raw.subtitle);
     const ctx: RenderCtx = {
         data,
-        badDataLabel: t("badChartData"),
+        badDataLabel: t("Malformed chart data; displaying fallback"),
         activeTabs,
         onSelectTab: (k, idx) => setActiveTabs((prev) => ({ ...prev, [k]: idx })),
     };

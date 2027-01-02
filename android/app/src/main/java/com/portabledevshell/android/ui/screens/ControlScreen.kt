@@ -136,6 +136,7 @@ fun ControlScreen(
     var loadProgress by remember { mutableIntStateOf(100) }
     var webLoadError by remember { mutableStateOf<String?>(null) }
     var loadedKey by remember { mutableStateOf<Pair<String, Long>?>(null) }
+    var clearHistoryOnNextFinish by remember { mutableStateOf(false) }
     var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
 
     val fileChooserLauncher = rememberLauncherForActivityResult(
@@ -201,12 +202,17 @@ fun ControlScreen(
         if (webUrl == null) {
             loadedKey = null
             webLoadError = null
+            canGoBack = false
+            clearHistoryOnNextFinish = true
             viewModel.webBridge.updateCurrentPageUrl(null)
+            wv.stopLoading()
             wv.loadUrl("about:blank")
+            wv.clearHistory()
             return@LaunchedEffect
         }
         val key = webUrl to reloadNonce
         if (loadedKey != key) {
+            if (loadedKey?.first != webUrl) clearHistoryOnNextFinish = true
             loadedKey = key
             webLoadError = null
             viewModel.webBridge.setBoundWebUrl(webUrl)
@@ -289,6 +295,7 @@ fun ControlScreen(
 
                         webViewClient = object : WebViewClient() {
                             private var inOAuthFlow = false
+                            private var pendingOAuthHarnessReload = false
 
                             override fun shouldOverrideUrlLoading(
                                 view: WebView?,
@@ -309,8 +316,10 @@ fun ControlScreen(
                                     val path = request?.url?.path.orEmpty()
                                     if (path.endsWith("/oauth/start")) {
                                         inOAuthFlow = true
+                                        pendingOAuthHarnessReload = true
                                     } else if (path.endsWith("/oauth/callback")) {
                                         inOAuthFlow = false
+                                        pendingOAuthHarnessReload = true
                                     }
                                     return false
                                 }
@@ -368,13 +377,22 @@ fun ControlScreen(
 
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 viewModel.webBridge.updateCurrentPageUrl(url)
-                                if (viewModel.webBridge.isAllowedOrigin(url) &&
-                                    url?.contains("/oauth/start") != true
-                                ) {
-                                    inOAuthFlow = false
+                                if (clearHistoryOnNextFinish) {
+                                    view?.clearHistory()
+                                    clearHistoryOnNextFinish = false
                                 }
                                 canGoBack = view?.canGoBack() == true
                                 CookieManager.getInstance().flush()
+                                if (viewModel.webBridge.isAllowedOrigin(url) &&
+                                    url?.contains("/oauth/start") != true &&
+                                    url?.contains("/oauth/callback") != true
+                                ) {
+                                    if (inOAuthFlow || pendingOAuthHarnessReload) {
+                                        inOAuthFlow = false
+                                        pendingOAuthHarnessReload = false
+                                        viewModel.reloadHarness()
+                                    }
+                                }
                             }
 
                             override fun onReceivedError(

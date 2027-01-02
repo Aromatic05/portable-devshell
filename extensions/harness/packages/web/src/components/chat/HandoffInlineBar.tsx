@@ -1,7 +1,7 @@
 import type { DriverInstanceConfig, DriverKind } from "@portable-devshell/harness-contracts";
 
 import {
-    useHarness,
+    useHarnessClient,
     useHarnessSelector,
     useI18n,
     useRunAction,
@@ -41,7 +41,7 @@ export interface HandoffInlineBarProps {
 }
 
 export function HandoffInlineBar({ sessionId, threadId, mode = "switch" }: HandoffInlineBarProps) {
-    const { client } = useHarness();
+    const { client } = useHarnessClient();
     const { pendingSwitch, thread, drivers, autoHandoff, minTokens } = useHarnessSelector(
         (st) => ({
             pendingSwitch: st.server.sessions[sessionId]?.pendingSwitch,
@@ -117,8 +117,8 @@ export function HandoffInlineBar({ sessionId, threadId, mode = "switch" }: Hando
                         type="button"
                         className={styles.handoffCancelBtn}
                         data-testid="handoff-cancel-btn"
-                        aria-label={t("cancelSwitch")}
-                        title={t("cancelSwitch")}
+                        aria-label={t("Cancel switch")}
+                        title={t("Cancel switch")}
                         onClick={() =>
                             void runAction(() => client.sessions.cancelPendingSwitch({ sessionId }))
                         }

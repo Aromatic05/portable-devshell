@@ -210,13 +210,23 @@ export function NewThreadModal({
             const projectId = ui.projectId || (await client.projects.openScratch()).id;
             const chosen = ui.parallelKeys.flatMap((k) => {
                 const [driverInstanceId, model] = k.split("::");
-                return driverInstanceId && model ? [{ driverInstanceId, model }] : [];
+                const drvName = drivers.find((d) => d.id === driverInstanceId)?.name;
+                return driverInstanceId && model
+                    ? [{ driverInstanceId, model, driverName: drvName ?? driverInstanceId }]
+                    : [];
             });
             if (chosen.length < 2) return;
+            const modelCounts = new Map<string, number>();
+            for (const it of chosen)
+                modelCounts.set(it.model, (modelCounts.get(it.model) ?? 0) + 1);
             const groupId = `grp_${Date.now()}`;
             const groupName = ui.title.trim() || t("Model Group");
             let first: { sessionId: string; threadId: string } | undefined;
             for (const it of chosen) {
+                const suffix =
+                    (modelCounts.get(it.model) ?? 0) > 1
+                        ? `${it.driverName}: ${it.model}`
+                        : it.model;
                 const res = await client.sessions.create({
                     projectId,
                     driverInstanceId: it.driverInstanceId,
@@ -225,7 +235,7 @@ export function NewThreadModal({
                     useWorktree: true,
                     groupId,
                     groupName,
-                    ...(ui.title.trim() ? { title: `${ui.title.trim()} (${it.model})` } : {}),
+                    ...(ui.title.trim() ? { title: `${ui.title.trim()} (${suffix})` } : {}),
                 });
                 first ??= { sessionId: res.session.id, threadId: res.thread.id };
             }
@@ -503,6 +513,7 @@ export function NewThreadModal({
                                         <button
                                             key={key}
                                             type="button"
+                                            title={`${driver.name} · ${model.name || model.id}`}
                                             className={`${styles.parallelModelCard}${on ? ` ${styles.parallelModelCardActive}` : ""}`}
                                             onClick={() =>
                                                 patch({
@@ -513,9 +524,13 @@ export function NewThreadModal({
                                             }
                                         >
                                             <ProviderGlyph driverConfig={driver} size={13} />
-                                            <span className="h-ellipsis">
+                                            <span
+                                                className="h-ellipsis h-grow"
+                                                style={{ textAlign: "left" }}
+                                            >
                                                 {model.name || model.id}
                                             </span>
+                                            <span className={styles.mpRowBadge}>{driver.name}</span>
                                         </button>
                                     );
                                 })}

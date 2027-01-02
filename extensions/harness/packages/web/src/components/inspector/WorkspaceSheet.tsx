@@ -18,7 +18,7 @@ import {
 } from "react";
 
 import {
-    useHarness,
+    useHarnessClient,
     useHarnessSelector,
     useI18n,
     useRunAction,
@@ -69,7 +69,7 @@ function BrowserPanel({
     readonly threadId?: string;
     readonly visible: boolean;
 }) {
-    const { client } = useHarness();
+    const { client } = useHarnessClient();
     const instance = useHarnessSelector((st) => {
         const sess = st.server.sessions[sessionId];
         return (sess ? st.server.projects[sess.projectId]?.instance : undefined) || "local";
@@ -180,7 +180,7 @@ function SheetSideChatPanel({
     readonly sessionId: string;
     readonly visible: boolean;
 }) {
-    const { client, notify } = useHarness();
+    const { client, notify } = useHarnessClient();
     const { mainThreadId, sideThreads, active, lastAnsText } = useHarnessSelector(
         (st) => {
             const threads = Object.values(st.server.threads)
@@ -339,7 +339,7 @@ function SheetSideChatPanel({
     );
 }
 
-/** Multi-tab CSS keep-alive WorkspaceSheet (R25) with launcher hotkeys B/T/F/D/M/A/S and 0 local `useState`. */
+/** Keep-alive WorkspaceSheet (R25). */
 export const WorkspaceSheet = memo(function WorkspaceSheet({
     sessionId,
     threadId,
@@ -347,7 +347,7 @@ export const WorkspaceSheet = memo(function WorkspaceSheet({
     readonly sessionId?: string;
     readonly threadId?: string;
 }) {
-    const { client } = useHarness();
+    const { client } = useHarnessClient();
     const { sid, tid, sheet, diffCount } = useHarnessSelector(
         (st) => {
             const resolvedSid = sessionId ?? st.ui.route.sessionId;
@@ -368,17 +368,13 @@ export const WorkspaceSheet = memo(function WorkspaceSheet({
             a.diffCount === b.diffCount &&
             a.sheet?.open === b.sheet?.open &&
             a.sheet?.wide === b.sheet?.wide &&
-            a.sheet?.activeTabId === b.sheet?.activeTabId &&
-            a.sheet?.tabs === b.sheet?.tabs,
+            a.sheet?.activeTab === b.sheet?.activeTab,
     );
     const { t } = useI18n();
     const dragCleanRef = useRef<(() => void) | undefined>(undefined);
     useEffect(() => () => dragCleanRef.current?.(), []);
 
-    const tabs = sheet?.tabs ?? [];
-    const activeTabId = sheet?.activeTabId ?? tabs.at(-1)?.id;
-    const activeTab = tabs.find((x) => x.id === activeTabId);
-    const activeMode = resolveSheetMode(activeTab?.kind);
+    const activeMode = resolveSheetMode(sheet?.activeTab);
     const [mountedModes, setMountedModes] = useState<readonly SheetMode[]>(() => [activeMode]);
     const [hasPorts, setHasPorts] = useState(false);
     const [isNarrow, setIsNarrow] = useState(() =>

@@ -27,8 +27,9 @@ import {
 } from "react";
 
 import {
-    useHarness,
-    useHarnessState,
+    shallowEqual,
+    useHarnessClient,
+    useHarnessSelector,
     useI18n,
     useRunAction,
 } from "../../context/HarnessContext.js";
@@ -79,6 +80,7 @@ export interface ComposerProps {
     readonly compact?: boolean;
     readonly launchpadProjectId?: string;
     readonly onCreateThread?: () => Promise<string | undefined>;
+    readonly onOpenTerminal?: () => void;
     readonly customPlaceholder?: string;
 }
 
@@ -109,45 +111,18 @@ interface ActiveTrigger {
     readonly end: number;
 }
 
-const SLASH_DESC_ZH: Readonly<Record<string, string>> = {
-    model: "切换模型、提供方与思考强度",
-    approval: "设置工具审批策略",
-    mode: "设置 DevShell 工具执行模式",
-    clear: "清空当前对话历史或草稿",
-    fork: "从当前对话分叉为新分支会话",
-    compact: "压缩当前对话历史以释放上下文窗口",
-    handoff: "将上下文交接到新会话或其他模型",
-    side: "在侧边对话中快速提问",
-    settle: "标记当前会话已搞定或重新打开",
-    snooze: "稍后提醒当前会话",
-    title: "重命名或自动重新生成会话标题",
-    diff: "打开 Diff 面板查看工作区变更",
-    files: "打开工作区文件浏览器",
-    terminal: "打开工作区终端",
-    subagents: "打开子代理面板",
-    memory: "浏览和管理持久化 Harness 记忆",
-    rollback: "回滚对话到历史检查点",
-    usage: "查看提供方配额与 Token 用量限制",
-    bots: "管理机器人会话与消息通道",
-    settings: "打开 Harness 设置",
-    help: "查看命令与快捷键",
-    new: "在当前项目开启新会话",
-    sessions: "打开会话切换器",
-    reasoning: "设置模型思考强度",
-    approvals: "查看跨会话待审批操作",
-    abort: "中止当前正在运行的回复",
-    steer: "立即插话引导当前运行",
-};
-const WEB_SLASH_ORDER = Object.keys(SLASH_DESC_ZH).slice(0, 22);
-const WEB_SLASH_SET = new Set(WEB_SLASH_ORDER);
 const LAUNCHPAD_SLASH = new Set([
     "model",
     "approval",
     "mode",
+    "reasoning",
     "memory",
-    "usage",
+    "approvals",
     "bots",
     "settings",
+    "sessions",
+    "new",
+    "clear",
     "help",
 ]);
 const IMMEDIATE_SLASH = new Set([
@@ -161,23 +136,25 @@ const IMMEDIATE_SLASH = new Set([
     "subagents",
     "agents",
     "settings",
+    "sessions",
     "settle",
     "bots",
     "approvals",
     "usage",
     "help",
     "memory",
+    "host",
 ]);
 const SLASH_SHEET = {
     diff: "diff",
     files: "files",
-    terminal: "terminal",
     subagents: "subagents",
 } as const;
 const SLASH_OVERLAY = {
     approvals: "inbox",
     usage: "session_details",
     help: "shortcuts",
+    sessions: "palette",
 } as const;
 
 const skillBadge = (s: SkillInfo["source"]): TriggerSourceBadge =>
@@ -307,12 +284,83 @@ export function Composer({
     compact = false,
     launchpadProjectId,
     onCreateThread,
+    onOpenTerminal,
     customPlaceholder,
 }: ComposerProps) {
-    const { client, endpoint, notify, openSettings, openNewThread } = useHarness();
-    const state = useHarnessState();
+    const { client, endpoint, notify, openSettings, openNewThread } = useHarnessClient();
     const { locale, t } = useI18n();
     const runAction = useRunAction();
+
+    const isCreateOnSend = Boolean(!threadId && onCreateThread);
+    const isLaunchpad = mode === "launchpad" || (!isCreateOnSend && (!sessionId || !threadId));
+    const usesLocalDraft = isLaunchpad || isCreateOnSend;
+
+    const {
+        pendingSwitchDriverId,
+        pendingSwitchModel,
+        hasThread,
+        threadStatus,
+        threadModel,
+        threadDriverId,
+        threadReasoning,
+        threadBackingKind,
+        threadApproval,
+        threadExecMode,
+        threadCanInteract,
+        threadCanInterrupt,
+        project,
+        draft,
+        drivers,
+        skills,
+        turns,
+        defaultDriverInstanceId,
+        defaultWorktree,
+        defaultApprovalProfile,
+        defaultExecutionMode,
+        defaultReasoningEffort,
+        followUpBehavior,
+        sendShortcut,
+    } = useHarnessSelector((state) => {
+        const sess = !isLaunchpad && sessionId ? state.server.sessions[sessionId] : undefined;
+        const thr = !usesLocalDraft && threadId ? state.server.threads[threadId] : undefined;
+        const proj = isLaunchpad
+            ? launchpadProjectId
+                ? state.server.projects[launchpadProjectId]
+                : undefined
+            : sess
+              ? state.server.projects[sess.projectId]
+              : undefined;
+        const ps = surface === "main" ? sess?.pendingSwitch : undefined;
+        const s = state.server.settings;
+        return {
+            pendingSwitchDriverId: ps?.targetDriverInstanceId,
+            pendingSwitchModel: ps?.targetModel,
+            hasThread: Boolean(thr),
+            threadStatus: thr?.status,
+            threadModel: thr?.model,
+            threadDriverId: thr?.driverInstanceId,
+            threadReasoning: thr?.reasoningEffort,
+            threadBackingKind: thr?.backing.kind,
+            threadApproval: thr?.backing.kind === "owned" ? thr.backing.approvalProfile : undefined,
+            threadExecMode: thr?.backing.kind === "owned" ? thr.backing.executionMode : undefined,
+            threadCanInteract:
+                thr?.backing.kind === "projected" ? thr.backing.capabilities.canInteract : true,
+            threadCanInterrupt:
+                thr?.backing.kind === "projected" ? thr.backing.capabilities.canInterrupt : false,
+            project: proj,
+            draft: !usesLocalDraft && threadId ? selectThreadDraft(state, threadId) : undefined,
+            drivers: state.server.drivers,
+            skills: state.server.skills,
+            turns: !isLaunchpad && threadId ? state.server.turnsByThread[threadId] : undefined,
+            defaultDriverInstanceId: s.defaultDriverInstanceId,
+            defaultWorktree: s.defaultWorktree,
+            defaultApprovalProfile: s.defaultApprovalProfile,
+            defaultExecutionMode: s.defaultExecutionMode,
+            defaultReasoningEffort: s.defaultReasoningEffort,
+            followUpBehavior: s.followUpBehavior,
+            sendShortcut: s.sendShortcut,
+        };
+    }, shallowEqual);
 
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -347,20 +395,6 @@ export function Composer({
         return () => mql.removeEventListener("change", onChange);
     }, []);
 
-    const isCreateOnSend = Boolean(!threadId && onCreateThread);
-    const isLaunchpad = mode === "launchpad" || (!isCreateOnSend && (!sessionId || !threadId));
-    const usesLocalDraft = isLaunchpad || isCreateOnSend;
-    const session = !isLaunchpad && sessionId ? state.server.sessions[sessionId] : undefined;
-    const thread = !usesLocalDraft && threadId ? state.server.threads[threadId] : undefined;
-    const project = isLaunchpad
-        ? launchpadProjectId
-            ? state.server.projects[launchpadProjectId]
-            : undefined
-        : session
-          ? state.server.projects[session.projectId]
-          : undefined;
-
-    const draft = !usesLocalDraft && threadId ? selectThreadDraft(state, threadId) : undefined;
     const text = usesLocalDraft ? ui.launchText : (draft?.text ?? "");
 
     const setText = useCallback(
@@ -373,14 +407,6 @@ export function Composer({
         },
         [client, usesLocalDraft, threadId],
     );
-
-    useEffect(() => {
-        if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-        const mq = window.matchMedia("(max-width: 768px)");
-        const onChange = () => patch({ isMobile: mq.matches });
-        mq.addEventListener("change", onChange);
-        return () => mq.removeEventListener("change", onChange);
-    }, []);
 
     useEffect(() => {
         const el = textareaRef.current;
@@ -397,77 +423,54 @@ export function Composer({
             launchApproval: project?.defaults?.approvalProfile,
             launchExecMode: project?.defaults?.executionMode,
             launchReasoning: project?.defaults?.reasoningEffort,
-            launchWorktree: Boolean(
-                project?.worktreePolicy?.enabledByDefault ?? state.server.settings.defaultWorktree,
-            ),
+            launchWorktree: Boolean(project?.worktreePolicy?.enabledByDefault ?? defaultWorktree),
         });
-    }, [isLaunchpad, launchpadProjectId, project, state.server.settings.defaultWorktree]);
+    }, [isLaunchpad, launchpadProjectId, project, defaultWorktree]);
 
     const enabledDrivers = useMemo(
-        () => Object.values(state.server.drivers).filter((d) => d.enabled),
-        [state.server.drivers],
+        () => Object.values(drivers).filter((d) => d.enabled),
+        [drivers],
     );
     const defaultDriver = useMemo(
         () =>
-            (state.server.settings.defaultDriverInstanceId
-                ? state.server.drivers[state.server.settings.defaultDriverInstanceId]
-                : undefined) ?? pickBestDefaultDriver(enabledDrivers),
-        [enabledDrivers, state.server.drivers, state.server.settings.defaultDriverInstanceId],
+            (defaultDriverInstanceId ? drivers[defaultDriverInstanceId] : undefined) ??
+            pickBestDefaultDriver(enabledDrivers),
+        [enabledDrivers, drivers, defaultDriverInstanceId],
     );
 
-    const pendingSwitch = surface === "main" ? session?.pendingSwitch : undefined;
     const effDriverId = isLaunchpad
         ? (ui.launchDriverId ?? project?.defaults?.driverInstanceId ?? defaultDriver?.id ?? "")
-        : (pendingSwitch?.targetDriverInstanceId ??
-          thread?.driverInstanceId ??
-          defaultDriver?.id ??
-          "");
-    const effDriver = effDriverId ? state.server.drivers[effDriverId] : defaultDriver;
+        : (pendingSwitchDriverId ?? threadDriverId ?? defaultDriver?.id ?? "");
+    const effDriver = effDriverId ? drivers[effDriverId] : defaultDriver;
     const effModel = isLaunchpad
         ? (ui.launchModel ??
           project?.defaults?.model ??
           effDriver?.defaultModel ??
           collectDriverModels(effDriver)[0]?.id ??
           "")
-        : (pendingSwitch?.targetModel ??
-          thread?.model ??
+        : (pendingSwitchModel ??
+          threadModel ??
           effDriver?.defaultModel ??
           collectDriverModels(effDriver)[0]?.id ??
           "");
 
-    const isOwned = isLaunchpad || thread?.backing.kind === "owned";
-    const isProjectedReadOnly = Boolean(
-        !isLaunchpad &&
-        thread?.backing.kind === "projected" &&
-        !thread.backing.capabilities.canInteract,
-    );
-    const canInterruptProjected = Boolean(
-        !isLaunchpad &&
-        thread?.backing.kind === "projected" &&
-        thread.backing.capabilities.canInterrupt,
-    );
-    const isRunning = !isLaunchpad && thread?.status === "running";
+    const isOwned = isLaunchpad || threadBackingKind === "owned";
+    const isProjectedReadOnly = !isLaunchpad && !threadCanInteract;
+    const canInterruptProjected = !isLaunchpad && threadCanInterrupt;
+    const isRunning = !isLaunchpad && threadStatus === "running";
 
     const effApproval: ApprovalProfile = isLaunchpad
-        ? (ui.launchApproval ??
-          project?.defaults?.approvalProfile ??
-          state.server.settings.defaultApprovalProfile)
-        : thread?.backing.kind === "owned"
-          ? (thread.backing.approvalProfile ?? state.server.settings.defaultApprovalProfile)
-          : state.server.settings.defaultApprovalProfile;
+        ? (ui.launchApproval ?? project?.defaults?.approvalProfile ?? defaultApprovalProfile)
+        : (threadApproval ?? defaultApprovalProfile);
     const effExecMode: ExecutionMode = isLaunchpad
-        ? (ui.launchExecMode ??
-          project?.defaults?.executionMode ??
-          state.server.settings.defaultExecutionMode)
-        : thread?.backing.kind === "owned"
-          ? thread.backing.executionMode
-          : state.server.settings.defaultExecutionMode;
+        ? (ui.launchExecMode ?? project?.defaults?.executionMode ?? defaultExecutionMode)
+        : (threadExecMode ?? defaultExecutionMode);
     const effReasoning = isLaunchpad
         ? (ui.launchReasoning ??
           project?.defaults?.reasoningEffort ??
           effDriver?.defaultReasoningEffort ??
-          state.server.settings.defaultReasoningEffort)
-        : (thread?.reasoningEffort ?? effDriver?.defaultReasoningEffort);
+          defaultReasoningEffort)
+        : (threadReasoning ?? effDriver?.defaultReasoningEffort);
 
     const modelInfo = useMemo(
         () => collectDriverModels(effDriver).find((m) => m.id === effModel),
@@ -482,13 +485,7 @@ export function Composer({
     );
     const isRemoteWorkspace = Boolean(project?.instance && project.instance !== "local");
 
-    const queuedTurns = useMemo(
-        () =>
-            !isLaunchpad && threadId
-                ? (state.server.turnsByThread[threadId] ?? []).filter((tr) => tr.state === "queued")
-                : [],
-        [isLaunchpad, state.server.turnsByThread, threadId],
-    );
+    const queuedTurns = useMemo(() => (turns ?? []).filter((tr) => tr.state === "queued"), [turns]);
 
     const trigger = useMemo(
         () =>
@@ -543,36 +540,14 @@ export function Composer({
                 sourceBadge: "File",
             }));
         }
-        const q = trigger.query.trim().toLowerCase();
-        return filterSlashCommands(
-            `${trigger.kind}${trigger.query}`,
-            "web",
-            state.server.skills,
-            trigger.kind,
-        )
-            .filter((c) => {
-                if (c.kind !== "builtin") return true;
-                if (isLaunchpad) return LAUNCHPAD_SLASH.has(c.name);
-                return q.length > 0 || WEB_SLASH_SET.has(c.name);
-            })
-            .sort((a, b) => {
-                if (a.kind !== b.kind) return a.kind === "builtin" ? -1 : 1;
-                if (a.kind !== "builtin") return 0;
-                const ia = WEB_SLASH_ORDER.indexOf(a.name);
-                const ib = WEB_SLASH_ORDER.indexOf(b.name);
-                return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
-            })
+        return filterSlashCommands(`${trigger.kind}${trigger.query}`, "web", skills, trigger.kind)
+            .filter((c) => c.kind !== "builtin" || !isLaunchpad || LAUNCHPAD_SLASH.has(c.name))
             .map((c) => {
                 const sk =
                     c.kind === "skill"
-                        ? state.server.skills.find(
-                              (s) => s.name === c.name || `skill:${s.name}` === c.name,
-                          )
+                        ? skills.find((s) => s.name === c.name || `skill:${s.name}` === c.name)
                         : undefined;
-                const description =
-                    c.kind === "builtin" && locale === "zh"
-                        ? (SLASH_DESC_ZH[c.name] ?? t(c.description))
-                        : c.description;
+                const description = c.kind === "builtin" ? t(c.description) : c.description;
                 return {
                     id: `${c.kind}:${c.command}`,
                     kind: trigger.kind,
@@ -582,10 +557,12 @@ export function Composer({
                     sourceBadge: sk ? skillBadge(sk.source) : "Harness",
                     ...(sk?.argumentHint ? { argumentHint: sk.argumentHint } : {}),
                     immediateCommand:
-                        c.kind === "builtin" && IMMEDIATE_SLASH.has(c.name) && !isLaunchpad,
+                        c.kind === "builtin" &&
+                        IMMEDIATE_SLASH.has(c.name) &&
+                        (!isLaunchpad || LAUNCHPAD_SLASH.has(c.name)),
                 };
             });
-    }, [isLaunchpad, locale, state.server.skills, t, trigger, ui.fileHits]);
+    }, [isLaunchpad, skills, t, trigger, ui.fileHits]);
 
     const clampedIdx =
         triggerItems.length > 0 ? Math.min(ui.triggerIdx, triggerItems.length - 1) : 0;
@@ -625,8 +602,8 @@ export function Composer({
 
     const handleSelectModel = (drvId: string, mId: string) => {
         if (isLaunchpad) return patch({ launchDriverId: drvId, launchModel: mId });
-        if (!sessionId || !threadId || !thread) return;
-        if (drvId !== thread.driverInstanceId) {
+        if (!sessionId || !threadId || !hasThread) return;
+        if (drvId !== threadDriverId) {
             if (surface !== "main")
                 return void notify(
                     t("Cross-driver switching is only available on the main thread"),
@@ -640,7 +617,14 @@ export function Composer({
                 }),
             );
         } else {
-            void runAction(() => client.threads.setConfig({ threadId, model: mId }));
+            void runAction(async () => {
+                if (pendingSwitchDriverId) {
+                    await client.sessions.cancelPendingSwitch({ sessionId });
+                }
+                if (mId !== threadModel) {
+                    await client.threads.setConfig({ threadId, model: mId });
+                }
+            });
         }
     };
 
@@ -661,62 +645,54 @@ export function Composer({
     };
 
     const executeSlash = async (raw: string): Promise<boolean> => {
-        if (isLaunchpad || !sessionId || !threadId) return false;
         const parsed = parseSlashCommand(raw, "web");
         if (!parsed?.spec) return false;
         const { name: cmd } = parsed.spec;
         const args = parsed.rawArgs;
-        client.setDraftText(threadId, "");
-        if (cmd in SLASH_SHEET)
-            return (
-                client.openSheetPanel(sessionId, SLASH_SHEET[cmd as keyof typeof SLASH_SHEET]),
-                true
-            );
-        if (cmd in SLASH_OVERLAY)
-            return (client.setOverlay(SLASH_OVERLAY[cmd as keyof typeof SLASH_OVERLAY]), true);
-        if (cmd === "settings") return (openSettings("general"), true);
-        if (cmd === "memory") return (openSettings("memory"), true);
-        if (cmd === "bots") return (client.navigate({ view: "bots" }), true);
-        if (cmd === "compact")
-            return (
-                void runAction(() => client.threads.compact({ threadId }), t("Context compacted")),
-                true
-            );
-        if (cmd === "abort")
-            return (void runAction(() => client.threads.abort({ threadId })), true);
-        if (cmd === "clear")
-            return (void runAction(() => client.threads.clear({ threadId })), true);
-        if (cmd === "settle")
-            return (void runAction(() => client.sessions.settle({ sessionId })), true);
+        const clearInput = () => {
+            if (usesLocalDraft) patch({ launchText: "" });
+            else if (threadId) client.setDraftText(threadId, "");
+        };
+        const handled = (fn?: () => void): true => {
+            fn?.();
+            clearInput();
+            return true;
+        };
+
+        // Commands supported in both Launchpad and active thread modes
+        if (cmd === "settings") return handled(() => openSettings("general"));
+        if (cmd === "memory") return handled(() => openSettings("memory"));
+        if (cmd === "host") return handled(() => openSettings("environments"));
+        if (cmd === "bots") return handled(() => client.navigate({ view: "bots" }));
         if (cmd === "new")
-            return (
+            return handled(() =>
                 openNewThread({
                     mode: "session",
                     ...(project?.id ? { projectId: project.id } : {}),
                 }),
-                true
             );
         if (cmd === "model") {
-            if (!args) patch({ openPopover: "model" });
-            else {
-                const c = args.indexOf(":");
-                handleSelectModel(
-                    c > 0 ? args.slice(0, c) : effDriverId,
-                    c > 0 ? args.slice(c + 1) : args,
-                );
-            }
-            return true;
+            return handled(() => {
+                if (!args) patch({ openPopover: "model" });
+                else {
+                    const c = args.indexOf(":");
+                    handleSelectModel(
+                        c > 0 ? args.slice(0, c) : effDriverId,
+                        c > 0 ? args.slice(c + 1) : args,
+                    );
+                }
+            });
         }
         if (
             cmd === "mode" &&
             (args === "devshell-strict" || args === "local-hybrid" || args === "local-only")
         )
-            return (handleExecMode(args), true);
+            return handled(() => handleExecMode(args));
         if (
             cmd === "approval" &&
             (args === "auto" || args === "workspace-auto" || args === "plan" || args === "ask")
         )
-            return (handleApproval(args), true);
+            return handled(() => handleApproval(args));
         if (
             cmd === "reasoning" &&
             (args === "low" ||
@@ -725,47 +701,99 @@ export function Composer({
                 args === "xhigh" ||
                 args === "max")
         )
-            return (handleReasoning(args), true);
-        if (cmd === "title") {
-            void runAction(() =>
-                args
-                    ? client.sessions.update({ sessionId, title: args, titleLocked: true })
-                    : client.sessions.regenerateTitle({ sessionId }),
+            return handled(() => handleReasoning(args));
+        if (cmd === "approvals" || cmd === "help" || cmd === "sessions")
+            return handled(() => client.setOverlay(SLASH_OVERLAY[cmd]));
+        if (cmd === "clear" && isLaunchpad) return handled();
+
+        // Thread-only commands
+        if (isLaunchpad || !sessionId || !threadId) return false;
+        if (cmd === "terminal") {
+            if (!onOpenTerminal) return false;
+            return handled(() => onOpenTerminal());
+        }
+        if (cmd in SLASH_SHEET)
+            return handled(() =>
+                client.openSheetPanel(sessionId, SLASH_SHEET[cmd as keyof typeof SLASH_SHEET]),
             );
-            return true;
+        if (cmd === "usage") return handled(() => client.setOverlay("session_details"));
+        if (cmd === "compact")
+            return handled(
+                () =>
+                    void runAction(
+                        () => client.threads.compact({ threadId }),
+                        t("Context compacted"),
+                    ),
+            );
+        if (cmd === "handoff") {
+            const targetDriverId = args.trim() || effDriverId;
+            if (!targetDriverId || surface !== "main") return false;
+            return handled(
+                () =>
+                    void runAction(() =>
+                        client.sessions.switchDriver({
+                            sessionId,
+                            targetDriverInstanceId: targetDriverId,
+                        }),
+                    ),
+            );
+        }
+        if (cmd === "abort")
+            return handled(() => void runAction(() => client.threads.abort({ threadId })));
+        if (cmd === "clear")
+            return handled(() => void runAction(() => client.threads.clear({ threadId })));
+        if (cmd === "settle")
+            return handled(() => void runAction(() => client.sessions.settle({ sessionId })));
+        if (cmd === "snooze") {
+            const until =
+                args === "off" ? null : new Date(Date.now() + 60 * 60 * 1000).toISOString();
+            return handled(
+                () => void runAction(() => client.inbox.snooze({ sessionId, snoozedUntil: until })),
+            );
+        }
+        if (cmd === "title") {
+            return handled(() => {
+                void runAction(() =>
+                    args
+                        ? client.sessions.update({ sessionId, title: args, titleLocked: true })
+                        : client.sessions.regenerateTitle({ sessionId }),
+                );
+            });
         }
         if (cmd === "steer" && args)
-            return (
-                void runAction(() =>
-                    client.threads.send({ threadId, prompt: args, mode: "steer" }),
-                ),
-                true
+            return handled(
+                () =>
+                    void runAction(() =>
+                        client.threads.send({ threadId, prompt: args, mode: "steer" }),
+                    ),
             );
         if (cmd === "fork") {
-            void runAction(async () => {
-                const res = await client.sessions.fork({
-                    sessionId,
-                    threadId,
-                    ...(args ? { title: args } : {}),
-                });
-                client.navigate({
-                    view: "chat",
-                    sessionId: res.session.id,
-                    threadId: res.thread.id,
+            return handled(() => {
+                void runAction(async () => {
+                    const res = await client.sessions.fork({
+                        sessionId,
+                        threadId,
+                        ...(args ? { title: args } : {}),
+                    });
+                    client.navigate({
+                        view: "chat",
+                        sessionId: res.session.id,
+                        threadId: res.thread.id,
+                    });
                 });
             });
-            return true;
         }
         if (cmd === "side") {
-            client.openSheetPanel(sessionId, "side-chat");
-            if (args) {
-                void runAction(async () => {
-                    const created = await client.sessions.createSideChat({ sessionId });
-                    client.setSheetState(sessionId, { selectedSideChatId: created.id });
-                    await client.threads.send({ threadId: created.id, prompt: args });
-                });
-            }
-            return true;
+            return handled(() => {
+                client.openSheetPanel(sessionId, "side-chat");
+                if (args) {
+                    void runAction(async () => {
+                        const created = await client.sessions.createSideChat({ sessionId });
+                        client.setSheetState(sessionId, { selectedSideChatId: created.id });
+                        await client.threads.send({ threadId: created.id, prompt: args });
+                    });
+                }
+            });
         }
         return false;
     };
@@ -817,6 +845,7 @@ export function Composer({
             return;
         }
         if (isLaunchpad) {
+            if (trimmed.startsWith("/") && (await executeSlash(trimmed))) return;
             patch({ sending: true });
             try {
                 await runAction(async () => {
@@ -857,7 +886,7 @@ export function Composer({
         )
             return;
 
-        const pref = state.server.settings.followUpBehavior ?? "steer";
+        const pref = followUpBehavior ?? "steer";
         const sendMode = isRunning
             ? altMode
                 ? pref === "steer"
@@ -909,7 +938,7 @@ export function Composer({
             e.stopPropagation();
             return patch({ triggerDismissed: true });
         }
-        const sc = state.server.settings.sendShortcut ?? "enter";
+        const sc = sendShortcut ?? "enter";
         const mod = e.metaKey || e.ctrlKey;
         const primary =
             sc === "mod-enter"
@@ -967,9 +996,9 @@ export function Composer({
               ? t("Send message to subagent… (Enter to send)")
               : t("Ask anything... Type / commands, $ skills, or @ files"));
     const modelLabel = formatShortModelLabel(effDriver, effModel, effDriver?.kind);
-    const pref = state.server.settings.followUpBehavior ?? "steer";
-    const sendKey = (state.server.settings.sendShortcut ?? "enter") === "mod-enter" ? "⌘↵" : "↵";
-    const altKey = (state.server.settings.sendShortcut ?? "enter") === "mod-enter" ? "⌥⌘↵" : "⌥↵";
+    const pref = followUpBehavior ?? "steer";
+    const sendKey = (sendShortcut ?? "enter") === "mod-enter" ? "⌘↵" : "↵";
+    const altKey = (sendShortcut ?? "enter") === "mod-enter" ? "⌥⌘↵" : "⌥↵";
     const runningHint = isRunning
         ? t(
               pref === "steer"
@@ -1189,7 +1218,7 @@ export function Composer({
                                     <button
                                         ref={modelBtnRef}
                                         type="button"
-                                        className={`${styles.composerModelPill}${pendingSwitch ? ` ${styles.composerPillActive}` : ""}`}
+                                        className={`${styles.composerModelPill}${pendingSwitchDriverId ? ` ${styles.composerPillActive}` : ""}`}
                                         aria-label={t("Select model and thinking level")}
                                         aria-expanded={ui.openPopover === "model"}
                                         data-testid="composer-model-btn"

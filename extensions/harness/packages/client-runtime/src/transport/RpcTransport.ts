@@ -14,6 +14,11 @@ import {
 
 export type { SyncSinceResponse };
 
+const readEventLogId = (v: unknown): string | undefined => {
+    const id = (v as { readonly eventLogId?: unknown } | undefined)?.eventLogId;
+    return typeof id === "string" && id.length > 0 ? id : undefined;
+};
+
 type TransportState = "connecting" | "connected" | "reconnecting" | "disconnected";
 
 export interface WebSocketLike {
@@ -180,6 +185,8 @@ export class RpcTransport {
 
     private hasBootstrapped = false;
     private lastRevision: number | undefined;
+    private lastEventLogId: string | undefined;
+    private unbindWakeListeners: (() => void) | undefined;
     private syncing = false;
     private activeSync: Promise<void> | undefined;
     private syncQueue: ChangeEventEnvelope[] = [];
@@ -207,6 +214,7 @@ export class RpcTransport {
 
     readonly connect = (): void => {
         if (this.disposed) throw new Error("RpcTransport has been disposed");
+        this.bindWakeListeners();
         if (this.socket && (this.socket.readyState === 1 || this.socket.readyState === 0)) return;
         this.manualDisconnect = false;
         this.clearTimer();
@@ -215,6 +223,8 @@ export class RpcTransport {
 
     readonly disconnect = (reason = "client disconnect"): void => {
         this.manualDisconnect = true;
+        this.unbindWakeListeners?.();
+        this.unbindWakeListeners = undefined;
         this.clearTimer();
         this.gen += 1;
         this.resetSync();
@@ -290,7 +300,54 @@ export class RpcTransport {
         });
     };
 
-    readonly syncNow = (): Promise<void> => this.activeSync ?? this.performSync(this.gen);
+    readonly syncNow = (opts?: { readonly forceBootstrap?: boolean }): Promise<void> => {
+        if (!opts?.forceBootstrap) return this.activeSync ?? this.performSync(this.gen, false);
+        const gen = this.gen;
+        if (this.activeSync) {
+            return this.activeSync.then(() =>
+                gen === this.gen ? this.performSync(gen, true) : undefined,
+            );
+        }
+        return this.performSync(gen, true);
+    };
+
+    private bindWakeListeners(): void {
+        if (this.unbindWakeListeners) return;
+        const g = globalThis as {
+            readonly window?: {
+                addEventListener?: (type: string, fn: () => void) => void;
+                removeEventListener?: (type: string, fn: () => void) => void;
+            };
+            readonly document?: {
+                readonly visibilityState?: string;
+                addEventListener?: (type: string, fn: () => void) => void;
+                removeEventListener?: (type: string, fn: () => void) => void;
+            };
+        };
+        const win = g.window;
+        const doc = g.document;
+        if (!win?.addEventListener && !doc?.addEventListener) return;
+
+        const onWake = () => {
+            if (this.disposed || this.manualDisconnect) return;
+            this.reconnectAttempt = 0;
+            if (this.socket && this.socket.readyState === 1) {
+                void this.syncNow().catch(() => {});
+            } else if (!this.socket || this.socket.readyState > 1) {
+                this.clearTimer();
+                this.openSocket(this.hasBootstrapped ? "reconnecting" : "connecting");
+            }
+        };
+        const onVisibility = () => {
+            if (doc?.visibilityState === "visible") onWake();
+        };
+        win?.addEventListener?.("online", onWake);
+        doc?.addEventListener?.("visibilitychange", onVisibility);
+        this.unbindWakeListeners = () => {
+            win?.removeEventListener?.("online", onWake);
+            doc?.removeEventListener?.("visibilitychange", onVisibility);
+        };
+    }
 
     private resetSync(): void {
         this.syncing = false;
@@ -327,20 +384,20 @@ export class RpcTransport {
         });
     }
 
-    private performSync(gen: number): Promise<void> {
-        const settled = this.executeSync(gen).finally(() => {
+    private performSync(gen: number, forceBootstrap = false): Promise<void> {
+        const settled = this.executeSync(gen, forceBootstrap).finally(() => {
             if (this.activeSync === settled) this.activeSync = undefined;
         });
         this.activeSync = settled;
         return settled;
     }
 
-    private async executeSync(gen: number): Promise<void> {
+    private async executeSync(gen: number, forceBootstrap = false): Promise<void> {
         this.syncing = true;
         this.syncQueue = [];
         try {
             const resumed =
-                this.hasBootstrapped && this.lastRevision !== undefined
+                !forceBootstrap && this.hasBootstrapped && this.lastRevision !== undefined
                     ? await this.tryResume(gen, this.lastRevision)
                     : false;
             if (gen !== this.gen) return;
@@ -349,6 +406,7 @@ export class RpcTransport {
                 if (gen !== this.gen) return;
                 this.hasBootstrapped = true;
                 this.lastRevision = snap.revision;
+                this.lastEventLogId = readEventLogId(snap);
                 this.cfg.cb.onBootstrap?.(snap);
             }
             const queued = this.syncQueue.sort((a, b) => a.revision - b.revision);
@@ -370,7 +428,17 @@ export class RpcTransport {
         try {
             const res = await this.request<SyncSinceResponse>("sync.since", { lastRevision });
             if (gen !== this.gen) return true;
-            if (res.gap) return false;
+            const resEventLogId = readEventLogId(res);
+            if (
+                res.gap ||
+                (typeof res.latestRevision === "number" && res.latestRevision < lastRevision) ||
+                Boolean(
+                    resEventLogId && this.lastEventLogId && resEventLogId !== this.lastEventLogId,
+                )
+            ) {
+                return false;
+            }
+            if (resEventLogId) this.lastEventLogId = resEventLogId;
             for (const ev of [...res.events].sort((a, b) => a.revision - b.revision))
                 this.deliverEvent(ev);
             if (

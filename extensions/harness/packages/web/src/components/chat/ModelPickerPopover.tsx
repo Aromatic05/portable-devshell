@@ -96,7 +96,15 @@ export function ModelPickerPopover({
     );
     const readyDrivers = useMemo(() => drivers.filter(isDriverReady), [drivers]);
     const unavailDrivers = useMemo(() => drivers.filter((d) => !isDriverReady(d)), [drivers]);
-    const railOrder = useMemo(() => [FAVORITES_COL, ...drivers.map((d) => d.id)], [drivers]);
+    const railOrder = useMemo(
+        () =>
+            allowCrossDriver
+                ? [FAVORITES_COL, ...drivers.map((d) => d.id)]
+                : driverInstanceId
+                  ? [driverInstanceId]
+                  : drivers.map((d) => d.id),
+        [allowCrossDriver, driverInstanceId, drivers],
+    );
 
     const [st, setSt] = useState<PickerState>(() => ({
         activeCol: driverInstanceId || drivers[0]?.id || FAVORITES_COL,
@@ -262,13 +270,22 @@ export function ModelPickerPopover({
         return list.find((m) => m.id === pref) ?? list[0];
     }, [browsedRow, focusedDriver, driverInstanceId, modelId]);
 
-    const reasoningLevels = useMemo(
-        () =>
-            focusedDriver && isDriverReady(focusedDriver)
-                ? REASONING_ORDER.filter((l) => focusedModel?.reasoningLevels?.includes(l))
-                : [],
-        [focusedDriver, focusedModel],
-    );
+    const isCrossDriverLocked = !allowCrossDriver && Boolean(driverInstanceId);
+    const reasoningLevels = useMemo(() => {
+        if (!focusedDriver || !isDriverReady(focusedDriver)) return [];
+        if (isCrossDriverLocked && focusedDriver.id !== driverInstanceId) return [];
+        if (focusedDriver.capabilities && !focusedDriver.capabilities.includes("thinking")) {
+            return [];
+        }
+        return REASONING_ORDER.filter((l) => focusedModel?.reasoningLevels?.includes(l));
+    }, [isCrossDriverLocked, driverInstanceId, focusedDriver, focusedModel]);
+    const isFocusedCurrent = focusedDriver?.id === driverInstanceId && focusedModel?.id === modelId;
+    const pickEffort = (lvl: ReasoningEffort) => {
+        if (focusedDriver && focusedModel && !isFocusedCurrent) {
+            onSelectModel(focusedDriver.id, focusedModel.id);
+        }
+        onSelectReasoningEffort?.(lvl);
+    };
     const refreshId = (!q && activeDriver?.id) || focusedDriver?.id || driverInstanceId;
     const hlAt = (idx: number) =>
         patch({ hlIdx: idx, hlKey: rows[idx] ? rowKeyOf(rows[idx]!) : undefined });
@@ -355,7 +372,7 @@ export function ModelPickerPopover({
                     const lvl = reasoningLevels[Math.min(st.hlEffIdx, reasoningLevels.length - 1)];
                     if (lvl) {
                         e.preventDefault();
-                        onSelectReasoningEffort?.(lvl);
+                        pickEffort(lvl);
                     }
                 } else if (
                     st.focusCol === "models" &&
@@ -452,10 +469,16 @@ export function ModelPickerPopover({
                     <button
                         type="button"
                         role="tab"
+                        disabled={isCrossDriverLocked}
                         aria-selected={!q && st.activeCol === FAVORITES_COL}
                         aria-label={t("Favorites")}
-                        title={t("Favorites")}
-                        className={`${styles.mpRailBtn}${!q && st.activeCol === FAVORITES_COL ? ` ${styles.mpRailBtnActive}` : ""}`}
+                        title={
+                            isCrossDriverLocked
+                                ? (crossDriverHint ??
+                                  t("Cross-driver switching is only available on the main thread"))
+                                : t("Favorites")
+                        }
+                        className={`${styles.mpRailBtn}${isCrossDriverLocked ? ` ${styles.mpRailBtnDisabled}` : ""}${!q && st.activeCol === FAVORITES_COL ? ` ${styles.mpRailBtnActive}` : ""}`}
                         onClick={() =>
                             patch({ activeCol: FAVORITES_COL, query: "", focusCol: "models" })
                         }
@@ -731,7 +754,7 @@ export function ModelPickerPopover({
                             aria-label={t("Thinking level")}
                         >
                             {reasoningLevels.map((lvl, idx) => {
-                                const active = reasoningEffort === lvl;
+                                const active = isFocusedCurrent && reasoningEffort === lvl;
                                 const hl = st.focusCol === "effort" && idx === st.hlEffIdx;
                                 return (
                                     <button
@@ -742,7 +765,7 @@ export function ModelPickerPopover({
                                         disabled={!onSelectReasoningEffort}
                                         className={`${styles.mpThinkingBtn}${active ? ` ${styles.mpThinkingBtnActive}` : ""}${hl ? ` ${styles.mpThinkingBtnHighlighted}` : ""}`}
                                         onMouseEnter={() => patch({ hlEffIdx: idx })}
-                                        onClick={() => onSelectReasoningEffort?.(lvl)}
+                                        onClick={() => pickEffort(lvl)}
                                     >
                                         <span>{formatReasoningEffortLabel(lvl, locale)}</span>
                                         {active && <Ic.CheckIcon size={12} />}

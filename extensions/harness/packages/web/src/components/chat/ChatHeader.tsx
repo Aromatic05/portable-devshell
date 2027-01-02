@@ -8,8 +8,9 @@ import type { ConnectionState } from "@portable-devshell/harness-client-runtime"
 import { useEffect, useRef, type ReactNode } from "react";
 
 import {
-    useHarness,
-    useHarnessState,
+    shallowEqual,
+    useHarnessClient,
+    useHarnessSelector,
     useI18n,
     useRunAction,
 } from "../../context/HarnessContext.js";
@@ -81,11 +82,69 @@ export function ChatHeader({
     terminalOpen: terminalOpenProp,
     onToggleTerminal,
 }: ChatHeaderProps) {
-    const { client, openSettings } = useHarness();
-    const state = useHarnessState();
+    const { client, openSettings } = useHarnessClient();
+    const {
+        sessId,
+        sessionTitle,
+        sessionActiveThreadId,
+        thrId,
+        threadStatus,
+        threadBadgeLabel,
+        workspacePath,
+        projectId,
+        projectName,
+        projectInstance,
+        sheetOpen,
+        sheetActiveTab,
+        diffCount,
+        detailsOpen,
+        inboxOpen,
+        sessionPendingCount,
+        totalPending,
+        hasInboxAttention,
+        connState,
+    } = useHarnessSelector((state) => {
+        const sess = sessionId ? state.server.sessions[sessionId] : undefined;
+        const thr = threadId ? state.server.threads[threadId] : undefined;
+        const proj = sess ? state.server.projects[sess.projectId] : undefined;
+        const sheet = sess ? selectSessionSheet(state, sess.id) : undefined;
+        const ws = sess ? selectSessionWorkspace(state, sess.id) : undefined;
+        const totPend = Object.values(state.server.pendingInteractions).filter(
+            (i) => i.status === "pending",
+        ).length;
+        return {
+            sessId: sess?.id,
+            sessionTitle: sess?.title ?? "",
+            sessionActiveThreadId: sess?.activeThreadId,
+            thrId: thr?.id,
+            threadStatus: thr?.status,
+            threadBadgeLabel: thr
+                ? thr.displayName || selectThreadPath(state, thr.id) || thr.segment
+                : undefined,
+            workspacePath: thr?.workspaceOverride?.path ?? proj?.path ?? "",
+            projectId: proj?.id,
+            projectName: proj?.name,
+            projectInstance: proj?.instance,
+            sheetOpen: Boolean(sheet?.open),
+            sheetActiveTab: sheet?.activeTab,
+            diffCount: ws?.diff.files.length ?? 0,
+            detailsOpen: state.ui.overlay === "session_details",
+            inboxOpen: state.ui.overlay === "inbox",
+            sessionPendingCount: sess
+                ? selectPendingInteractionsForSession(state, sess.id).length
+                : 0,
+            totalPending: totPend,
+            hasInboxAttention:
+                totPend > 0 ||
+                Object.values(state.server.inbox).some((inb) => inb.unread) ||
+                Object.values(state.server.threads).some((th) => th.status === "failed"),
+            connState: state.server.connectionState,
+        };
+    }, shallowEqual);
     const { t } = useI18n();
     const runAction = useRunAction();
     const mobileDetailsRef = useRef<HTMLDetailsElement | null>(null);
+    const mobileMoreBtnRef = useRef<HTMLElement | null>(null);
 
     const closeMobileMenu = () => {
         if (mobileDetailsRef.current) mobileDetailsRef.current.open = false;
@@ -114,29 +173,8 @@ export function ChatHeader({
         };
     }, []);
 
-    const session = sessionId ? state.server.sessions[sessionId] : undefined;
-    const thread = threadId ? state.server.threads[threadId] : undefined;
-    const project = session ? state.server.projects[session.projectId] : undefined;
-    const sheet = session ? selectSessionSheet(state, session.id) : undefined;
-    const ws = session ? selectSessionWorkspace(state, session.id) : undefined;
-    const diffCount = ws?.diff.files.length ?? 0;
-
-    const detailsOpen = state.ui.overlay === "session_details";
-    const inboxOpen = state.ui.overlay === "inbox";
-    const isRunning = thread?.status === "running";
-    const isSubagentView = Boolean(session && thread && thread.id !== session.activeThreadId);
-    const threadPath = thread ? selectThreadPath(state, thread.id) : undefined;
-
-    const sessionPending = session ? selectPendingInteractionsForSession(state, session.id) : [];
-    const totalPending = Object.values(state.server.pendingInteractions).filter(
-        (i) => i.status === "pending",
-    ).length;
-    const hasInboxAttention =
-        totalPending > 0 ||
-        Object.values(state.server.inbox).some((inb) => inb.unread) ||
-        Object.values(state.server.threads).some((th) => th.status === "failed");
-
-    const connState = state.server.connectionState;
+    const isRunning = threadStatus === "running";
+    const isSubagentView = Boolean(sessId && thrId && thrId !== sessionActiveThreadId);
     const reconnect = () => client.connect();
 
     // Desktop hides hamburger via Shell.module.css; mobile shows ONLY `<` back button.
@@ -165,15 +203,16 @@ export function ChatHeader({
         <InboxPopover
             open={inboxOpen}
             onOpenChange={(next) => client.setOverlay(next ? "inbox" : "none")}
-            activeSessionId={session?.id}
+            activeSessionId={sessId}
             className={shellStyles.topbarDesktopInbox}
+            fallbackAnchorRef={mobileMoreBtnRef}
         />
     );
 
     // Launchpad header (no active session) — ALWAYS shows right-side WorkspaceSheet toggle!
-    if (!session || !thread) {
+    if (!sessId || !thrId) {
         const openLaunchpadSheet = () => {
-            const latest = Object.values(state.server.sessions)
+            const latest = Object.values(client.store.getState().server.sessions)
                 .filter((s) => s.lifecycle === "alive")
                 .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
             if (latest) {
@@ -226,31 +265,24 @@ export function ChatHeader({
         );
     }
 
-    const projName = project?.name ?? t("Workspace");
-    const workspacePath = thread.workspaceOverride?.path ?? project?.path ?? "";
-    const sheetOpen = Boolean(sheet?.open);
+    const projName = projectName ?? t("Workspace");
     const terminalOpen = onToggleTerminal
         ? Boolean(terminalOpenProp)
-        : Boolean(sheet?.open && sheet.activeTab === "terminal");
-    const sheetActivityCount = diffCount + sessionPending.length;
+        : Boolean(sheetOpen && sheetActiveTab === "terminal");
+    const sheetActivityCount = diffCount + sessionPendingCount;
 
     const toggleDetails = () => client.setOverlay(detailsOpen ? "none" : "session_details");
     const toggleTerminal = () => {
         if (onToggleTerminal) onToggleTerminal();
-        else if (terminalOpen) client.setSheetState(session.id, { open: false });
-        else client.openSheetPanel(session.id, "terminal");
+        else if (terminalOpen) client.setSheetState(sessId, { open: false });
+        else client.openSheetPanel(sessId, "terminal");
     };
     const toggleSheet = () => {
-        if (sheetOpen) client.setSheetState(session.id, { open: false });
-        else {
-            client.openSheetPanel(
-                session.id,
-                sheet?.activeTab && sheet.activeTab !== "launcher" ? sheet.activeTab : "diff",
-            );
-        }
+        if (sheetOpen) client.setSheetState(sessId, { open: false });
+        else client.openSheetPanel(sessId, sheetActiveTab ?? "diff");
     };
     const openProjSettings = () => {
-        if (project) openSettings("general", project.id);
+        if (projectId) openSettings("general", projectId);
     };
 
     const mobileStatusLabel =
@@ -258,9 +290,9 @@ export function ChatHeader({
             ? t(connState === "disconnected" ? "Offline" : CONN_LABELS[connState])
             : isRunning
               ? t("Running...")
-              : sessionPending.length > 0
-                ? t("{count} pending", { count: sessionPending.length })
-                : (project?.instance ?? "local");
+              : sessionPendingCount > 0
+                ? t("{count} pending", { count: sessionPendingCount })
+                : (projectInstance ?? "local");
 
     const mobileSubInner = (
         <>
@@ -303,14 +335,14 @@ export function ChatHeader({
         <header className={shellStyles.topbar}>
             <div className={shellStyles.topbarLeft}>
                 {sidebarBtns}
-                {project ? (
+                {projectId ? (
                     <button
                         type="button"
                         className={shellStyles.topbarProjectBtn}
                         title={t("Open Project Settings for {name}", { name: projName })}
                         onClick={openProjSettings}
                     >
-                        <Monogram name={projName} seed={project.id || projName} />
+                        <Monogram name={projName} seed={projectId || projName} />
                         <span className={shellStyles.topbarProjectName}>{projName}</span>
                     </button>
                 ) : (
@@ -319,18 +351,15 @@ export function ChatHeader({
                     </span>
                 )}
 
-                <div
-                    className={shellStyles.topbarTitleGroup}
-                    title={workspacePath || session.title}
-                >
+                <div className={shellStyles.topbarTitleGroup} title={workspacePath || sessionTitle}>
                     <span className={shellStyles.topbarSep} aria-hidden="true">
                         /
                     </span>
                     <div className={shellStyles.topbarTitleStack}>
                         <span className={shellStyles.topbarThreadTitle} dir="auto">
-                            {session.title}
+                            {sessionTitle}
                         </span>
-                        {project ? (
+                        {projectId ? (
                             <button
                                 type="button"
                                 className={shellStyles.topbarMobileSub}
@@ -353,17 +382,15 @@ export function ChatHeader({
 
                 {isSubagentView && (
                     <>
-                        <span className={chatStyles.threadBadge}>
-                            {thread.displayName || threadPath || thread.segment}
-                        </span>
-                        {session.activeThreadId && (
+                        <span className={chatStyles.threadBadge}>{threadBadgeLabel}</span>
+                        {sessionActiveThreadId && (
                             <Btn
                                 variant="ghost"
                                 onClick={() =>
                                     client.navigate({
                                         view: "chat",
-                                        sessionId: session.id,
-                                        threadId: session.activeThreadId!,
+                                        sessionId: sessId,
+                                        threadId: sessionActiveThreadId,
                                     })
                                 }
                             >
@@ -444,6 +471,7 @@ export function ChatHeader({
 
                     <details ref={mobileDetailsRef} style={{ position: "relative" }}>
                         <summary
+                            ref={mobileMoreBtnRef}
                             className={`h-btn h-btn-ghost h-icon-btn ${shellStyles.topbarMobileMoreBtn}`}
                             style={{ listStyle: "none", position: "relative" }}
                             data-testid="mobile-header-more-btn"
@@ -491,7 +519,7 @@ export function ChatHeader({
                                 t("Command palette"),
                                 () => client.setOverlay("palette"),
                             )}
-                            {project && (
+                            {projectId && (
                                 <>
                                     <div className={shellStyles.topbarMobileMenuDivider} />
                                     {mobileMenuItem(

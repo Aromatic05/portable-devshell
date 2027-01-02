@@ -151,6 +151,18 @@ async function openThread(
     threadId: string | undefined,
     load: "session" | "thread" | "none" = "thread",
 ): Promise<void> {
+    const server = ctx.client.store.getState().server;
+    const keepIds = new Set<string>();
+    if (load === "session") {
+        for (const t of Object.values(server.threads)) {
+            if (t.sessionId === sessionId && isMainEraThread(t)) keepIds.add(t.id);
+        }
+    }
+    if (threadId) keepIds.add(threadId);
+    for (const prevId of server.subscribedThreadIds) {
+        if (!keepIds.has(prevId)) ctx.client.unsubscribeThread(prevId);
+    }
+
     ctx.client.navigate({ view: "chat", sessionId, ...(threadId ? { threadId } : {}) });
     ctx.dispatchTui({ type: "close_overlay" });
     ctx.dispatchTui({ type: "scroll_bottom" });
@@ -318,7 +330,7 @@ async function executeSlashCommand(
     ctx: CommandContext,
     thread: Thread | undefined,
 ): Promise<CommandResult> {
-    const parsed = parseSlashCommand(rawInput);
+    const parsed = parseSlashCommand(rawInput, "tui");
     if (!parsed) return { ok: false, message: "Not a slash command" };
     if (!parsed.spec) return fail(ctx, `Unknown command: /${parsed.name}. Type /help.`);
 
@@ -839,8 +851,19 @@ export async function dispatchComposerSubmit(
     const trimmed = rawText.trim();
     if (!trimmed) return { ok: false, message: "Empty input" };
 
-    const activeThread = selectActiveThread(ctx.client.store.getState());
-    if (trimmed.startsWith("/")) return executeSlashCommand(trimmed, ctx, activeThread);
+    const state = ctx.client.store.getState();
+    const activeThread = selectActiveThread(state);
+    if (trimmed.startsWith("/")) {
+        const parsed = parseSlashCommand(trimmed, "tui");
+        const isSkillInvocation =
+            parsed !== undefined &&
+            !parsed.spec &&
+            (parsed.name.startsWith("skill:") ||
+                state.server.skills.some(
+                    (s) => s.userInvocable !== false && s.name.toLowerCase() === parsed.name,
+                ));
+        if (!isSkillInvocation) return executeSlashCommand(trimmed, ctx, activeThread);
+    }
     if (!activeThread)
         return fail(
             ctx,

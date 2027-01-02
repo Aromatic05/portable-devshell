@@ -2,8 +2,9 @@ import type { GlobalSettings, MemoryEntry } from "@portable-devshell/harness-con
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
-    useHarness,
-    useHarnessState,
+    shallowEqual,
+    useHarnessClient,
+    useHarnessSelector,
     useI18n,
     useRunAction,
     type SettingsTabId,
@@ -71,7 +72,6 @@ const SEARCH_INDEX: readonly [SettingsTabId, string, string][] = [
     ["general", "Appearance", "theme dark light auto system 外观 主题 深色 浅色 跟随系统"],
     ["general", "Default Permission Profile", "approval plan supervised ask auto 权限 审批 策略"],
     ["general", "Default DevShell Mode", "hybrid strict devshell execution mode 沙盒 模式"],
-    ["general", "Tool Discovery", "progressive eager tool_search 工具发现 渐进式"],
     ["general", "Keep Native Web Search in Strict Mode", "web search strict 原生 网页搜索"],
     ["general", "Programmatic Tool Calling (PTC Batch Mode)", "ptc batch 程序化 批处理"],
     ["general", "Default Git Worktree", "git worktree branch 工作树 分支"],
@@ -87,18 +87,14 @@ const SEARCH_INDEX: readonly [SettingsTabId, string, string][] = [
     ],
     ["general", "Handoff Min Tokens", "handoff min tokens cache 缓存 交接 最小"],
     ["general", "Default Cache TTL (minutes)", "cache ttl minutes expiry 缓存 有效期 过期"],
-    ["general", "Idle Compaction (minutes)", "idle compaction cache 空闲 压缩 缓存"],
     ["general", "Keep System Awake While Running", "keep awake power sleep 保持唤醒 休眠"],
     ["general", "Auto-Generate Thread Titles", "auto title instructions 标题 自动生成"],
     ["general", "Utility Text-Gen Driver", "textgen driver model 辅助文本 驱动 模型"],
     ["general", "Send Shortcut", "enter shortcut keybinding ctrl cmd 发送 快捷键"],
     ["general", "Follow-up while Running", "steer queue follow-up 插话 引导 排队"],
-    ["general", "Tool Call Visibility", "tool call visibility compact expanded minimal 工具调用"],
     ["general", "Chat Column Width", "chat column width comfortable wide full 对话栏 宽度"],
     ["general", "Diff Layout", "diff layout unified split whitespace wrap 差异 换行"],
     ["general", "Notifications", "desktop notification alert 桌面 通知 提醒"],
-    ["general", "Timestamp Format", "timestamp relative absolute 时间 格式"],
-    ["general", "Confirm before destructive actions", "confirm delete safety 二次确认 危险操作"],
     ["prompts", "Global Instructions", "system prompt instructions 提示词 全局 指令"],
     [
         "prompts",
@@ -120,6 +116,62 @@ const SEARCH_INDEX: readonly [SettingsTabId, string, string][] = [
     ["environments", "DevShell Instances", "instance worker host ssh local reverse 运行环境 实例"],
     ["projects", "Project Settings", "project scripts acl rules worktree 项目 权限 脚本"],
 ];
+
+function NumericSettingInput({
+    value,
+    min,
+    max,
+    step,
+    width = 92,
+    onCommit,
+}: {
+    readonly value: number;
+    readonly min: number;
+    readonly max?: number;
+    readonly step?: number;
+    readonly width?: number;
+    readonly onCommit: (next: number) => void;
+}) {
+    const [draft, setDraft] = useState(String(value));
+    useEffect(() => {
+        setDraft(String(value));
+    }, [value]);
+
+    const commit = () => {
+        const parsed = Number(draft.trim());
+        if (!draft.trim() || !Number.isFinite(parsed)) {
+            setDraft(String(value));
+            return;
+        }
+        const clamped = Math.round(
+            Math.max(min, max !== undefined ? Math.min(max, parsed) : parsed),
+        );
+        setDraft(String(clamped));
+        if (clamped !== value) onCommit(clamped);
+    };
+
+    return (
+        <Input
+            type="number"
+            min={min}
+            max={max}
+            step={step}
+            style={{ width }}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={commit}
+            onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                    e.preventDefault();
+                    commit();
+                } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    setDraft(String(value));
+                }
+            }}
+        />
+    );
+}
 
 interface SearchHit {
     readonly key: string;
@@ -167,8 +219,33 @@ export function SettingsModal({
     readonly initialTab?: SettingsTabId;
     readonly initialProjectId?: string;
 }) {
-    const { client, settingsIntent, resolvedTheme } = useHarness();
-    const state = useHarnessState();
+    const { client } = useHarnessClient();
+    const {
+        settings: s,
+        projectsMap,
+        driversMap,
+        permissionRules,
+        connectionState,
+        revision,
+        lastError,
+        settingsIntent,
+    } = useHarnessSelector(
+        (st) => ({
+            settings: st.server.settings,
+            projectsMap: st.server.projects,
+            driversMap: st.server.drivers,
+            permissionRules: st.server.permissionRules,
+            connectionState: st.server.connectionState,
+            revision: st.server.revision,
+            lastError: st.server.lastError,
+            settingsIntent: st.ui.settingsIntent as {
+                readonly tab?: SettingsTabId;
+                readonly projectId?: string;
+            },
+        }),
+        shallowEqual,
+    );
+    const resolvedTheme = resolveTheme(s.theme);
     const { locale, t, setLocale } = useI18n();
     const run = useRunAction();
     const searchWrapRef = useRef<HTMLDivElement | null>(null);
@@ -202,27 +279,22 @@ export function SettingsModal({
 
     const activeTab: SettingsTabId = settingsIntent.tab ?? initialTab ?? "general";
     const scopedProjectId = settingsIntent.projectId ?? initialProjectId ?? "";
-    const scopedProject = scopedProjectId ? state.server.projects[scopedProjectId] : undefined;
-    const s = state.server.settings;
+    const scopedProject = scopedProjectId ? projectsMap[scopedProjectId] : undefined;
     const projects = useMemo(
-        () => Object.values(state.server.projects).sort((a, b) => a.name.localeCompare(b.name)),
-        [state.server.projects],
+        () => Object.values(projectsMap).sort((a, b) => a.name.localeCompare(b.name)),
+        [projectsMap],
     );
-    const drivers = useMemo(() => Object.values(state.server.drivers), [state.server.drivers]);
+    const drivers = useMemo(() => Object.values(driversMap), [driversMap]);
 
     // Switching global nav tab clears project scope so All Projects tabs (Memory, General, etc.) never silently hide records
     const setTab = (tab: SettingsTabId, projectId = "") => {
-        if (projectId) setProject((p) => ({ ...p, subTab: "general" }));
+        if (projectId !== scopedProjectId) setProject(INITIAL_PROJECT_STATE);
+        else if (projectId) setProject((p) => ({ ...p, subTab: "general" }));
         if (ui.titleInstructionsOpen) patchUi({ titleInstructionsOpen: false });
         client.setSettingsIntent({ tab, ...(projectId ? { projectId } : {}) });
     };
-    const setScopedProject = (projectId: string) => {
-        if (projectId) setProject((p) => ({ ...p, subTab: "general" }));
-        client.setSettingsIntent({
-            tab: projectId ? "projects" : activeTab,
-            ...(projectId ? { projectId } : {}),
-        });
-    };
+    const setScopedProject = (projectId: string) =>
+        setTab(projectId ? "projects" : activeTab, projectId);
 
     const loadInstances = useCallback(async () => {
         patchUi({ loadingInstances: true });
@@ -270,7 +342,7 @@ export function SettingsModal({
         return () => window.removeEventListener("keydown", onKey);
     }, []);
 
-    const dirty = isProviderDirty(ui.provider, state.server.drivers);
+    const dirty = isProviderDirty(ui.provider, driversMap);
     const requestClose = () =>
         dirty && !ui.confirmDiscardClose ? patchUi({ confirmDiscardClose: true }) : onClose();
     const upd = (patch: Partial<GlobalSettings>) => void run(() => client.settings.update(patch));
@@ -330,7 +402,7 @@ export function SettingsModal({
         ["environments", t("Environments"), <GlobeIcon key="e" size={14} />, ui.instances.length],
     ];
     const scopedRuleCount = scopedProject
-        ? Object.values(state.server.permissionRules).filter(
+        ? Object.values(permissionRules).filter(
               (r) => r.scope === "project" && r.projectId === scopedProject.id,
           ).length
         : 0;
@@ -356,10 +428,9 @@ export function SettingsModal({
     const instBadge =
         locale === "zh" ? `${ui.instances.length} 个实例` : `${ui.instances.length} instances`;
     const connDot =
-        state.server.connectionState === "connected"
+        connectionState === "connected"
             ? "completed"
-            : state.server.connectionState === "reconnecting" ||
-                state.server.connectionState === "connecting"
+            : connectionState === "reconnecting" || connectionState === "connecting"
               ? "waiting"
               : "failed";
     const controlConnected = readyCount > 0;
@@ -406,16 +477,13 @@ export function SettingsModal({
             label={t(label)}
             description={t(desc)}
             control={
-                <Input
-                    type="number"
+                <NumericSettingInput
+                    value={(s[key] as number | undefined) ?? fallback}
                     min={min}
                     max={max}
                     step={opts?.step}
-                    style={{ width: opts?.width ?? 92 }}
-                    value={(s[key] as number | undefined) ?? fallback}
-                    onChange={(e) =>
-                        upd({ [key]: Math.max(min, Number(e.target.value) || fallback) })
-                    }
+                    width={opts?.width ?? 92}
+                    onCommit={(next) => upd({ [key]: next })}
                 />
             }
         />
@@ -890,32 +958,6 @@ export function SettingsModal({
                                                     />
                                                 }
                                             />
-                                            <SettingRow
-                                                label={t("Tool Discovery")}
-                                                description={t(
-                                                    "Progressive loads core tools and discovers additional tools via tool_search.",
-                                                )}
-                                                control={
-                                                    <Segmented
-                                                        value={s.toolDiscoveryMode ?? "progressive"}
-                                                        options={[
-                                                            {
-                                                                value: "progressive",
-                                                                label: t(
-                                                                    "Progressive + tool_search",
-                                                                ),
-                                                            },
-                                                            {
-                                                                value: "eager",
-                                                                label: t("Load all upfront"),
-                                                            },
-                                                        ]}
-                                                        onChange={(toolDiscoveryMode) =>
-                                                            upd({ toolDiscoveryMode })
-                                                        }
-                                                    />
-                                                }
-                                            />
                                             {sw(
                                                 "strictKeepWebSearch",
                                                 "Keep Native Web Search in Strict Mode",
@@ -965,14 +1007,6 @@ export function SettingsModal({
                                                 5,
                                                 1440,
                                                 60,
-                                            )}
-                                            {num(
-                                                "idleCompactionMinutes",
-                                                "Idle Compaction (minutes)",
-                                                "Compact idle sessions after this many minutes (0 disables).",
-                                                0,
-                                                1440,
-                                                0,
                                             )}
                                             {sw(
                                                 "keepAwake",
@@ -1111,34 +1145,6 @@ export function SettingsModal({
                                                 }
                                             />
                                             <SettingRow
-                                                label={t("Tool Call Visibility")}
-                                                description={t(
-                                                    "Control how verbose tool executions appear in the chat transcript.",
-                                                )}
-                                                control={
-                                                    <Segmented
-                                                        value={s.toolCallVisibility ?? "compact"}
-                                                        options={[
-                                                            {
-                                                                value: "compact",
-                                                                label: t("Compact"),
-                                                            },
-                                                            {
-                                                                value: "expanded",
-                                                                label: t("Expanded"),
-                                                            },
-                                                            {
-                                                                value: "minimal",
-                                                                label: t("Minimal"),
-                                                            },
-                                                        ]}
-                                                        onChange={(toolCallVisibility) =>
-                                                            upd({ toolCallVisibility })
-                                                        }
-                                                    />
-                                                }
-                                            />
-                                            <SettingRow
                                                 label={t("Chat Column Width")}
                                                 description={t(
                                                     "Maximum reading width of messages and transcript blocks.",
@@ -1193,40 +1199,10 @@ export function SettingsModal({
                                                 "Wrap long lines inside code blocks and diff views.",
                                                 true,
                                             )}
-                                            <SettingRow
-                                                label={t("Timestamp Format")}
-                                                description={t(
-                                                    "Clock display format for message and run timestamps.",
-                                                )}
-                                                control={
-                                                    <Segmented
-                                                        value={s.timestampFormat ?? "relative"}
-                                                        options={[
-                                                            {
-                                                                value: "relative",
-                                                                label: t("Relative"),
-                                                            },
-                                                            {
-                                                                value: "absolute",
-                                                                label: t("Absolute"),
-                                                            },
-                                                        ]}
-                                                        onChange={(timestampFormat) =>
-                                                            upd({ timestampFormat })
-                                                        }
-                                                    />
-                                                }
-                                            />
                                             {sw(
                                                 "desktopNotifications",
                                                 "Notifications",
                                                 "Alert when a background run finishes or needs your approval.",
-                                            )}
-                                            {sw(
-                                                "confirmDestructive",
-                                                "Confirm before destructive actions",
-                                                "Ask for confirmation before permanently deleting threads or projects.",
-                                                true,
                                             )}
                                         </SectionCard>
                                     </>
@@ -1270,7 +1246,17 @@ export function SettingsModal({
                                                     <Btn
                                                         size="xs"
                                                         onClick={() =>
-                                                            void run(() => client.sync.bootstrap())
+                                                            void run(async () => {
+                                                                if (
+                                                                    connectionState !== "connected"
+                                                                ) {
+                                                                    client.connect();
+                                                                    return;
+                                                                }
+                                                                await client.syncNow({
+                                                                    forceBootstrap: true,
+                                                                });
+                                                            }, t("Resynced"))
                                                         }
                                                     >
                                                         {t("Resync")}
@@ -1284,22 +1270,18 @@ export function SettingsModal({
                                                     <strong>{t("DevShell /rpc Transport")}</strong>
                                                     <Tag
                                                         variant={
-                                                            state.server.connectionState ===
-                                                            "connected"
+                                                            connectionState === "connected"
                                                                 ? "emerald"
                                                                 : "amber"
                                                         }
                                                     >
-                                                        {state.server.connectionState}
+                                                        {connectionState}
                                                     </Tag>
                                                 </span>
                                             </div>
                                             <div className={`${styles.muted} h-mono`} dir="ltr">
-                                                rev: {state.server.revision} · state:{" "}
-                                                {state.server.connectionState}
-                                                {state.server.lastError
-                                                    ? ` · ${state.server.lastError}`
-                                                    : ""}
+                                                rev: {revision} · state: {connectionState}
+                                                {lastError ? ` · ${lastError}` : ""}
                                             </div>
                                         </SectionCard>
 
@@ -1400,7 +1382,7 @@ export function SettingsModal({
                                             <div className={styles.projectsOverviewGrid}>
                                                 {projects.map((p) => {
                                                     const ruleCount = Object.values(
-                                                        state.server.permissionRules,
+                                                        permissionRules,
                                                     ).filter(
                                                         (r) =>
                                                             r.scope === "project" &&
