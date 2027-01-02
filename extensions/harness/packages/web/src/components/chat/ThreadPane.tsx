@@ -1,10 +1,11 @@
 import {
     selectPendingInteractionsForSession,
     selectPendingInteractionsForThread,
+    type ClientState,
 } from "@portable-devshell/harness-client-runtime";
 import { useMemo, useRef } from "react";
 
-import { useHarnessSelector } from "../../context/HarnessContext.js";
+import { shallowEqual, useHarnessSelector } from "../../context/HarnessContext.js";
 import styles from "../../styles/Chat.module.css";
 import { Composer } from "./Composer.js";
 import { FindBar } from "./FindBar.js";
@@ -47,16 +48,12 @@ export function ThreadPane({
 }: ThreadPaneProps) {
     const slice = useHarnessSelector(
         (s) => ({
-            state: s,
             pendingInteractions: s.server.pendingInteractions,
             threads: s.server.threads,
             hasPendingSwitch:
                 surface === "main" && Boolean(s.server.sessions[sessionId]?.pendingSwitch),
         }),
-        (a, b) =>
-            a.pendingInteractions === b.pendingInteractions &&
-            a.threads === b.threads &&
-            a.hasPendingSwitch === b.hasPendingSwitch,
+        shallowEqual,
     );
     const localScrollRef = useRef<HTMLDivElement | null>(null);
     const scrollRef = scrollContainerRef ?? localScrollRef;
@@ -64,16 +61,26 @@ export function ThreadPane({
     const effectivePaneId = paneId ?? (surface === "main" ? "main" : `${surface}:${threadId}`);
 
     const threadInteractions = useMemo(
-        () => selectPendingInteractionsForThread(slice.state, threadId),
-        [slice.state, threadId],
+        () =>
+            selectPendingInteractionsForThread(
+                { server: { pendingInteractions: slice.pendingInteractions } } as ClientState,
+                threadId,
+            ),
+        [slice.pendingInteractions, threadId],
     );
 
     const childPendingInteractions = useMemo(() => {
         if (surface !== "main") return [];
-        return selectPendingInteractionsForSession(slice.state, sessionId).filter(
-            (i) => i.threadId !== threadId,
-        );
-    }, [surface, slice.state, sessionId, threadId]);
+        return selectPendingInteractionsForSession(
+            {
+                server: {
+                    pendingInteractions: slice.pendingInteractions,
+                    threads: slice.threads,
+                },
+            } as ClientState,
+            sessionId,
+        ).filter((i) => i.threadId !== threadId);
+    }, [surface, slice.pendingInteractions, slice.threads, sessionId, threadId]);
 
     const hasDockBanners =
         threadInteractions.length > 0 ||

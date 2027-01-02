@@ -142,7 +142,6 @@
     /* Shared flex & text helpers */
     .h-row,
     .h-between,
-    .harness-row-between,
     .h-card-head,
     .h-setting-row,
     .h-switch-row {
@@ -151,7 +150,6 @@
         gap: 6px;
     }
     .h-between,
-    .harness-row-between,
     .h-card-head,
     .h-setting-row,
     .h-switch-row {
@@ -176,10 +174,6 @@
         white-space: nowrap;
         min-width: 0;
     }
-    .h-scroll {
-        overflow-y: auto;
-        min-height: 0;
-    }
     .h-mono {
         font-family: var(--font-mono);
     }
@@ -195,7 +189,6 @@
         font-size: 13.5px;
         font-weight: 600;
     }
-    .harness-icon-close,
     .h-icon-clear {
         display: inline-flex;
         align-items: center;
@@ -204,7 +197,6 @@
         color: var(--text-muted);
         border-radius: var(--radius-xs);
     }
-    .harness-icon-close:hover,
     .h-icon-clear:hover {
         background: var(--bg-hover);
         color: var(--text-primary);
@@ -543,8 +535,7 @@
     }
 
     /* Badges, Dots, Monograms, Spinner */
-    .h-badge,
-    .h-pill {
+    .h-badge {
         display: inline-flex;
         align-items: center;
         gap: 4px;

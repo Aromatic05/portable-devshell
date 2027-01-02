@@ -20,10 +20,14 @@ import {
     asNumber,
     asString,
     isRecord,
+    attachLineSplitter,
+    killProcessGroup,
     loadImageBase64,
+    type ManagedProcess,
     normalizePlanSteps,
     pickNumber,
     pickString,
+    spawnProcessGroup,
     toJsonValue,
 } from "@portable-devshell/harness-driver-core";
 
@@ -781,6 +785,72 @@ export function extractXmlTaskNotifications(text: string): Array<{
         toolUseId: tag(m[1] ?? "", "tool-use-id"),
         status: tag(m[1] ?? "", "status"),
     }));
+}
+
+export interface ClaudeProbeOptions<T> {
+    readonly command: string;
+    readonly env: Record<string, string | undefined>;
+    readonly cwd?: string;
+    readonly extraArgs?: readonly string[];
+    readonly initRequestId: string;
+    readonly model?: string;
+    readonly timeoutMs?: number;
+    readonly signal?: AbortSignal;
+    readonly fallback: T;
+    readonly onTimeout?: () => T;
+    readonly onEvent: (
+        ev: ParsedClaudeEvent,
+        ctx: { readonly child: ManagedProcess; readonly finish: (result: T) => void },
+    ) => void;
+}
+
+export async function runClaudeProbe<T>(opts: ClaudeProbeOptions<T>): Promise<T> {
+    const timeoutResult = () => (opts.onTimeout ? opts.onTimeout() : opts.fallback);
+    if (opts.signal?.aborted) return timeoutResult();
+    const managed = await hasClaudeManagedMcpConfig();
+    const child = spawnProcessGroup({
+        command: opts.command,
+        args: [
+            ...PROBE_ARGS,
+            ...(opts.extraArgs ?? []),
+            ...(managed ? [] : ["--strict-mcp-config"]),
+        ],
+        ...(opts.cwd ? { cwd: opts.cwd } : {}),
+        env: buildProbeEnv(opts.env),
+    });
+    return new Promise<T>((resolve) => {
+        let settled = false;
+        const finish = (res: T) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            opts.signal?.removeEventListener("abort", onAbort);
+            void killProcessGroup(child);
+            resolve(res);
+        };
+        const onAbort = () => finish(timeoutResult());
+        const timer = setTimeout(onAbort, opts.timeoutMs ?? 15_000);
+        timer.unref?.();
+        opts.signal?.addEventListener("abort", onAbort, { once: true });
+
+        const splitter = attachLineSplitter(child.stdout, (line) => {
+            if (settled) return;
+            const ev = parseClaudeStreamLine(line, opts.model);
+            if (ev) opts.onEvent(ev, { child, finish });
+        });
+        child.once("error", () => finish(opts.fallback));
+        child.once("close", () => {
+            splitter.flush();
+            finish(opts.fallback);
+        });
+        try {
+            child.stdin.write(
+                formatClaudeControlRequest(opts.initRequestId, { subtype: "initialize" }),
+            );
+        } catch {
+            finish(opts.fallback);
+        }
+    });
 }
 
 export const isFailedTaskStatus = (status?: string): boolean =>

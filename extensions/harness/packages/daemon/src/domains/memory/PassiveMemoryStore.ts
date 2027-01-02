@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 
 import { compactObject } from "@portable-devshell/harness-contracts";
 
-import { clampLimit, colStr, type Store } from "../../base/index.js";
+import { clampLimit, colStr, escapeLike, type Store } from "../../base/index.js";
 import type { MemoryStore } from "./MemoryStore.js";
 
 export type PassiveTopicStatus = "ongoing" | "resolved" | "archived" | "merged";
@@ -131,10 +131,6 @@ function extractItemText(payloadJson: string): string {
 
 function stableId(prefix: string, seed: string): string {
     return `${prefix}_${createHash("sha256").update(seed).digest("hex").slice(0, 12)}`;
-}
-
-function escapeLike(input: string): string {
-    return input.replace(/[%_\\]/gu, (m) => `\\${m}`);
 }
 
 export class PassiveMemoryStore {

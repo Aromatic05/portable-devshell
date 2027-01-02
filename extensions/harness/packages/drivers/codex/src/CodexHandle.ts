@@ -7,12 +7,15 @@ import type {
     TokenUsage,
 } from "@portable-devshell/harness-contracts";
 import {
+    appendStderrTail,
     asString,
     attachStderrTail,
+    buildErrorTurnOutcome,
+    composeTurnPrompt,
     DriverError,
     isRecord,
-    normalizeDriverError,
     normalizePlanSteps,
+    parseElicitationQuestions,
     pickString,
     raceInteraction,
     spawnProcessGroup,
@@ -132,9 +135,7 @@ export class CodexHandle implements HarnessHandle {
                 this.finishTurn(turn, "aborted");
                 return;
             }
-            const stderr = this.getStderrTail().trim();
-            const detail = stderr ? `${reason.message}: ${stderr.slice(-500)}` : reason.message;
-            this.finishTurn(turn, "failed", detail);
+            this.finishTurn(turn, "failed", appendStderrTail(reason.message, this.getStderrTail()));
         });
     }
 
@@ -257,12 +258,9 @@ export class CodexHandle implements HarnessHandle {
             };
             this.activeTurn = turn;
 
-            // P2-7: respect per-turn input.systemInstructions when provided
-            const parts: string[] = [];
-            if (input.systemInstructions?.trim()) parts.push(input.systemInstructions.trim());
-            if (input.turnContext?.trim()) parts.push(input.turnContext.trim());
-            if (input.handoff?.summary) parts.push(`[Context Handoff]\n${input.handoff.summary}`);
-            parts.push(input.prompt);
+            const promptText = composeTurnPrompt(input, {
+                staticSystemInstructions: this.options.systemInstructions,
+            });
 
             const policy = mapApprovalProfile(this.approvalProfile, this.options.executionMode);
             const effModel = this.model ?? this.resolvedThreadModel;
@@ -284,10 +282,7 @@ export class CodexHandle implements HarnessHandle {
                     "turn/start",
                     {
                         threadId: this.externalSessionId,
-                        input: buildCodexInputBlocks(
-                            parts.filter(Boolean).join("\n\n"),
-                            input.attachments,
-                        ),
+                        input: buildCodexInputBlocks(promptText, input.attachments),
                         summary: "auto",
                         approvalPolicy: policy.approvalPolicy,
                         sandboxPolicy: policy.sandboxPolicy,
@@ -305,15 +300,14 @@ export class CodexHandle implements HarnessHandle {
                         if (abortCtrl.signal.aborted && !turn.settled) void this.interrupt();
                     },
                     (err: unknown) => {
-                        const norm = normalizeDriverError(err);
-                        const aborted =
-                            abortCtrl.signal.aborted ||
-                            signal.aborted ||
-                            norm.code === "driver.aborted";
+                        const outcome = buildErrorTurnOutcome(err, {
+                            aborted: abortCtrl.signal.aborted || signal.aborted,
+                        });
                         this.finishTurn(
                             turn,
-                            aborted ? "aborted" : "failed",
-                            aborted ? undefined : norm.message,
+                            outcome.status,
+                            outcome.error,
+                            outcome.usageLimitResetAt,
                         );
                     },
                 );
@@ -870,31 +864,10 @@ export class CodexHandle implements HarnessHandle {
             return reply("accept", {});
 
         if (formProps) {
-            const baseMsg = asString(payload.message) ?? "Provide input";
-            const questions = Object.entries(formProps)
-                .filter(([, v]) => isRecord(v))
-                .map(([key, rawProp]) => {
-                    const prop = rawProp as Record<string, unknown>;
-                    const rawEnum = Array.isArray(prop.enum) ? prop.enum : undefined;
-                    return {
-                        id: key,
-                        ...(asString(prop.title) ? { header: asString(prop.title) } : {}),
-                        question: asString(prop.description) ?? asString(prop.title) ?? baseMsg,
-                        ...(rawEnum?.length
-                            ? {
-                                  options: rawEnum.map((v) => ({
-                                      label: String(v),
-                                      value: String(v),
-                                  })),
-                              }
-                            : {}),
-                        multiSelect: prop.type === "array",
-                        allowFreeText: true,
-                    };
-                });
+            const { title, questions } = parseElicitationQuestions(payload);
             const res = await raceInteraction(
                 turn.sink.requestInteraction,
-                { kind: "question", title: baseMsg, questions },
+                { kind: "question", title, questions },
                 turn.abortCtrl.signal,
             );
             if (!res || res.decision === "deny") return reply("cancel");

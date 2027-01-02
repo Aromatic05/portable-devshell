@@ -775,20 +775,13 @@ function UiRenderInner({ title, spec }: UiRenderViewProps) {
             {!raw.root && !raw.nodes && (asStr(raw.kind) || asStr(raw.type))
                 ? renderNode(raw, ctx, "self")
                 : null}
-            {asStr(raw.svg) && (
-                <div
-                    style={{ overflowX: "auto" }}
-                    dangerouslySetInnerHTML={{ __html: sanitizeHtml(asStr(raw.svg)!, true) }}
-                />
-            )}
-            {asStr(raw.html) && (
-                <iframe
-                    title={headerTitle ?? "Rendered HTML"}
-                    sandbox="allow-scripts"
-                    srcDoc={asStr(raw.html)!}
-                    className={styles.uiIframe}
-                />
-            )}
+            {asStr(raw.svg) && renderNode({ kind: "svg", svg: raw.svg }, ctx, "svg")}
+            {asStr(raw.html) &&
+                renderNode(
+                    { kind: "html", html: raw.html, title: headerTitle ?? "Rendered HTML" },
+                    ctx,
+                    "html",
+                )}
         </div>
     );
 }

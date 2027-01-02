@@ -413,36 +413,46 @@ export function ModelPickerPopover({
 
     const openProviders = () => (onClose(), openSettings("providers"));
 
-    const renderRailBtn = (drv: DriverInstanceConfig, unavail: boolean) => {
-        const locked =
-            !allowCrossDriver && Boolean(driverInstanceId) && drv.id !== driverInstanceId;
-        const active = !q && st.activeCol === drv.id;
-        const dotCls = !drv.enabled
+    const renderRailBtn = (drv: DriverInstanceConfig | null, unavail = false) => {
+        const colId = drv?.id ?? FAVORITES_COL;
+        const locked = isCrossDriverLocked && (!drv || drv.id !== driverInstanceId);
+        const active = !q && st.activeCol === colId;
+        const dotCls = !drv?.enabled
             ? styles.mpStatusDisabled
             : drv.available === false
               ? styles.mpStatusError
               : styles.mpStatusReady;
         return (
             <button
-                key={drv.id}
+                key={colId}
                 type="button"
                 role="tab"
                 disabled={locked}
                 aria-selected={active}
-                aria-label={unavail ? `${drv.name} (unavailable)` : drv.name}
+                aria-label={
+                    drv ? (unavail ? `${drv.name} (unavailable)` : drv.name) : t("Favorites")
+                }
                 title={
                     locked
                         ? (crossDriverHint ??
                           t("Cross-driver switching is only available on the main thread"))
-                        : unavail
-                          ? `${drv.name} — ${unavailReason(drv)}`
-                          : drv.name
+                        : drv
+                          ? unavail
+                              ? `${drv.name} — ${unavailReason(drv)}`
+                              : drv.name
+                          : t("Favorites")
                 }
                 className={`${styles.mpRailBtn}${unavail || locked ? ` ${styles.mpRailBtnDisabled}` : ""}${active ? ` ${styles.mpRailBtnActive}` : ""}`}
-                onClick={() => patch({ activeCol: drv.id, query: "", focusCol: "models" })}
+                onClick={() => patch({ activeCol: colId, query: "", focusCol: "models" })}
             >
-                <Ic.ProviderGlyph driver={drv.kind} driverConfig={drv} size={16} />
-                <span className={`${styles.mpStatusDot} ${dotCls}`} aria-hidden="true" />
+                {drv ? (
+                    <>
+                        <Ic.ProviderGlyph driver={drv.kind} driverConfig={drv} size={16} />
+                        <span className={`${styles.mpStatusDot} ${dotCls}`} aria-hidden="true" />
+                    </>
+                ) : (
+                    <Ic.StarIcon size={15} filled={active} />
+                )}
             </button>
         );
     };
@@ -466,25 +476,7 @@ export function ModelPickerPopover({
         >
             <div className={styles.mpBody}>
                 <div className={styles.mpRail} role="tablist" aria-label={t("Agent providers")}>
-                    <button
-                        type="button"
-                        role="tab"
-                        disabled={isCrossDriverLocked}
-                        aria-selected={!q && st.activeCol === FAVORITES_COL}
-                        aria-label={t("Favorites")}
-                        title={
-                            isCrossDriverLocked
-                                ? (crossDriverHint ??
-                                  t("Cross-driver switching is only available on the main thread"))
-                                : t("Favorites")
-                        }
-                        className={`${styles.mpRailBtn}${isCrossDriverLocked ? ` ${styles.mpRailBtnDisabled}` : ""}${!q && st.activeCol === FAVORITES_COL ? ` ${styles.mpRailBtnActive}` : ""}`}
-                        onClick={() =>
-                            patch({ activeCol: FAVORITES_COL, query: "", focusCol: "models" })
-                        }
-                    >
-                        <Ic.StarIcon size={15} filled={!q && st.activeCol === FAVORITES_COL} />
-                    </button>
+                    {renderRailBtn(null)}
                     <div className={styles.mpRailDivider} />
                     <div className={styles.mpRailProviders}>
                         {readyDrivers.map((d) => renderRailBtn(d, false))}

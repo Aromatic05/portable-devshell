@@ -5,7 +5,7 @@ import type {
 } from "@portable-devshell/harness-contracts";
 import { useCallback, useEffect, useState } from "react";
 
-import { useHarness, useI18n, useRunAction } from "../../context/HarnessContext.js";
+import { useHarnessClient, useI18n, useRunAction } from "../../context/HarnessContext.js";
 import shell from "../../styles/Shell.module.css";
 import { PlusIcon, RefreshIcon, TrashIcon } from "../ui/Icons.js";
 import {
@@ -18,6 +18,7 @@ import {
     Tag,
     Textarea,
 } from "../ui/Primitives.js";
+import { useSeqAsync } from "./useChannelState.js";
 
 export function BotTriggersPanel({
     sessionId,
@@ -26,106 +27,87 @@ export function BotTriggersPanel({
     readonly sessionId: string;
     readonly bindings: readonly ChannelBinding[];
 }) {
-    const { client } = useHarness();
+    const { client } = useHarnessClient();
     const { t } = useI18n();
     const run = useRunAction();
 
-    const [triggers, setTriggers] = useState<readonly TriggerRecord[]>([]);
-    const [loading, setLoading] = useState(false);
     const [creating, setCreating] = useState(false);
-    const [name, setName] = useState("");
-    const [kind, setKind] = useState<TriggerKind>("cron");
-    const [cronExpr, setCronExpr] = useState("0 9 * * *");
-    const [intervalMin, setIntervalMin] = useState("60");
-    const [atIso, setAtIso] = useState("");
-    const [bindingId, setBindingId] = useState(bindings[0]?.id ?? "");
-    const [prompt, setPrompt] = useState("");
-    const [isolated, setIsolated] = useState(true);
-    const [silentWhenOk, setSilentWhenOk] = useState(false);
+    const [form, setForm] = useState({
+        name: "",
+        kind: "cron" as TriggerKind,
+        cronExpr: "0 9 * * *",
+        intervalMin: "60",
+        atIso: "",
+        bindingId: bindings[0]?.id ?? "",
+        prompt: "",
+        isolated: true,
+        silentWhenOk: false,
+    });
+    const set = (patch: Partial<typeof form>) => setForm((prev) => ({ ...prev, ...patch }));
 
-    const load = useCallback(async () => {
-        setLoading(true);
-        try {
-            const list = await client.automation.listTriggers({ sessionId });
-            setTriggers(list);
-        } finally {
-            setLoading(false);
-        }
-    }, [client, sessionId]);
+    const loadTriggers = useCallback(
+        () => client.automation.listTriggers({ sessionId }).catch(() => [] as TriggerRecord[]),
+        [client, sessionId],
+    );
+    const {
+        data: triggers,
+        loading,
+        reload: load,
+    } = useSeqAsync<readonly TriggerRecord[]>(loadTriggers, []);
 
     useEffect(() => {
-        void load();
-    }, [load]);
-
-    useEffect(() => {
-        setBindingId((prev) =>
-            prev && bindings.some((b) => b.id === prev) ? prev : (bindings[0]?.id ?? ""),
-        );
+        setForm((prev) => ({
+            ...prev,
+            bindingId:
+                prev.bindingId && bindings.some((b) => b.id === prev.bindingId)
+                    ? prev.bindingId
+                    : (bindings[0]?.id ?? ""),
+        }));
     }, [sessionId, bindings]);
 
-    const parsedIntervalMin = Number(intervalMin.trim());
+    const parsedIntervalMin = Number(form.intervalMin.trim());
     const canSubmit =
-        Boolean(name.trim() && prompt.trim()) &&
-        (kind !== "cron" || Boolean(cronExpr.trim())) &&
-        (kind !== "interval" || (Number.isFinite(parsedIntervalMin) && parsedIntervalMin >= 1)) &&
-        (kind !== "at" || (Boolean(atIso.trim()) && Number.isFinite(Date.parse(atIso.trim()))));
+        Boolean(form.name.trim() && form.prompt.trim()) &&
+        (form.kind !== "cron" || Boolean(form.cronExpr.trim())) &&
+        (form.kind !== "interval" ||
+            (Number.isFinite(parsedIntervalMin) && parsedIntervalMin >= 1)) &&
+        (form.kind !== "at" ||
+            (Boolean(form.atIso.trim()) && Number.isFinite(Date.parse(form.atIso.trim()))));
 
     const handleCreate = () => {
         if (!canSubmit) return;
         void run(async () => {
             const intervalMs =
-                kind === "interval"
+                form.kind === "interval"
                     ? Math.max(60_000, Math.floor(parsedIntervalMin * 60_000))
                     : undefined;
             await client.automation.createTrigger({
                 sessionId,
-                name: name.trim(),
-                kind,
-                prompt: prompt.trim(),
-                ...(kind === "cron" ? { cronExpression: cronExpr.trim() } : {}),
-                ...(kind === "interval" && intervalMs ? { intervalMs } : {}),
-                ...(kind === "at" && atIso.trim()
-                    ? { at: new Date(atIso.trim()).toISOString(), once: true }
+                name: form.name.trim(),
+                kind: form.kind,
+                prompt: form.prompt.trim(),
+                ...(form.kind === "cron" ? { cronExpression: form.cronExpr.trim() } : {}),
+                ...(form.kind === "interval" && intervalMs ? { intervalMs } : {}),
+                ...(form.kind === "at" && form.atIso.trim()
+                    ? { at: new Date(form.atIso.trim()).toISOString(), once: true }
                     : {}),
-                ...(bindingId ? { bindingId } : {}),
-                isolated,
-                silentWhenOk,
+                ...(form.bindingId ? { bindingId: form.bindingId } : {}),
+                isolated: form.isolated,
+                silentWhenOk: form.silentWhenOk,
                 enabled: true,
             });
-            setName("");
-            setPrompt("");
+            set({ name: "", prompt: "" });
             setCreating(false);
             await load();
         }, t("Trigger created"));
     };
 
-    const toggleEnabled = (tr: TriggerRecord, enabled: boolean) => {
-        void run(async () => {
-            await client.automation.updateTrigger({ triggerId: tr.id, enabled });
-            await load();
-        });
-    };
-
-    const fireNow = (triggerId: string) => {
-        void run(async () => {
-            await client.automation.fireTrigger({ triggerId });
-            await load();
-        }, t("Trigger fired"));
-    };
-
-    const remove = (triggerId: string) => {
-        void run(async () => {
-            await client.automation.deleteTrigger({ triggerId });
-            await load();
-        }, t("Trigger deleted"));
-    };
-
     return (
         <div className={shell.botsDetailSection} data-testid="bot-triggers-panel">
             <div className={shell.botsInlineRow}>
-                <span className={shell.botsSectionLabel}>
-                    {`${t("Scheduled Triggers")} (${triggers.length})`}
-                </span>
+                <span
+                    className={shell.botsSectionLabel}
+                >{`${t("Scheduled Triggers")} (${triggers.length})`}</span>
                 <div className={shell.botsFlatRight}>
                     <Btn
                         variant="ghost"
@@ -152,56 +134,56 @@ export function BotTriggersPanel({
                     <div className={shell.botsFormGrid}>
                         <Field label={t("Trigger Name")}>
                             <Input
-                                value={name}
+                                value={form.name}
                                 placeholder={t("e.g. Daily Morning Brief")}
-                                onChange={(e) => setName(e.target.value)}
+                                onChange={(e) => set({ name: e.target.value })}
                             />
                         </Field>
                         <Field label={t("Trigger Kind")}>
                             <SelectMenu
-                                value={kind}
+                                value={form.kind}
                                 options={[
                                     { value: "cron", label: t("Cron Schedule") },
                                     { value: "interval", label: t("Fixed Interval") },
                                     { value: "at", label: t("One-Shot Time") },
                                 ]}
-                                onChange={(v) => setKind(v as TriggerKind)}
+                                onChange={(v) => set({ kind: v as TriggerKind })}
                             />
                         </Field>
-                        {kind === "cron" && (
+                        {form.kind === "cron" && (
                             <Field label={t("Cron Expression")}>
                                 <Input
                                     dir="ltr"
-                                    value={cronExpr}
+                                    value={form.cronExpr}
                                     placeholder="0 9 * * *"
-                                    onChange={(e) => setCronExpr(e.target.value)}
+                                    onChange={(e) => set({ cronExpr: e.target.value })}
                                 />
                             </Field>
                         )}
-                        {kind === "interval" && (
+                        {form.kind === "interval" && (
                             <Field label={t("Interval (minutes)")}>
                                 <Input
                                     dir="ltr"
-                                    value={intervalMin}
+                                    value={form.intervalMin}
                                     placeholder="60"
-                                    onChange={(e) => setIntervalMin(e.target.value)}
+                                    onChange={(e) => set({ intervalMin: e.target.value })}
                                 />
                             </Field>
                         )}
-                        {kind === "at" && (
+                        {form.kind === "at" && (
                             <Field label={t("Run At (ISO or local time)")}>
                                 <Input
                                     dir="ltr"
                                     type="datetime-local"
-                                    value={atIso}
-                                    onChange={(e) => setAtIso(e.target.value)}
+                                    value={form.atIso}
+                                    onChange={(e) => set({ atIso: e.target.value })}
                                 />
                             </Field>
                         )}
                         {bindings.length > 0 && (
                             <Field label={t("Target Channel Binding")}>
                                 <SelectMenu
-                                    value={bindingId}
+                                    value={form.bindingId}
                                     options={[
                                         { value: "", label: t("Session default") },
                                         ...bindings.map((b) => ({
@@ -209,7 +191,7 @@ export function BotTriggersPanel({
                                             label: b.label || b.externalChatId,
                                         })),
                                     ]}
-                                    onChange={(v) => setBindingId(v)}
+                                    onChange={(bindingId) => set({ bindingId })}
                                 />
                             </Field>
                         )}
@@ -217,21 +199,21 @@ export function BotTriggersPanel({
                     <Field label={t("Prompt / Task Instruction")}>
                         <Textarea
                             rows={2}
-                            value={prompt}
+                            value={form.prompt}
                             placeholder={t("What should the bot check or send when triggered?")}
-                            onChange={(e) => setPrompt(e.target.value)}
+                            onChange={(e) => set({ prompt: e.target.value })}
                         />
                     </Field>
                     <div className={shell.botsInlineRow}>
                         <Switch
-                            checked={isolated}
+                            checked={form.isolated}
                             label={t("Run in isolated thread")}
-                            onChange={setIsolated}
+                            onChange={(isolated) => set({ isolated })}
                         />
                         <Switch
-                            checked={silentWhenOk}
+                            checked={form.silentWhenOk}
                             label={t("Silent when nothing to report")}
-                            onChange={setSilentWhenOk}
+                            onChange={(silentWhenOk) => set({ silentWhenOk })}
                         />
                         <Btn
                             variant="primary"
@@ -273,9 +255,28 @@ export function BotTriggersPanel({
                             <div className={shell.botsFlatRight}>
                                 <Switch
                                     checked={tr.enabled}
-                                    onChange={(v) => toggleEnabled(tr, v)}
+                                    onChange={(enabled) =>
+                                        void run(async () => {
+                                            await client.automation.updateTrigger({
+                                                triggerId: tr.id,
+                                                enabled,
+                                            });
+                                            await load();
+                                        })
+                                    }
                                 />
-                                <Btn variant="ghost" size="xs" onClick={() => fireNow(tr.id)}>
+                                <Btn
+                                    variant="ghost"
+                                    size="xs"
+                                    onClick={() =>
+                                        void run(async () => {
+                                            await client.automation.fireTrigger({
+                                                triggerId: tr.id,
+                                            });
+                                            await load();
+                                        }, t("Trigger fired"))
+                                    }
+                                >
                                     {t("Run Now")}
                                 </Btn>
                                 <ConfirmButton
@@ -283,7 +284,14 @@ export function BotTriggersPanel({
                                     size="xs"
                                     variant="ghost"
                                     icon={<TrashIcon size={12} />}
-                                    onConfirm={() => remove(tr.id)}
+                                    onConfirm={() =>
+                                        void run(async () => {
+                                            await client.automation.deleteTrigger({
+                                                triggerId: tr.id,
+                                            });
+                                            await load();
+                                        }, t("Trigger deleted"))
+                                    }
                                 />
                             </div>
                         </div>

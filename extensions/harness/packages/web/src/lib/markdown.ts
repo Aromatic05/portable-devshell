@@ -46,6 +46,8 @@ const HLJS_LOADERS: Readonly<Record<string, () => Promise<{ readonly default: La
 const HLJS_ALIASES: Readonly<Record<string, string>> = {
     ts: "typescript",
     tsx: "typescript",
+    mts: "typescript",
+    cts: "typescript",
     js: "javascript",
     jsx: "javascript",
     mjs: "javascript",
@@ -96,6 +98,15 @@ function resolveHljsLang(lang?: string): string {
     return clean ? (Object.hasOwn(HLJS_ALIASES, clean) ? HLJS_ALIASES[clean]! : clean) : "";
 }
 
+export function guessLanguageFromPath(path: string): string | undefined {
+    const leaf = path.replace(/\\/gu, "/").split("/").pop()?.toLowerCase() ?? "";
+    if (leaf === "dockerfile" || leaf === "makefile") return leaf;
+    const dot = leaf.lastIndexOf(".");
+    if (dot <= 0) return undefined;
+    const canonical = resolveHljsLang(leaf.slice(dot + 1));
+    return canonical && Object.hasOwn(HLJS_LOADERS, canonical) ? canonical : undefined;
+}
+
 export function isHljsLanguagePending(lang?: string): boolean {
     const canonical = resolveHljsLang(lang);
     return Boolean(
@@ -123,10 +134,20 @@ function requestHljsLanguage(canonical: string): void {
 
 let lastMermaidTheme: ResolvedTheme | undefined;
 let mermaidSeq = 0;
-let mathNonceSeq = 0;
-let activeMathNonce = 0;
+let activeMathNonce = "";
 let loadedKatex: KatexModule | null = null;
 let katexLoadPromise: Promise<KatexModule> | null = null;
+
+function generateMathNonce(): string {
+    if (typeof globalThis.crypto?.getRandomValues === "function") {
+        const bytes = new Uint8Array(12);
+        globalThis.crypto.getRandomValues(bytes);
+        let hex = "";
+        for (const b of bytes) hex += b.toString(16).padStart(2, "0");
+        return hex;
+    }
+    return `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
 
 export const isKatexLoaded = (): boolean => loadedKatex !== null;
 
@@ -403,8 +424,9 @@ SHARED_MARKED.use({
 });
 
 export function renderMarkdownToHtml(source: string, copyLabel = "Copy"): RenderedMarkdownResult {
-    const cacheable = source.length <= CACHE_MAX_SOURCE_CHARS;
-    const cacheKey = cacheable ? `${copyLabel}\0${loadedKatex ? "k1" : "k0"}\0${source}` : "";
+    const safeSource = source.replace(/[\uE000\uE001]/gu, "");
+    const cacheable = safeSource.length <= CACHE_MAX_SOURCE_CHARS;
+    const cacheKey = cacheable ? `${copyLabel}\0${loadedKatex ? "k1" : "k0"}\0${safeSource}` : "";
     if (cacheable) {
         const hit = cacheGet(markdownCache, cacheKey);
         if (hit !== undefined) return hit;
@@ -419,12 +441,12 @@ export function renderMarkdownToHtml(source: string, copyLabel = "Copy"): Render
     activeMermaidBlocks = mermaidBlocks;
     activeMathSlots = mathSlots;
     activeCopyLabel = copyLabel;
-    activeMathNonce = ++mathNonceSeq;
+    activeMathNonce = generateMathNonce();
     activeHasPendingHighlight = false;
     let html: string;
     let hasPendingHighlight = false;
     try {
-        html = sanitizeHtml(SHARED_MARKED.parse(source, { async: false }), false);
+        html = sanitizeHtml(SHARED_MARKED.parse(safeSource, { async: false }), false);
         hasPendingHighlight = activeHasPendingHighlight;
     } finally {
         activeMermaidBlocks = prevBlocks;

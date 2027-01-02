@@ -1,51 +1,33 @@
 package com.portabledevshell.android.ui.screens
 
-import android.annotation.SuppressLint
-import android.app.Activity
-import android.app.DownloadManager
 import android.content.ContentValues
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
-import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.Message
 import android.provider.MediaStore
 import android.util.Base64
-import android.util.Log
 import android.view.View
-import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
-import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
-import android.webkit.ValueCallback
-import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.Keep
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -57,10 +39,8 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -85,11 +65,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
-import com.portabledevshell.android.BuildConfig
 import com.portabledevshell.android.bridge.MobilePairUri
 import com.portabledevshell.android.ui.AppDestination
 import com.portabledevshell.android.ui.AppViewModel
-import com.portabledevshell.android.ui.components.CardCorner
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -102,12 +80,6 @@ private const val MAX_BLOB_DOWNLOAD_BYTES = 50 * 1024 * 1024
 private const val MAX_BLOB_BASE64_CHARS = (MAX_BLOB_DOWNLOAD_BYTES / 3 + 2) * 4
 
 private data class PendingBlobDownload(val fileName: String, val mimeType: String)
-
-private fun openExternalUrl(ctx: Context, url: String) {
-    if (url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)) {
-        runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-    }
-}
 
 @Keep
 private class HarnessBlobDownloadBridge(
@@ -197,7 +169,6 @@ private fun saveBlobToDownloads(context: Context, bytes: ByteArray, fileName: St
  * - Strictly isolated from Control's `WebControlBridge`: NEVER registers `__devshellAndroid`
  *   and NEVER calls `webBridge.attachWebView(...)`.
  */
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun HarnessScreen(
     viewModel: AppViewModel,
@@ -224,25 +195,7 @@ fun HarnessScreen(
     var webLoadError by remember { mutableStateOf<String?>(null) }
     var loadedKey by remember { mutableStateOf<Pair<String, Long>?>(null) }
     var clearHistoryOnNextFinish by remember { mutableStateOf(false) }
-    var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
-
-    val fileChooserLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        val uris = if (result.resultCode == Activity.RESULT_OK) {
-            val data = result.data
-            val clip = data?.clipData
-            when {
-                clip != null && clip.itemCount > 0 -> Array(clip.itemCount) { clip.getItemAt(it).uri }
-                data?.data != null -> arrayOf(data.data!!)
-                else -> null
-            }
-        } else {
-            null
-        }
-        pendingFileCallback?.onReceiveValue(uris)
-        pendingFileCallback = null
-    }
+    val fileChooser = rememberWebViewFileChooser()
 
     LaunchedEffect(visible) {
         if (!visible) {
@@ -265,8 +218,7 @@ fun HarnessScreen(
     DisposableEffect(Unit) {
         onDispose {
             pendingBlobDownloads.clear()
-            pendingFileCallback?.onReceiveValue(null)
-            pendingFileCallback = null
+            fileChooser.cancelPending()
             webViewRef?.destroy()
             webViewRef = null
         }
@@ -317,115 +269,54 @@ fun HarnessScreen(
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
-                    if (BuildConfig.DEBUG) {
-                        WebView.setWebContentsDebuggingEnabled(true)
-                    }
-                    WebView(ctx).apply {
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                        )
-                        setBackgroundColor(bgArgb)
-                        visibility = if (visible && baseHarnessUrl != null && webLoadError == null) {
-                            View.VISIBLE
-                        } else {
-                            View.INVISIBLE
-                        }
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                        settings.useWideViewPort = true
-                        settings.loadWithOverviewMode = true
-                        settings.setSupportZoom(false)
-                        settings.builtInZoomControls = false
-                        settings.displayZoomControls = false
-                        settings.setSupportMultipleWindows(true)
-                        settings.javaScriptCanOpenWindowsAutomatically = true
-
-                        val cm = CookieManager.getInstance()
-                        cm.setAcceptCookie(true)
-                        cm.setAcceptThirdPartyCookies(this, false)
-
+                    createDevShellWebView(
+                        context = ctx,
+                        bgArgb = bgArgb,
+                        initialVisible = visible && baseHarnessUrl != null && webLoadError == null,
+                        supportMultipleWindows = true,
+                    ) {
                         addJavascriptInterface(
                             HarnessBlobDownloadBridge(ctx.applicationContext, pendingBlobDownloads, coroutineScope),
                             "__harnessBlobDownload",
                         )
 
-                        setDownloadListener { downloadUrl, userAgent, contentDisposition, mimeType, _ ->
-                            if (downloadUrl.startsWith("blob:", ignoreCase = true)) {
-                                val boundOrigin = MobilePairUri.extractOrigin(viewModel.savedControlUrl.value)
-                                if (boundOrigin == null || MobilePairUri.extractOrigin(downloadUrl.substring(5)) != boundOrigin) {
-                                    return@setDownloadListener
-                                }
-                                val cleanMime = mimeType?.substringBefore(';')?.trim().orEmpty()
-                                    .ifBlank { "application/octet-stream" }
-                                val guessedName = sanitizeDownloadFileName(
-                                    URLUtil.guessFileName(downloadUrl, contentDisposition, cleanMime),
-                                    cleanMime,
-                                )
-                                val token = UUID.randomUUID().toString()
-                                pendingBlobDownloads[token] = PendingBlobDownload(guessedName, cleanMime)
-                                evaluateJavascript(
-                                    """
-                                    (function(u,t,m,max){
-                                      var b=window.__harnessBlobDownload;
-                                      fetch(u).then(function(r){if(!r.ok)throw 0;return r.blob();}).then(function(bl){
-                                        if(bl.size>max)throw 0;
-                                        var rd=new FileReader();
-                                        rd.onloadend=function(){var s=typeof rd.result==='string'?rd.result:'',i=s.indexOf(',');b&&b.onBlobData(t,i>=0?s.slice(i+1):s,bl.type||m);};
-                                        rd.onerror=function(){b&&b.onBlobError(t);};
-                                        rd.readAsDataURL(bl);
-                                      }).catch(function(){b&&b.onBlobError(t);});
-                                    })(${JSONObject.quote(downloadUrl)},${JSONObject.quote(token)},${JSONObject.quote(cleanMime)},$MAX_BLOB_DOWNLOAD_BYTES);
-                                    """.trimIndent(),
-                                    null,
-                                )
-                                return@setDownloadListener
-                            }
-                            if (!downloadUrl.startsWith("https://", ignoreCase = true) &&
-                                !downloadUrl.startsWith("http://", ignoreCase = true)
-                            ) {
-                                return@setDownloadListener
-                            }
-                            val boundOrigin = MobilePairUri.extractOrigin(viewModel.savedControlUrl.value)
-                            val isSameOrigin = boundOrigin != null &&
-                                MobilePairUri.extractOrigin(downloadUrl) == boundOrigin
-                            if (!isSameOrigin) {
-                                runCatching {
-                                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)))
-                                }
-                                return@setDownloadListener
-                            }
-                            val fileName = URLUtil.guessFileName(downloadUrl, contentDisposition, mimeType)
-                            val cookie = CookieManager.getInstance().getCookie(downloadUrl)?.takeIf { it.isNotBlank() }
-                            fun buildRequest(publicDir: Boolean) = DownloadManager.Request(Uri.parse(downloadUrl)).apply {
-                                setMimeType(mimeType)
-                                cookie?.let { addRequestHeader("Cookie", it) }
-                                userAgent?.takeIf { it.isNotBlank() }?.let { addRequestHeader("User-Agent", it) }
-                                setTitle(fileName)
-                                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                                if (publicDir) {
-                                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
-                                } else {
-                                    setDestinationInExternalFilesDir(ctx, Environment.DIRECTORY_DOWNLOADS, fileName)
-                                }
-                            }
-                            val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                            runCatching {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                    try {
-                                        dm.enqueue(buildRequest(publicDir = true))
-                                    } catch (_: SecurityException) {
-                                        dm.enqueue(buildRequest(publicDir = false))
+                        setDownloadListener(
+                            createWebViewDownloadListener(
+                                context = ctx,
+                                isAllowedOrigin = { isSameOriginAs(it, viewModel.savedControlUrl.value) },
+                                openCrossOriginExternally = true,
+                                onNonHttpDownload = { downloadUrl, contentDisposition, mimeType ->
+                                    if (!downloadUrl.startsWith("blob:", ignoreCase = true) ||
+                                        !isSameOriginAs(downloadUrl.substring(5), viewModel.savedControlUrl.value)
+                                    ) {
+                                        return@createWebViewDownloadListener
                                     }
-                                } else {
-                                    dm.enqueue(buildRequest(publicDir = false))
-                                }
-                                Toast.makeText(ctx, "Downloading $fileName...", Toast.LENGTH_SHORT).show()
-                            }.onFailure {
-                                runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl))) }
-                            }
-                        }
+                                    val cleanMime = mimeType?.substringBefore(';')?.trim().orEmpty()
+                                        .ifBlank { "application/octet-stream" }
+                                    val guessedName = sanitizeDownloadFileName(
+                                        URLUtil.guessFileName(downloadUrl, contentDisposition, cleanMime),
+                                        cleanMime,
+                                    )
+                                    val token = UUID.randomUUID().toString()
+                                    pendingBlobDownloads[token] = PendingBlobDownload(guessedName, cleanMime)
+                                    evaluateJavascript(
+                                        """
+                                        (function(u,t,m,max){
+                                          var b=window.__harnessBlobDownload;
+                                          fetch(u).then(function(r){if(!r.ok)throw 0;return r.blob();}).then(function(bl){
+                                            if(bl.size>max)throw 0;
+                                            var rd=new FileReader();
+                                            rd.onloadend=function(){var s=typeof rd.result==='string'?rd.result:'',i=s.indexOf(',');b&&b.onBlobData(t,i>=0?s.slice(i+1):s,bl.type||m);};
+                                            rd.onerror=function(){b&&b.onBlobError(t);};
+                                            rd.readAsDataURL(bl);
+                                          }).catch(function(){b&&b.onBlobError(t);});
+                                        })(${JSONObject.quote(downloadUrl)},${JSONObject.quote(token)},${JSONObject.quote(cleanMime)},$MAX_BLOB_DOWNLOAD_BYTES);
+                                        """.trimIndent(),
+                                        null,
+                                    )
+                                },
+                            ),
+                        )
 
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(
@@ -441,11 +332,7 @@ fun HarnessScreen(
                                 if (MobilePairUri.isHarnessExtensionUrl(target, boundUrl)) {
                                     return false
                                 }
-                                val boundOrigin = MobilePairUri.extractOrigin(boundUrl)
-                                if (request?.isForMainFrame == true &&
-                                    boundOrigin != null &&
-                                    MobilePairUri.extractOrigin(target) == boundOrigin
-                                ) {
+                                if (request?.isForMainFrame == true && isSameOriginAs(target, boundUrl)) {
                                     loadedKey = null
                                     if (isVisible) {
                                         viewModel.selectDestination(AppDestination.CONTROL)
@@ -453,7 +340,7 @@ fun HarnessScreen(
                                     return true
                                 }
                                 if (request?.isForMainFrame == true) {
-                                    openExternalUrl(ctx, target)
+                                    ctx.openExternalHttpUrl(target)
                                 }
                                 return true
                             }
@@ -461,27 +348,10 @@ fun HarnessScreen(
                             override fun shouldInterceptRequest(
                                 view: WebView?,
                                 request: WebResourceRequest?,
-                            ): WebResourceResponse? {
-                                val req = request ?: return null
-                                val target = req.url?.toString().orEmpty()
-                                val dest = req.requestHeaders["Sec-Fetch-Dest"]?.lowercase()
-                                val isSubframeDoc = !req.isForMainFrame &&
-                                    (dest == "iframe" || dest == "frame" || dest == "document")
-                                val boundOrigin = MobilePairUri.extractOrigin(viewModel.savedControlUrl.value)
-                                if (isSubframeDoc &&
-                                    (boundOrigin == null || MobilePairUri.extractOrigin(target) != boundOrigin)
-                                ) {
-                                    return WebResourceResponse(
-                                        "text/plain",
-                                        "utf-8",
-                                        403,
-                                        "Forbidden",
-                                        emptyMap(),
-                                        "".byteInputStream(),
-                                    )
-                                }
-                                return null
-                            }
+                            ): WebResourceResponse? = blockCrossOriginSubframeRequest(
+                                request = request,
+                                isAllowedOrigin = { isSameOriginAs(it, viewModel.savedControlUrl.value) },
+                            )
 
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                 canGoBack = view?.canGoBack() == true
@@ -545,35 +415,21 @@ fun HarnessScreen(
                                 detail: RenderProcessGoneDetail?,
                             ): Boolean {
                                 pendingBlobDownloads.clear()
-                                pendingFileCallback?.onReceiveValue(null)
-                                pendingFileCallback = null
+                                fileChooser.cancelPending()
                                 canGoBack = false
                                 if (webViewRef === view) webViewRef = null
                                 loadedKey = null
-                                runCatching {
-                                    (view?.parent as? ViewGroup)?.removeView(view)
-                                    view?.destroy()
-                                }
+                                view.detachAndDestroy()
                                 webViewGeneration += 1
                                 return true
                             }
                         }
 
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                                if (BuildConfig.DEBUG && consoleMessage?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                                    Log.e(
-                                        "DevShellHarnessWebView",
-                                        "${consoleMessage.sourceId().orEmpty()}:${consoleMessage.lineNumber()} ${consoleMessage.message().orEmpty()}",
-                                    )
-                                }
-                                return true
-                            }
-
-                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                loadProgress = newProgress
-                            }
-
+                        webChromeClient = object : DevShellWebChromeClient(
+                            logTag = "DevShellHarnessWebView",
+                            fileChooser = fileChooser,
+                            onProgress = { loadProgress = it },
+                        ) {
                             override fun onCreateWindow(
                                 view: WebView?,
                                 isDialog: Boolean,
@@ -607,7 +463,7 @@ fun HarnessScreen(
                                                 viewModel.pairFromUri(target, requireConfirmation = true)
                                             MobilePairUri.isHarnessExtensionUrl(target, viewModel.savedControlUrl.value) ->
                                                 view?.loadUrl(target)
-                                            else -> openExternalUrl(ctx, target)
+                                            else -> ctx.openExternalHttpUrl(target)
                                         }
                                         popupWebView.post { destroyOnce() }
                                         return true
@@ -617,31 +473,6 @@ fun HarnessScreen(
                                 transport.webView = popupWebView
                                 resultMsg.sendToTarget()
                                 return true
-                            }
-
-                            override fun onShowFileChooser(
-                                webView: WebView?,
-                                filePathCallback: ValueCallback<Array<Uri>>?,
-                                fileChooserParams: FileChooserParams?,
-                            ): Boolean {
-                                pendingFileCallback?.onReceiveValue(null)
-                                pendingFileCallback = filePathCallback
-                                val intent = runCatching { fileChooserParams?.createIntent() }.getOrNull()
-                                    ?: Intent(Intent.ACTION_GET_CONTENT).apply {
-                                        addCategory(Intent.CATEGORY_OPENABLE)
-                                        type = "*/*"
-                                    }
-                                if (fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
-                                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                                }
-                                return runCatching {
-                                    fileChooserLauncher.launch(intent)
-                                    true
-                                }.getOrElse {
-                                    pendingFileCallback?.onReceiveValue(null)
-                                    pendingFileCallback = null
-                                    true
-                                }
                             }
                         }
 
@@ -658,151 +489,84 @@ fun HarnessScreen(
 
         if (visible) {
             if (baseHarnessUrl == null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background)
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center,
+                WebViewStatusCard(
+                    icon = Icons.Default.AutoAwesome,
+                    title = "Pair Control to Use Harness",
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(CardCorner),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                    Text(
+                        text = "Pair this device with your Portable DevShell Control server first to open the Harness agent workspace.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Button(
+                        onClick = { viewModel.selectDestination(AppDestination.CONTROL) },
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.padding(24.dp),
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-                                modifier = Modifier.size(56.dp),
-                            ) {
-                                Icon(
-                                    Icons.Default.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(14.dp),
-                                )
-                            }
-                            Text("Pair Control to Use Harness", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
-                            Text(
-                                text = "Pair this device with your Portable DevShell Control server first to open the Harness agent workspace.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Button(
-                                onClick = { viewModel.selectDestination(AppDestination.CONTROL) },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Icon(Icons.Default.Cloud, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("Go to Control")
-                            }
-                            OutlinedButton(
-                                onClick = { viewModel.openQrScanner() },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("Scan QR Code")
-                            }
-                        }
+                        Icon(Icons.Default.Cloud, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Go to Control")
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.openQrScanner() },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Scan QR Code")
                     }
                 }
             } else {
-                val progressModifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp)
-                    .align(Alignment.TopCenter)
-                if (pairingBusy) {
-                    LinearProgressIndicator(
-                        modifier = progressModifier,
-                        trackColor = MaterialTheme.colorScheme.background,
-                    )
-                } else if (loadProgress in 1..99 && webLoadError == null) {
-                    LinearProgressIndicator(
-                        progress = { loadProgress / 100f },
-                        modifier = progressModifier,
-                        trackColor = MaterialTheme.colorScheme.background,
-                    )
-                }
+                WebViewLoadingBar(
+                    pairingBusy = pairingBusy,
+                    loadProgress = loadProgress,
+                    hasError = webLoadError != null,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
 
                 webLoadError?.let { errText ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.background)
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center,
+                    WebViewStatusCard(
+                        icon = Icons.Default.CloudOff,
+                        title = "Harness Unavailable",
+                        isError = true,
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(CardCorner),
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                        Text(
+                            baseHarnessUrl,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                        Text(
+                            errText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Button(
+                            onClick = {
+                                webLoadError = null
+                                viewModel.reloadHarness()
+                            },
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.padding(24.dp),
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
-                                    modifier = Modifier.size(56.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Default.CloudOff,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.padding(14.dp),
-                                    )
-                                }
-                                Text("Harness Unavailable", style = MaterialTheme.typography.titleLarge)
-                                Text(
-                                    baseHarnessUrl,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center,
-                                )
-                                Text(
-                                    errText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                    textAlign = TextAlign.Center,
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Button(
-                                    onClick = {
-                                        webLoadError = null
-                                        viewModel.reloadHarness()
-                                    },
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Retry")
-                                }
-                                OutlinedButton(
-                                    onClick = { viewModel.selectDestination(AppDestination.CONTROL) },
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Icon(Icons.Default.Cloud, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Open Control")
-                                }
-                            }
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Retry")
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.selectDestination(AppDestination.CONTROL) },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Default.Cloud, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Open Control")
                         }
                     }
                 }

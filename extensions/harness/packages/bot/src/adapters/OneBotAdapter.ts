@@ -4,6 +4,7 @@ import { compactObject, type DiscoveredChat } from "@portable-devshell/harness-c
 
 import { chunkMarkdownFenceSafe } from "../formatting/FenceSafeChunker.js";
 import { formatForPlatform } from "../formatting/MarkdownFormatter.js";
+import { asObj, optStr } from "../internal/ParseUtils.js";
 import type {
     AdapterCapabilities,
     ChannelAdapter,
@@ -341,6 +342,16 @@ const ONEBOT_EMOJI_ID_MAP: Record<string, number> = {
     "👌": 124,
 };
 
+function extractSenderName(raw: unknown): string | undefined {
+    const sender = asObj(raw);
+    return sender ? (optStr(sender.card) ?? optStr(sender.nickname)) : undefined;
+}
+
+function extractOneBotMessageId(data: unknown): string | undefined {
+    const id = asObj(data)?.message_id;
+    return id !== undefined && id !== null ? String(id) : undefined;
+}
+
 /** OB-1: Strict post_type === "message" and user_id !== self_id guard. */
 function parseOneBotEvent(
     raw: unknown,
@@ -373,14 +384,7 @@ function parseOneBotEvent(
     const parsed = parseOneBotSegments(obj.message ?? obj.raw_message, selfId);
     if (!parsed.text && parsed.attachments.length === 0 && !parsed.forwardId) return null;
 
-    const sender =
-        obj.sender && typeof obj.sender === "object"
-            ? (obj.sender as Record<string, unknown>)
-            : undefined;
-    const senderDisplayName =
-        (typeof sender?.card === "string" && sender.card.trim()) ||
-        (typeof sender?.nickname === "string" && sender.nickname.trim()) ||
-        undefined;
+    const senderDisplayName = extractSenderName(obj.sender);
     const rawMsgId =
         obj.message_id !== undefined && obj.message_id !== null
             ? String(obj.message_id)
@@ -500,12 +504,6 @@ export class OneBotAdapter implements ChannelAdapter {
             return;
         }
         if (selfId) this.selfId = selfId;
-        if (this.socket && this.socket !== socket) {
-            const prev = this.socket;
-            this.socket = undefined;
-            this.failAllPendingAsUncertain("ws_replaced");
-            prev.close(1000, "Replaced by newer connection");
-        }
         this.bindSocket(socket);
     }
 
@@ -578,13 +576,43 @@ export class OneBotAdapter implements ChannelAdapter {
         return { ok: true, isGroup: chatType !== "dm", targetId };
     }
 
+    private callTargetAction(
+        target: { readonly isGroup: boolean; readonly targetId: number },
+        groupAction: string,
+        privateAction: string,
+        extraParams: Record<string, unknown>,
+    ) {
+        return this.callAction(target.isGroup ? groupAction : privateAction, {
+            ...(target.isGroup ? { group_id: target.targetId } : { user_id: target.targetId }),
+            ...extraParams,
+        });
+    }
+
+    private toFailureResult(
+        res: {
+            readonly uncertain?: boolean;
+            readonly errorCode?: string;
+            readonly errorMessage?: string;
+        },
+        platformMessageId?: string,
+    ): OutboundSendResult {
+        return compactObject({
+            status: res.uncertain
+                ? "uncertain"
+                : res.errorCode === "ws_not_connected"
+                  ? "retryable"
+                  : "failed",
+            platformMessageId,
+            errorCode: res.errorCode,
+            errorMessage: res.errorMessage,
+        }) as OutboundSendResult;
+    }
+
     async send(payload: OutboundPayload): Promise<OutboundSendResult> {
         const resolved = this.resolveTarget(payload.chatType, payload.externalChatId);
         if (!resolved.ok) return resolved.result;
-        const { isGroup, targetId } = resolved;
         const plain = formatForPlatform(payload.text, "plain");
         const chunks = chunkMarkdownFenceSafe(plain, this.capabilities.maxMessageLength);
-        const action = isGroup ? "send_group_msg" : "send_private_msg";
 
         let lastMessageId: string | undefined;
         for (let i = 0; i < chunks.length; i++) {
@@ -606,27 +634,15 @@ export class OneBotAdapter implements ChannelAdapter {
             }
             segments.push({ type: "text", data: { text: chunks[i]! } });
 
-            const params = isGroup
-                ? { group_id: targetId, message: segments }
-                : { user_id: targetId, message: segments };
-            const res = await this.callAction(action, params);
-            if (!res.ok) {
-                return compactObject({
-                    status: res.uncertain
-                        ? "uncertain"
-                        : res.errorCode === "ws_not_connected"
-                          ? "retryable"
-                          : "failed",
-                    platformMessageId: lastMessageId,
-                    errorCode: res.errorCode,
-                    errorMessage: res.errorMessage,
-                }) as OutboundSendResult;
-            }
-            const data =
-                res.data && typeof res.data === "object"
-                    ? (res.data as { message_id?: number | string })
-                    : undefined;
-            if (data?.message_id !== undefined) lastMessageId = String(data.message_id);
+            const res = await this.callTargetAction(
+                resolved,
+                "send_group_msg",
+                "send_private_msg",
+                { message: segments },
+            );
+            if (!res.ok) return this.toFailureResult(res, lastMessageId);
+            const mid = extractOneBotMessageId(res.data);
+            if (mid !== undefined) lastMessageId = mid;
         }
 
         return compactObject({
@@ -643,7 +659,6 @@ export class OneBotAdapter implements ChannelAdapter {
     }): Promise<OutboundSendResult> {
         const resolved = this.resolveTarget(input.chatType, input.externalChatId);
         if (!resolved.ok) return resolved.result;
-        const { isGroup, targetId } = resolved;
         const plain = formatForPlatform(input.text, "plain").trim();
         const parts = chunkMarkdownFenceSafe(plain, 900);
         const uin = this.selfId && /^\d+$/u.test(this.selfId) ? this.selfId : "10000";
@@ -656,17 +671,14 @@ export class OneBotAdapter implements ChannelAdapter {
                 content: [{ type: "text", data: { text: part } }],
             },
         }));
-        const action = isGroup ? "send_group_forward_msg" : "send_private_forward_msg";
-        const params = isGroup ? { group_id: targetId, messages } : { user_id: targetId, messages };
-        const res = await this.callAction(action, params);
+        const res = await this.callTargetAction(
+            resolved,
+            "send_group_forward_msg",
+            "send_private_forward_msg",
+            { messages },
+        );
         if (!res.ok) {
-            if (res.uncertain) {
-                return compactObject({
-                    status: "uncertain" as const,
-                    errorCode: res.errorCode,
-                    errorMessage: res.errorMessage,
-                }) as OutboundSendResult;
-            }
+            if (res.uncertain) return this.toFailureResult(res);
             // Fall back to standard text message only on deterministic unsupported/error retcode.
             return this.send({
                 operationId: `fwd_${randomUUID().slice(0, 12)}`,
@@ -678,13 +690,9 @@ export class OneBotAdapter implements ChannelAdapter {
                 text: input.text,
             });
         }
-        const data =
-            res.data && typeof res.data === "object"
-                ? (res.data as { message_id?: number | string })
-                : undefined;
         return compactObject({
             status: "delivered",
-            platformMessageId: data?.message_id !== undefined ? String(data.message_id) : undefined,
+            platformMessageId: extractOneBotMessageId(res.data),
         }) as OutboundSendResult;
     }
 
@@ -701,24 +709,18 @@ export class OneBotAdapter implements ChannelAdapter {
     }): Promise<OutboundSendResult> {
         const resolved = this.resolveTarget(input.chatType, input.externalChatId);
         if (!resolved.ok) return resolved.result;
-        const { isGroup, targetId } = resolved;
         if (
             !input.file.mimeType.startsWith("image/") &&
             input.file.data.byteLength <= 15 * 1024 * 1024
         ) {
             const b64 = `base64://${Buffer.from(input.file.data).toString("base64")}`;
-            const uploadAction = isGroup ? "upload_group_file" : "upload_private_file";
-            const uploadParams = isGroup
-                ? { group_id: targetId, file: b64, name: input.file.fileName }
-                : { user_id: targetId, file: b64, name: input.file.fileName };
-            const up = await this.callAction(uploadAction, uploadParams);
-            if (up.uncertain) {
-                return compactObject({
-                    status: "uncertain" as const,
-                    errorCode: up.errorCode,
-                    errorMessage: up.errorMessage,
-                }) as OutboundSendResult;
-            }
+            const up = await this.callTargetAction(
+                resolved,
+                "upload_group_file",
+                "upload_private_file",
+                { file: b64, name: input.file.fileName },
+            );
+            if (up.uncertain) return this.toFailureResult(up);
             if (up.ok) {
                 if (input.caption?.trim()) {
                     await this.send({
@@ -756,29 +758,13 @@ export class OneBotAdapter implements ChannelAdapter {
                 data: { text: input.caption?.trim() ? `${input.caption.trim()}\n${label}` : label },
             });
         }
-        const action = isGroup ? "send_group_msg" : "send_private_msg";
-        const params = isGroup
-            ? { group_id: targetId, message: segments }
-            : { user_id: targetId, message: segments };
-        const res = await this.callAction(action, params);
-        if (!res.ok) {
-            return compactObject({
-                status: res.uncertain
-                    ? "uncertain"
-                    : res.errorCode === "ws_not_connected"
-                      ? "retryable"
-                      : "failed",
-                errorCode: res.errorCode,
-                errorMessage: res.errorMessage,
-            }) as OutboundSendResult;
-        }
-        const data =
-            res.data && typeof res.data === "object"
-                ? (res.data as { message_id?: number | string })
-                : undefined;
+        const res = await this.callTargetAction(resolved, "send_group_msg", "send_private_msg", {
+            message: segments,
+        });
+        if (!res.ok) return this.toFailureResult(res);
         return compactObject({
             status: "delivered",
-            platformMessageId: data?.message_id !== undefined ? String(data.message_id) : undefined,
+            platformMessageId: extractOneBotMessageId(res.data),
         }) as OutboundSendResult;
     }
 
@@ -999,15 +985,7 @@ export class OneBotAdapter implements ChannelAdapter {
                             qObj.message ?? qObj.raw_message,
                             this.selfId,
                         );
-                        const qSenderObj =
-                            qObj.sender && typeof qObj.sender === "object"
-                                ? (qObj.sender as Record<string, unknown>)
-                                : undefined;
-                        const qSender =
-                            (typeof qSenderObj?.card === "string" && qSenderObj.card.trim()) ||
-                            (typeof qSenderObj?.nickname === "string" &&
-                                qSenderObj.nickname.trim()) ||
-                            "quoted";
+                        const qSender = extractSenderName(qObj.sender) ?? "quoted";
                         const qAttLabels = qParsed.attachments.map((a) =>
                             a.kind === "image"
                                 ? "[图片]"
@@ -1066,14 +1044,10 @@ export class OneBotAdapter implements ChannelAdapter {
                             const nObj = node as Record<string, unknown>;
                             const nData = (nObj.data ?? nObj) as Record<string, unknown>;
                             const nSender =
-                                (typeof nData.nickname === "string" && nData.nickname.trim()) ||
-                                (typeof nData.name === "string" && nData.name.trim()) ||
-                                (nObj.sender && typeof nObj.sender === "object"
-                                    ? String(
-                                          (nObj.sender as Record<string, unknown>).nickname ??
-                                              "user",
-                                      )
-                                    : "user");
+                                optStr(nData.nickname) ??
+                                optStr(nData.name) ??
+                                extractSenderName(nObj.sender) ??
+                                "user";
                             const nParsed = parseOneBotSegments(
                                 nData.content ?? nObj.message ?? nObj.content,
                                 this.selfId,

@@ -9,21 +9,34 @@ import {
 import { isInteractionCallbackData } from "../egress/InteractionBridge.js";
 import { chunkMarkdownFenceSafe } from "../formatting/FenceSafeChunker.js";
 import { formatForPlatform } from "../formatting/MarkdownFormatter.js";
+import { asObj, optStr, rawStr } from "../internal/ParseUtils.js";
 import { normalizeChatType, normalizeTopicId } from "../policy/BotPermissionPolicy.js";
-import { readResponseBytesCapped, type InboundAttachment } from "./ChannelAdapter.js";
+import {
+    readResponseBytesCapped,
+    sleepAbortable,
+    type InboundAttachment,
+} from "./ChannelAdapter.js";
 import { acquireTelegramPollerLock } from "./TelegramAdapter.js";
-
-const asObj = (v: unknown): Record<string, unknown> | undefined =>
-    v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
-const optStr = (v: unknown): string | undefined =>
-    typeof v === "string" && v.trim() ? v.trim() : undefined;
-const rawStr = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 
 const TELEGRAM_POLL_TIMEOUT_SEC = 25;
 const TELEGRAM_HTTP_TIMEOUT_MS = 35_000;
 const TELEGRAM_RETRY_BASE_MS = 2_000;
 const TELEGRAM_RETRY_MAX_MS = 60_000;
 const TELEGRAM_MAX_TEXT = 4_096;
+const TG_HTML_PARSE_ERR_RE = /can't parse entities|unsupported start tag|can't find end/iu;
+
+async function withTelegramHtmlFallback<T>(
+    tryHtml: () => Promise<T>,
+    tryPlain: () => Promise<T>,
+): Promise<T> {
+    try {
+        return await tryHtml();
+    } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!TG_HTML_PARSE_ERR_RE.test(msg)) throw err;
+        return tryPlain();
+    }
+}
 
 export type ChannelFetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -45,6 +58,11 @@ export interface TelegramInboundMessage {
     readonly callbackQueryId?: string;
     readonly callbackData?: string;
 }
+
+export type ExtractedInboundPayload = Partial<TelegramInboundMessage> & {
+    readonly sessionId?: string;
+    readonly migrateToChatId?: string;
+};
 
 export interface TelegramInlineButton {
     readonly text: string;
@@ -170,45 +188,36 @@ function extractTelegramSender(from?: {
 }
 
 function extractTelegramAttachments(msg: Record<string, unknown>): InboundAttachment[] {
+    const largestPhoto =
+        Array.isArray(msg.photo) && msg.photo.length > 0
+            ? msg.photo[msg.photo.length - 1]
+            : undefined;
+    const specs: readonly {
+        readonly obj: Record<string, unknown> | undefined;
+        readonly kind: InboundAttachment["kind"];
+        readonly defaultMime?: string;
+        readonly includeFileName?: boolean;
+    }[] = [
+        { obj: asObj(largestPhoto), kind: "image", defaultMime: "image/jpeg" },
+        { obj: asObj(msg.document), kind: "file", includeFileName: true },
+        { obj: asObj(msg.voice) ?? asObj(msg.audio), kind: "audio" },
+        { obj: asObj(msg.video), kind: "video" },
+    ];
     const out: InboundAttachment[] = [];
-    if (Array.isArray(msg.photo) && msg.photo.length > 0) {
-        const largest = asObj(msg.photo[msg.photo.length - 1]);
-        if (typeof largest?.file_id === "string") {
-            out.push({
-                kind: "image",
-                fileId: largest.file_id,
-                mimeType: "image/jpeg",
-                ...(typeof largest.file_size === "number" ? { sizeBytes: largest.file_size } : {}),
-            });
-        }
-    }
-    const doc = asObj(msg.document);
-    if (typeof doc?.file_id === "string") {
-        out.push({
-            kind: "file",
-            fileId: doc.file_id,
-            ...(typeof doc.file_name === "string" ? { fileName: doc.file_name } : {}),
-            ...(typeof doc.mime_type === "string" ? { mimeType: doc.mime_type } : {}),
-            ...(typeof doc.file_size === "number" ? { sizeBytes: doc.file_size } : {}),
-        });
-    }
-    const voice = asObj(msg.voice) ?? asObj(msg.audio);
-    if (typeof voice?.file_id === "string") {
-        out.push({
-            kind: "audio",
-            fileId: voice.file_id,
-            ...(typeof voice.mime_type === "string" ? { mimeType: voice.mime_type } : {}),
-            ...(typeof voice.file_size === "number" ? { sizeBytes: voice.file_size } : {}),
-        });
-    }
-    const video = asObj(msg.video);
-    if (typeof video?.file_id === "string") {
-        out.push({
-            kind: "video",
-            fileId: video.file_id,
-            ...(typeof video.mime_type === "string" ? { mimeType: video.mime_type } : {}),
-            ...(typeof video.file_size === "number" ? { sizeBytes: video.file_size } : {}),
-        });
+    for (const { obj, kind, defaultMime, includeFileName } of specs) {
+        if (typeof obj?.file_id !== "string") continue;
+        out.push(
+            compactObject({
+                kind,
+                fileId: obj.file_id,
+                fileName:
+                    includeFileName && typeof obj.file_name === "string"
+                        ? obj.file_name
+                        : undefined,
+                mimeType: typeof obj.mime_type === "string" ? obj.mime_type : defaultMime,
+                sizeBytes: typeof obj.file_size === "number" ? obj.file_size : undefined,
+            }) as InboundAttachment,
+        );
     }
     return out;
 }
@@ -246,26 +255,7 @@ export function extractInboundFromPayload(
     platform: BotPlatform,
     body: unknown,
     botUsername?: string,
-): {
-    readonly externalChatId?: string;
-    readonly chatType?: ChannelChatType;
-    readonly topicId?: string;
-    readonly text?: string;
-    readonly senderId?: string;
-    readonly senderName?: string;
-    readonly sessionId?: string;
-    readonly messageId?: string;
-    readonly replyToMessageId?: string;
-    readonly platformEventId?: string;
-    readonly updateId?: number;
-    readonly mediaGroupId?: string;
-    readonly isMention?: boolean;
-    readonly isBotSelf?: boolean;
-    readonly attachments?: readonly InboundAttachment[];
-    readonly callbackQueryId?: string;
-    readonly callbackData?: string;
-    readonly migrateToChatId?: string;
-} {
+): ExtractedInboundPayload {
     const obj = asObj(body);
     if (!obj) return {};
     if (platform === "telegram") {
@@ -401,20 +391,6 @@ export function createDefaultTelegramAdapter(
         return json.result as T;
     };
 
-    const sleepAbortable = (ms: number, signal: AbortSignal): Promise<void> =>
-        new Promise((resolve) => {
-            if (signal.aborted) return resolve();
-            const timer = setTimeout(() => {
-                signal.removeEventListener("abort", onAbort);
-                resolve();
-            }, ms);
-            const onAbort = () => {
-                clearTimeout(timer);
-                resolve();
-            };
-            signal.addEventListener("abort", onAbort, { once: true });
-        });
-
     return {
         sendMessage: async (chatId, text, opts) => {
             const threadId = parseTelegramTopicId(opts?.topicId);
@@ -435,23 +411,19 @@ export function createDefaultTelegramAdapter(
                         ? { reply_markup: { inline_keyboard: opts.inlineKeyboard } }
                         : {}),
                 };
-                let sent: Record<string, unknown> | undefined;
-                try {
-                    sent = await tgCall<Record<string, unknown>>("sendMessage", {
-                        ...basePayload,
-                        text: formatForPlatform(chunk, "telegram_html"),
-                        parse_mode: "HTML",
-                    });
-                } catch (err) {
-                    const msg = err instanceof Error ? err.message : String(err);
-                    if (!/can't parse entities|unsupported start tag|can't find end/iu.test(msg)) {
-                        throw err;
-                    }
-                    sent = await tgCall<Record<string, unknown>>("sendMessage", {
-                        ...basePayload,
-                        text: formatForPlatform(chunk, "plain"),
-                    });
-                }
+                const sent = await withTelegramHtmlFallback(
+                    () =>
+                        tgCall<Record<string, unknown>>("sendMessage", {
+                            ...basePayload,
+                            text: formatForPlatform(chunk, "telegram_html"),
+                            parse_mode: "HTML",
+                        }),
+                    () =>
+                        tgCall<Record<string, unknown>>("sendMessage", {
+                            ...basePayload,
+                            text: formatForPlatform(chunk, "plain"),
+                        }),
+                );
                 if (sent?.message_id != null) messageIds.push(String(sent.message_id));
             }
             return messageIds;
@@ -466,35 +438,27 @@ export function createDefaultTelegramAdapter(
             const formatted = opts?.parseMode ? text : formatForPlatform(text, "telegram_html");
             const parseMode = opts?.parseMode ?? "HTML";
             try {
-                await tgCall("editMessageText", {
-                    chat_id: chatId,
-                    message_id: mid,
-                    text: formatted,
-                    parse_mode: parseMode,
-                    ...keyboard,
-                });
-                return true;
-            } catch (err) {
-                const msg = err instanceof Error ? err.message : String(err);
-                if (/message is not modified/iu.test(msg)) return true;
-                if (/can't parse entities|unsupported start tag|can't find end/iu.test(msg)) {
-                    try {
-                        await tgCall("editMessageText", {
+                await withTelegramHtmlFallback(
+                    () =>
+                        tgCall("editMessageText", {
+                            chat_id: chatId,
+                            message_id: mid,
+                            text: formatted,
+                            parse_mode: parseMode,
+                            ...keyboard,
+                        }),
+                    () =>
+                        tgCall("editMessageText", {
                             chat_id: chatId,
                             message_id: mid,
                             text: formatForPlatform(text, "plain"),
                             ...keyboard,
-                        });
-                        return true;
-                    } catch (fallbackErr) {
-                        const fMsg =
-                            fallbackErr instanceof Error
-                                ? fallbackErr.message
-                                : String(fallbackErr);
-                        return /message is not modified/iu.test(fMsg);
-                    }
-                }
-                return false;
+                        }),
+                );
+                return true;
+            } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                return /message is not modified/iu.test(msg);
             }
         },
         sendDocument: async (chatId, file, opts) => {
@@ -686,24 +650,17 @@ export function createDefaultTelegramAdapter(
                                     if (uid !== undefined && uid >= offset) offset = uid + 1;
                                     continue;
                                 }
+                                const {
+                                    migrateToChatId: _m,
+                                    sessionId: _s,
+                                    ...inboundFields
+                                } = extracted;
                                 await onMessage(
                                     compactObject({
+                                        ...inboundFields,
                                         externalChatId: extracted.externalChatId,
-                                        chatType: extracted.chatType,
-                                        topicId: extracted.topicId,
                                         text: extracted.text ?? "",
-                                        senderId: extracted.senderId,
-                                        senderName: extracted.senderName,
-                                        messageId: extracted.messageId,
-                                        replyToMessageId: extracted.replyToMessageId,
-                                        platformEventId: extracted.platformEventId,
                                         updateId: uid,
-                                        mediaGroupId: extracted.mediaGroupId,
-                                        isMention: extracted.isMention,
-                                        isBotSelf: extracted.isBotSelf,
-                                        attachments: extracted.attachments,
-                                        callbackQueryId: extracted.callbackQueryId,
-                                        callbackData: extracted.callbackData,
                                     }) as TelegramInboundMessage,
                                 );
                                 if (uid !== undefined && uid >= offset) offset = uid + 1;

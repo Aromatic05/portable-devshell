@@ -6,7 +6,7 @@ import type {
     TokenUsage,
 } from "@portable-devshell/harness-contracts";
 
-import { DriverError, normalizeDriverError } from "./Errors.js";
+import { DriverError } from "./Errors.js";
 import type {
     DriverEventSink,
     DriverOpenOptions,
@@ -18,6 +18,9 @@ import type {
 import {
     asString,
     attachStderrTail,
+    buildErrorTurnOutcome,
+    composeTurnPrompt,
+    emitTruncatedToolResult,
     isRecord,
     pickRecord,
     pickString,
@@ -26,7 +29,7 @@ import {
     TurnTimingTracker,
 } from "./Helpers.js";
 import { normalizePlanSteps } from "./PlanNormalizer.js";
-import { spawnProcessGroup, StdioJsonRpcClient, truncateOutputHeadTail } from "./ProcessGroup.js";
+import { spawnProcessGroup, StdioJsonRpcClient } from "./ProcessGroup.js";
 import {
     buildPromptBlocks,
     CANCEL_PERM_OUTCOME,
@@ -470,25 +473,14 @@ export class StdioSessionHandle implements HarnessHandle {
                 return { status: "aborted", externalSessionId: this.externalSessionId };
             }
 
-            const parts: string[] = [];
-            const staticSys = this.options.systemInstructions?.trim();
-            const extraSys = input.systemInstructions?.trim();
-            const turnCtx = input.turnContext?.trim();
-            if (this.firstTurnPending && !this.systemPromptSentViaMeta && staticSys) {
-                parts.push(staticSys);
-            }
-            if (extraSys && extraSys !== staticSys) {
-                parts.push(extraSys);
-            }
-            if (turnCtx && turnCtx !== staticSys && turnCtx !== extraSys) {
-                parts.push(turnCtx);
-            }
-            if (input.handoff?.summary) parts.push(`[Context Handoff]\n${input.handoff.summary}`);
-            parts.push(input.prompt);
+            const promptText = composeTurnPrompt(input, {
+                staticSystemInstructions: this.options.systemInstructions,
+                includeStaticSystem: this.firstTurnPending && !this.systemPromptSentViaMeta,
+            });
             this.firstTurnPending = false;
 
             const blocks = buildPromptBlocks(
-                parts.filter(Boolean).join("\n\n"),
+                promptText,
                 input.attachments,
                 this.supportsImagePrompt,
             );
@@ -565,22 +557,13 @@ export class StdioSessionHandle implements HarnessHandle {
                 timing: turn.timing.finish(),
             };
         } catch (err) {
-            const norm = normalizeDriverError(err);
-            const isAborted =
-                abortCtrl.signal.aborted || signal.aborted || norm.code === "driver.aborted";
-            const stderr = this.getStderrTail().trim();
-            const errMsg =
-                stderr && norm.code === "driver.process_exited"
-                    ? `${norm.message}: ${stderr.slice(-500)}`
-                    : norm.message;
-            return {
-                status: isAborted ? "aborted" : "failed",
+            return buildErrorTurnOutcome(err, {
+                aborted: abortCtrl.signal.aborted || signal.aborted,
                 externalSessionId: this.externalSessionId,
-                ...(turn?.usage ? { usage: turn.usage } : {}),
-                ...(turn ? { timing: turn.timing.finish() } : {}),
-                ...(!isAborted ? { error: errMsg } : {}),
-                ...(norm.usageLimitResetAt ? { usageLimitResetAt: norm.usageLimitResetAt } : {}),
-            };
+                usage: turn?.usage,
+                timing: turn?.timing,
+                stderrTail: this.getStderrTail(),
+            });
         } finally {
             if (cancelSettleTimer) clearTimeout(cancelSettleTimer);
             signal.removeEventListener("abort", onSignalAbort);
@@ -833,14 +816,11 @@ export class StdioSessionHandle implements HarnessHandle {
             const extraIds = this.hooks.collectToolOutputIds?.(upd.rawOutput, upd._meta ?? upd);
             const rawOut = formatSessionToolOutput(upd.rawOutput, upd.content, extraIds);
             this.hooks.onToolResult?.(callId, upd.rawOutput, upd.content);
-            const trunc = rawOut !== undefined ? truncateOutputHeadTail(rawOut, 16_000) : undefined;
-            turn.sink.onToolResult({
+            emitTruncatedToolResult(turn.sink, {
                 callId,
                 toolName,
-                ...(trunc ? { output: trunc.text } : {}),
-                ...(trunc?.truncated ? { truncated: true } : {}),
-                ...(trunc?.artifactPath ? { artifactPath: trunc.artifactPath } : {}),
-                ...(status !== "completed" ? { isError: true } : {}),
+                rawOutput: rawOut,
+                isError: status !== "completed",
             });
         }
     }

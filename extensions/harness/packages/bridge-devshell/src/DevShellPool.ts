@@ -29,11 +29,7 @@ import {
     type ProjectedToolDefinition,
     type ProjectedToolResult,
 } from "./ToolProjection.js";
-import {
-    WorkerManagedProcess,
-    normalizeWorkerEnv,
-    type WorkerSpawnOptions,
-} from "./WorkerProcess.js";
+import { WorkerManagedProcess, type WorkerSpawnOptions } from "./WorkerProcess.js";
 
 const DEFAULT_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 const MAX_POOLED_SESSIONS = 32;
@@ -327,19 +323,13 @@ export class DevShellPool {
         instance: string,
         signal?: AbortSignal,
     ): Promise<DS.TerminalTransport> {
-        signal?.throwIfAborted();
-        const trimmed = instance.trim();
-        if (!trimmed) throw new Error("Terminal instance name must not be empty.");
-        return await this.#wrapControlCall(`opening terminal on "${trimmed}"`, async () => {
-            const endpoint = await this.#ensureEndpoint(signal);
-            const resolved = this.isLocalInstance(trimmed)
-                ? this.#resolveInstanceName(
-                      trimmed,
-                      await this.#fetchControlCatalog(endpoint, signal),
-                  )
-                : trimmed;
-            return DS.createTerminalTransport(endpoint, resolved);
-        });
+        return await this.#withResolvedInstance(
+            instance,
+            "Terminal",
+            "opening terminal",
+            signal,
+            (endpoint, resolved) => DS.createTerminalTransport(endpoint, resolved),
+        );
     }
 
     async openProcess(
@@ -347,10 +337,33 @@ export class DevShellPool {
         input: DS.ProcessExecInput,
         signal?: AbortSignal,
     ): Promise<DS.MessageStream> {
+        return await this.#withResolvedInstance(
+            instance,
+            "Process",
+            "starting process",
+            signal,
+            async (endpoint, resolved) => {
+                await this.#ensureInstanceReady(endpoint, resolved, signal);
+                const transport = DS.createProcessTransport(endpoint, resolved);
+                if (transport.exec === undefined) {
+                    throw new Error(`Process exec transport is unavailable on "${resolved}".`);
+                }
+                return await transport.exec(input, signal);
+            },
+        );
+    }
+
+    async #withResolvedInstance<T>(
+        instance: string,
+        label: string,
+        action: string,
+        signal: AbortSignal | undefined,
+        fn: (endpoint: DS.Endpoint, resolvedInstance: string) => Promise<T> | T,
+    ): Promise<T> {
         signal?.throwIfAborted();
         const trimmed = instance.trim();
-        if (!trimmed) throw new Error("Process instance name must not be empty.");
-        return await this.#wrapControlCall(`starting process on "${trimmed}"`, async () => {
+        if (!trimmed) throw new Error(`${label} instance name must not be empty.`);
+        return await this.#wrapControlCall(`${action} on "${trimmed}"`, async () => {
             const endpoint = await this.#ensureEndpoint(signal);
             const resolved = this.isLocalInstance(trimmed)
                 ? this.#resolveInstanceName(
@@ -358,12 +371,7 @@ export class DevShellPool {
                       await this.#fetchControlCatalog(endpoint, signal),
                   )
                 : trimmed;
-            await this.#ensureInstanceReady(endpoint, resolved, signal);
-            const transport = DS.createProcessTransport(endpoint, resolved);
-            if (transport.exec === undefined) {
-                throw new Error(`Process exec transport is unavailable on "${resolved}".`);
-            }
-            return await transport.exec(input, signal);
+            return await fn(endpoint, resolved);
         });
     }
 
@@ -373,7 +381,7 @@ export class DevShellPool {
         const trimmed = instance.trim();
         if (!trimmed) throw new Error("Process instance name must not be empty.");
         return async (options) => {
-            const env = normalizeWorkerEnv(options.env);
+            const env = serializeRemoteEnv(options.env);
             const stream = await this.openProcess(
                 trimmed,
                 {

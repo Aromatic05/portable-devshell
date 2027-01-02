@@ -574,53 +574,40 @@ export class TurnRunner {
             createdAt: now,
         });
 
-        const flushStreamedReasoning = (events?: DomainEventSpec[], nowIso?: string) => {
-            if (!streamedReasoning.trim()) {
-                streamedReasoning = "";
-                return;
-            }
-            const text = streamedReasoning;
-            lastFlushedReasoningText = text.trim();
-            lastFinalizedReasoningText = streamedReasoning;
-            const item: StepItem = {
-                id: reasoningDeltaItemId,
-                threadId,
-                turnId: turn.id,
-                seq: s.store.nextItemSeq(threadId),
-                kind: "reasoning",
-                text,
-                createdAt: nowIso ?? s.nowIso(),
-            };
-            streamedReasoning = "";
-            reasoningDeltaItemId = newId("itm");
-            if (events) {
-                events.push(s.appendItemInTx(item).event);
+        const flushStreamed = (
+            kind: "reasoning" | "assistant_message",
+            events?: DomainEventSpec[],
+            nowIso?: string,
+        ): void => {
+            const isReasoning = kind === "reasoning";
+            const text = isReasoning ? streamedReasoning : streamedText;
+            if (isReasoning) streamedReasoning = "";
+            else streamedText = "";
+            if (!text.trim()) return;
+            const id = isReasoning ? reasoningDeltaItemId : textDeltaItemId;
+            if (isReasoning) {
+                reasoningDeltaItemId = newId("itm");
+                lastFlushedReasoningText = text.trim();
+                lastFinalizedReasoningText = text;
             } else {
-                this.persistItem(item);
+                textDeltaItemId = newId("itm");
+                lastFinalizedAssistantText = text;
             }
-        };
-
-        const flushStreamedText = (events?: DomainEventSpec[], nowIso?: string) => {
-            if (!streamedText.trim()) {
-                streamedText = "";
-                return;
-            }
-            const text = streamedText;
-            const id = textDeltaItemId;
-            const seg = currentSegment;
-            streamedText = "";
-            textDeltaItemId = newId("itm");
-            lastFinalizedAssistantText = text;
-            const item: StepItem = {
+            const base = {
                 id,
                 threadId,
                 turnId: turn.id,
                 seq: s.store.nextItemSeq(threadId),
-                kind: "assistant_message",
                 text,
-                ...(seg > 0 ? { segmentIndex: seg } : {}),
                 createdAt: nowIso ?? s.nowIso(),
             };
+            const item: StepItem = isReasoning
+                ? { ...base, kind: "reasoning" }
+                : {
+                      ...base,
+                      kind: "assistant_message",
+                      ...(currentSegment > 0 ? { segmentIndex: currentSegment } : {}),
+                  };
             if (events) {
                 events.push(s.appendItemInTx(item).event);
             } else {
@@ -630,8 +617,8 @@ export class TurnRunner {
 
         const commitPendingSteers = (events?: DomainEventSpec[], nowIso?: string) => {
             if (activeState.pendingSteers.length === 0) return;
-            flushStreamedReasoning(events, nowIso);
-            flushStreamedText(events, nowIso);
+            flushStreamed("reasoning", events, nowIso);
+            flushStreamed("assistant_message", events, nowIso);
             currentSegment += 1;
             const now = nowIso ?? s.nowIso();
             const batch = activeState.pendingSteers.splice(0);
@@ -795,11 +782,11 @@ export class TurnRunner {
                     }),
                 onTextDelta: (delta, segmentIndex) => {
                     tracker.onDelta();
-                    if (streamedReasoning) flushStreamedReasoning();
+                    if (streamedReasoning) flushStreamed("reasoning");
                     if (activeState.pendingSteers.length > 0) activeState.sawPostSteerEvent = true;
                     const targetSeg = Math.max(currentSegment, segmentIndex ?? currentSegment);
                     if (targetSeg !== currentSegment) {
-                        flushStreamedText();
+                        flushStreamed("assistant_message");
                         currentSegment = targetSeg;
                     }
                     streamedText += delta;
@@ -816,7 +803,7 @@ export class TurnRunner {
                 },
                 onReasoningDelta: (delta) => {
                     tracker.onDelta();
-                    if (streamedText) flushStreamedText();
+                    if (streamedText) flushStreamed("assistant_message");
                     if (!streamedReasoning) lastFlushedReasoningText = "";
                     if (activeState.pendingSteers.length > 0) activeState.sawPostSteerEvent = true;
                     streamedReasoning += delta;
@@ -832,7 +819,7 @@ export class TurnRunner {
                 },
                 onAssistantMessage: (text, segmentIndex) => {
                     if (activeState.pendingSteers.length > 0) activeState.sawPostSteerEvent = true;
-                    flushStreamedReasoning();
+                    flushStreamed("reasoning");
                     streamedText = "";
                     lastFinalizedAssistantText = text;
                     currentSegment = Math.max(currentSegment, segmentIndex ?? currentSegment);
@@ -885,8 +872,8 @@ export class TurnRunner {
                     } else if (activeState.pendingSteers.length > 0) {
                         activeState.sawPostSteerEvent = true;
                     }
-                    flushStreamedReasoning();
-                    flushStreamedText();
+                    flushStreamed("reasoning");
+                    flushStreamed("assistant_message");
                     const existingItemId = toolCallItemIds.get(call.callId);
                     const now = s.nowIso();
                     if (existingItemId) {
@@ -1150,8 +1137,8 @@ export class TurnRunner {
             const committed = s.commitEvents(() => {
                 const events: DomainEventSpec[] = [];
                 // Always flush buffered streamed reasoning & assistant text (including on abort/fail)
-                flushStreamedReasoning(events, now);
-                flushStreamedText(events, now);
+                flushStreamed("reasoning", events, now);
+                flushStreamed("assistant_message", events, now);
 
                 if (activeState.bufferedSteers.length > 0) {
                     unconsumedSteers.push(...activeState.bufferedSteers.splice(0));

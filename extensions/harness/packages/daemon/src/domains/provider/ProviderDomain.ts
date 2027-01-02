@@ -11,7 +11,6 @@ import {
     type DriverQuotaSnapshot,
     type ExecutionMode,
     type FavoriteModel,
-    type JsonValue,
     type ProfileIsolationMode,
     type ProviderAuthConnectionsResult,
     type ProviderAuthFlowSnapshot,
@@ -28,9 +27,14 @@ import {
 } from "@portable-devshell/harness-driver-core";
 import type { TerminalTransport } from "@portable-devshell/shared";
 
-import type { ChangeBus } from "../../base/ChangeBus.js";
-import { parseJsonCol, pickNullable } from "../../base/DomainHelpers.js";
-import type { Store } from "../../base/Store.js";
+import {
+    commitDomainTx,
+    parseJsonCol,
+    pickNullable,
+    type ChangeBus,
+    type EventPayload,
+    type Store,
+} from "../../base/index.js";
 import {
     assertNoProfileConflict,
     cleanupManagedProfileDir,
@@ -155,73 +159,54 @@ function serializeMetadata(meta: DriverMetadata): string | null {
     return Object.keys(compacted).length > 0 ? JSON.stringify(compacted) : null;
 }
 
-function extractMetadataFromInput(input: CreateDriverInput): DriverMetadata {
-    return compactObject({
-        accountTag: input.accountTag?.trim() || undefined,
-        profileMode: input.profileMode,
-        profilePath: input.profilePath?.trim() || undefined,
-        defaultModel: input.defaultModel?.trim() || undefined,
-        defaultExecutionMode: input.defaultExecutionMode,
-        defaultApprovalProfile: input.defaultApprovalProfile,
-        defaultReasoningEffort: input.defaultReasoningEffort,
-        promptConfig: input.promptConfig,
-        customModels: input.customModels ? [...input.customModels] : undefined,
-        version: input.version?.trim() || undefined,
-        available: input.available,
-        authStatus: input.authStatus?.trim() || undefined,
-        authIdentity: input.authIdentity,
-        capabilities: input.capabilities ? [...input.capabilities] : undefined,
-    }) as DriverMetadata;
-}
+const META_STR_KEYS = [
+    "accountTag",
+    "profilePath",
+    "defaultModel",
+    "version",
+    "authStatus",
+] as const;
+const META_ARR_KEYS = ["customModels", "capabilities"] as const;
+const META_VAL_KEYS = [
+    "profileMode",
+    "defaultExecutionMode",
+    "defaultApprovalProfile",
+    "defaultReasoningEffort",
+    "promptConfig",
+    "available",
+    "authIdentity",
+] as const;
 
-function mergeMetadata(existing: DriverInstanceConfig, patch: UpdateDriverInput): DriverMetadata {
-    const cleanOptStr = (
-        patchVal: string | null | undefined,
-        curVal: string | undefined,
-    ): string | undefined => {
-        const picked = pickNullable(patchVal, curVal);
-        return picked === null ? undefined : picked.trim() || undefined;
-    };
-    const pickOpt = <T>(patchVal: T | null | undefined, curVal: T | undefined): T | undefined => {
-        const picked = pickNullable(patchVal, curVal);
-        return picked === null ? undefined : picked;
-    };
-    return compactObject({
-        accountTag: cleanOptStr(patch.accountTag, existing.accountTag),
-        profileMode: pickOpt(patch.profileMode, existing.profileMode),
-        profilePath: cleanOptStr(patch.profilePath, existing.profilePath),
-        defaultModel: cleanOptStr(patch.defaultModel, existing.defaultModel),
-        defaultExecutionMode: pickOpt(patch.defaultExecutionMode, existing.defaultExecutionMode),
-        defaultApprovalProfile: pickOpt(
-            patch.defaultApprovalProfile,
-            existing.defaultApprovalProfile,
-        ),
-        defaultReasoningEffort: pickOpt(
-            patch.defaultReasoningEffort,
-            existing.defaultReasoningEffort,
-        ),
-        promptConfig: pickOpt(patch.promptConfig, existing.promptConfig),
-        customModels: pickOpt(
-            patch.customModels === null
-                ? null
-                : patch.customModels
-                  ? [...patch.customModels]
-                  : undefined,
-            existing.customModels,
-        ),
-        version: cleanOptStr(patch.version, existing.version),
-        available: pickOpt(patch.available, existing.available),
-        authStatus: cleanOptStr(patch.authStatus, existing.authStatus),
-        authIdentity: pickOpt(patch.authIdentity, existing.authIdentity),
-        capabilities: pickOpt(
-            patch.capabilities === null
-                ? null
-                : patch.capabilities
-                  ? [...patch.capabilities]
-                  : undefined,
-            existing.capabilities,
-        ),
-    }) as DriverMetadata;
+function mergeMetadata(
+    existing: Partial<DriverMetadata>,
+    patch: CreateDriverInput | UpdateDriverInput,
+): DriverMetadata {
+    const out: Record<string, unknown> = {};
+    const p = patch as Record<string, unknown>;
+    const cur = existing as Record<string, unknown>;
+    for (const k of META_STR_KEYS) {
+        const picked = pickNullable(
+            p[k] as string | null | undefined,
+            cur[k] as string | undefined,
+        );
+        if (picked !== null) {
+            const trimmed = picked.trim();
+            if (trimmed) out[k] = trimmed;
+        }
+    }
+    for (const k of META_ARR_KEYS) {
+        const raw = p[k] as readonly unknown[] | null | undefined;
+        const picked = pickNullable(
+            raw === null ? null : raw ? [...raw] : undefined,
+            cur[k] as readonly unknown[] | undefined,
+        );
+        if (picked !== null) out[k] = picked;
+    }
+    for (const k of META_VAL_KEYS) {
+        const picked = pickNullable(p[k], cur[k]);
+        if (picked !== null) out[k] = picked;
+    }
+    return out as DriverMetadata;
 }
 
 function rowToDriverConfig(row: Record<string, unknown>): DriverInstanceConfig {
@@ -287,55 +272,18 @@ export function sanitizeDriver(driver: DriverInstanceConfig): DriverInstanceConf
         }
         secretEnvKeys?.sort();
     }
+    const { apiKey, env: _env, args, capabilities, ...rest } = driver;
     return compactObject({
-        id: driver.id,
-        name: driver.name,
-        kind: driver.kind,
-        enabled: driver.enabled,
-        accountTag: driver.accountTag,
-        profileMode: driver.profileMode,
-        profilePath: driver.profilePath,
-        command: driver.command,
-        args: driver.args ? [...driver.args] : undefined,
+        ...rest,
+        args: args ? [...args] : undefined,
         env: publicEnv,
         secretEnvKeys,
-        apiBaseUrl: driver.apiBaseUrl,
-        protocol: driver.protocol,
-        defaultModel: driver.defaultModel,
-        defaultExecutionMode: driver.defaultExecutionMode,
-        defaultApprovalProfile: driver.defaultApprovalProfile,
-        defaultReasoningEffort: driver.defaultReasoningEffort,
-        promptConfig: driver.promptConfig,
-        models: driver.models,
-        customModels: driver.customModels,
-        modelsUpdatedAt: driver.modelsUpdatedAt,
-        version: driver.version,
-        available: driver.available,
-        authStatus: driver.authStatus,
-        authIdentity: driver.authIdentity,
-        capabilities: driver.capabilities ? [...driver.capabilities] : undefined,
-        hasApiKey: driver.apiKey !== undefined ? true : undefined,
-        createdAt: driver.createdAt,
-        updatedAt: driver.updatedAt,
+        capabilities: capabilities ? [...capabilities] : undefined,
+        hasApiKey: apiKey !== undefined ? true : undefined,
     }) as DriverInstanceConfig;
 }
 
-function defaultCliCommandForKind(kind: DriverKind): string {
-    switch (kind) {
-        case "claude":
-            return "claude";
-        case "codex":
-            return "codex";
-        case "agy":
-            return "agy";
-        case "opencode":
-            return "opencode";
-        case "pi":
-            return "pi";
-        default:
-            return "";
-    }
-}
+const defaultCliCommandForKind = (kind: DriverKind): string => (kind === "native" ? "" : kind);
 
 function resolveNativeProtocolForProbe(
     config: DriverInstanceConfig,
@@ -366,6 +314,33 @@ function hasNativeApiKey(
     if (protocol === "google-gemini")
         return Boolean(get("GEMINI_API_KEY") || get("GOOGLE_API_KEY"));
     return Boolean(get("OPENAI_API_KEY"));
+}
+
+function classifyNativeAuthStatus(
+    config: DriverInstanceConfig,
+    env: Readonly<Record<string, string | undefined>>,
+): { readonly available: boolean; readonly authStatus: string; readonly detail: string } {
+    const protocol = resolveNativeProtocolForProbe(config);
+    if (hasNativeApiKey(config, env, protocol)) {
+        return {
+            available: true,
+            authStatus: "authenticated",
+            detail: `Configured (${protocol})`,
+        };
+    }
+    const baseUrl = config.apiBaseUrl?.trim();
+    if (baseUrl) {
+        return {
+            available: true,
+            authStatus: "custom_endpoint",
+            detail: `Custom endpoint (${baseUrl})`,
+        };
+    }
+    return {
+        available: false,
+        authStatus: "missing_api_key",
+        detail: `Missing API key for ${protocol}`,
+    };
 }
 
 class KeyedProbeTracker {
@@ -592,10 +567,13 @@ export class ProviderDomain {
         }
         const models = input.models ? [...input.models] : [];
         const metadataJson = serializeMetadata(
-            extractMetadataFromInput({
-                ...effectiveInput,
-                ...(resolvedProfilePath ? { profilePath: resolvedProfilePath } : {}),
-            }),
+            mergeMetadata(
+                {},
+                {
+                    ...effectiveInput,
+                    ...(resolvedProfilePath ? { profilePath: resolvedProfilePath } : {}),
+                },
+            ),
         );
         const created = this.commitTx("driver.created", (now) => {
             this.store
@@ -721,22 +699,17 @@ export class ProviderDomain {
                 patch.env !== undefined;
             let recomputedAuthPatch: Partial<UpdateDriverInput> = {};
             if (authInputsChanged && patch.authStatus === undefined && existing.kind === "native") {
-                const nextCandidate: DriverInstanceConfig = {
-                    ...existing,
-                    env,
-                    apiBaseUrl: nextApiBaseUrl,
-                    apiKey: nextApiKey,
-                    protocol: nextProtocol,
-                };
-                const proto = resolveNativeProtocolForProbe(nextCandidate);
-                const hasKey = hasNativeApiKey(nextCandidate, this.env, proto);
-                if (hasKey) {
-                    recomputedAuthPatch = { available: true, authStatus: "authenticated" };
-                } else if (nextApiBaseUrl?.trim()) {
-                    recomputedAuthPatch = { available: true, authStatus: "custom_endpoint" };
-                } else {
-                    recomputedAuthPatch = { available: false, authStatus: "missing_api_key" };
-                }
+                const { available, authStatus } = classifyNativeAuthStatus(
+                    {
+                        ...existing,
+                        env,
+                        apiBaseUrl: nextApiBaseUrl,
+                        apiKey: nextApiKey,
+                        protocol: nextProtocol,
+                    },
+                    this.env,
+                );
+                recomputedAuthPatch = { available, authStatus };
             }
             const normalizedPatch: UpdateDriverInput = {
                 ...patch,
@@ -1325,21 +1298,7 @@ export class ProviderDomain {
             let detail: string | undefined;
 
             if (instance.kind === "native") {
-                const protocol = resolveNativeProtocolForProbe(instance);
-                const hasKey = hasNativeApiKey(instance, this.env, protocol);
-                if (hasKey) {
-                    available = true;
-                    authStatus = "authenticated";
-                    detail = `Configured (${protocol})`;
-                } else if (instance.apiBaseUrl?.trim()) {
-                    available = true;
-                    authStatus = "custom_endpoint";
-                    detail = `Custom endpoint (${instance.apiBaseUrl.trim()})`;
-                } else {
-                    available = false;
-                    authStatus = "missing_api_key";
-                    detail = `Missing API key for ${protocol}`;
-                }
+                ({ available, authStatus, detail } = classifyNativeAuthStatus(instance, this.env));
             } else {
                 const cmd = instance.command?.trim() || defaultCliCommandForKind(instance.kind);
                 if (!cmd) {
@@ -1416,21 +1375,24 @@ export class ProviderDomain {
 
     private commitTx<T>(
         eventKind: string,
-        fn: (now: string) => { value: T; payload?: JsonValue | object; skipPublish?: boolean },
+        fn: (now: string) => { value: T; payload?: EventPayload; skipPublish?: boolean },
     ): T {
         const now = new Date().toISOString();
-        return this.store.transaction(() => {
-            const out = fn(now);
-            if (!out.skipPublish) {
-                this.store.noteWrite();
-                const revision = this.store.bumpRevision();
-                const payload = out.payload ?? null;
-                this.store.onAfterCommit(() => {
-                    this.bus.publishCommitted(revision, "provider", eventKind, payload, now);
-                });
-            }
-            return out.value;
-        });
+        return commitDomainTx(
+            this.store,
+            this.bus,
+            "provider",
+            eventKind,
+            () => {
+                const out = fn(now);
+                return {
+                    result: out.value,
+                    payload: out.payload ?? null,
+                    ...(out.skipPublish ? { skipPublish: true } : {}),
+                };
+            },
+            () => now,
+        );
     }
 
     private pruneInvalidFavoritesInTx(

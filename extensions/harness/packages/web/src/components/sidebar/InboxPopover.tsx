@@ -2,6 +2,7 @@ import type { Interaction, Session } from "@portable-devshell/harness-contracts"
 import { useRef, type FormEvent, type ReactNode, type RefObject } from "react";
 
 import {
+    shallowEqual,
     useHarnessClient,
     useHarnessSelector,
     useI18n,
@@ -39,12 +40,7 @@ export function InboxPopover({
             projects: st.server.projects,
             pendingInteractions: st.server.pendingInteractions,
         }),
-        (a, b) =>
-            a.sessions === b.sessions &&
-            a.threads === b.threads &&
-            a.inbox === b.inbox &&
-            a.projects === b.projects &&
-            a.pendingInteractions === b.pendingInteractions,
+        shallowEqual,
     );
     const { locale, t } = useI18n();
     const run = useRunAction();

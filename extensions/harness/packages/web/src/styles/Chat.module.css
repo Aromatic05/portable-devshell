@@ -61,7 +61,8 @@
 .queuedRow,
 .composerBar,
 .composerBelowRow,
-.triggerPopoverHeader {
+.triggerPopoverHeader,
+.planApprovalHeader {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -1929,12 +1930,6 @@ details[open] > summary .chevronRot {
     background: var(--bg-card);
     border: 1px solid var(--accent-blue-border);
     box-shadow: var(--shadow-sm);
-}
-.planApprovalHeader {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
 }
 .planApprovalTitleRow {
     display: inline-flex;

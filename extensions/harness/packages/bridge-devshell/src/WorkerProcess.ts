@@ -121,18 +121,7 @@ export class WorkerManagedProcess extends EventEmitter {
     }
 }
 
-export function normalizeWorkerEnv(
-    env: Record<string, string | undefined> | undefined,
-): Record<string, string | null> | undefined {
-    if (!env) return undefined;
-    const out: Record<string, string | null> = {};
-    let count = 0;
-    for (const [key, value] of Object.entries(env)) {
-        out[key] = value === undefined ? null : value;
-        count += 1;
-    }
-    return count > 0 ? out : undefined;
-}
+export { serializeRemoteEnv as normalizeWorkerEnv } from "./LocalExec.js";
 
 function parseExitCode(message: string): number {
     const match = /exit status:\s*(\d+)|status\s+(\d+)/i.exec(message);

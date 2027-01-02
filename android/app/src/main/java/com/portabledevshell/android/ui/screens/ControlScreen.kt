@@ -1,36 +1,18 @@
 package com.portabledevshell.android.ui.screens
 
-import android.annotation.SuppressLint
-import android.app.Activity
-import android.app.DownloadManager
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
-import android.net.Uri
-import android.os.Build
-import android.os.Environment
-import android.util.Log
 import android.view.View
-import android.view.ViewGroup
-import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
-import android.webkit.URLUtil
-import android.webkit.ValueCallback
-import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,7 +43,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -92,10 +73,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
-import com.portabledevshell.android.BuildConfig
 import com.portabledevshell.android.bridge.MobilePairUri
 import com.portabledevshell.android.ui.AppViewModel
-import com.portabledevshell.android.ui.components.CardCorner
 import com.portabledevshell.android.ui.components.QrScannerOverlay
 
 /**
@@ -108,7 +87,6 @@ import com.portabledevshell.android.ui.components.QrScannerOverlay
  * - Bound: pure full-bleed Web Console (zero browser title/address bar) + native offline recovery card.
  */
 @OptIn(ExperimentalMaterial3Api::class)
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun ControlScreen(
     viewModel: AppViewModel,
@@ -137,25 +115,7 @@ fun ControlScreen(
     var webLoadError by remember { mutableStateOf<String?>(null) }
     var loadedKey by remember { mutableStateOf<Pair<String, Long>?>(null) }
     var clearHistoryOnNextFinish by remember { mutableStateOf(false) }
-    var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
-
-    val fileChooserLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        val uris = if (result.resultCode == Activity.RESULT_OK) {
-            val data = result.data
-            val clip = data?.clipData
-            when {
-                clip != null && clip.itemCount > 0 -> Array(clip.itemCount) { clip.getItemAt(it).uri }
-                data?.data != null -> arrayOf(data.data!!)
-                else -> null
-            }
-        } else {
-            null
-        }
-        pendingFileCallback?.onReceiveValue(uris)
-        pendingFileCallback = null
-    }
+    val fileChooser = rememberWebViewFileChooser()
 
     val readClipboard: () -> String = {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -189,8 +149,7 @@ fun ControlScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            pendingFileCallback?.onReceiveValue(null)
-            pendingFileCallback = null
+            fileChooser.cancelPending()
             viewModel.webBridge.attachWebView(null)
             webViewRef?.destroy()
             webViewRef = null
@@ -227,71 +186,19 @@ fun ControlScreen(
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
-                    if (BuildConfig.DEBUG) {
-                        WebView.setWebContentsDebuggingEnabled(true)
-                    }
-                    WebView(ctx).apply {
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                        )
-                        setBackgroundColor(bgArgb)
-                        visibility = if (visible && webUrl != null) View.VISIBLE else View.INVISIBLE
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                        settings.useWideViewPort = true
-                        settings.loadWithOverviewMode = true
-                        settings.setSupportZoom(false)
-                        settings.builtInZoomControls = false
-                        settings.displayZoomControls = false
-
-                        val cm = CookieManager.getInstance()
-                        cm.setAcceptCookie(true)
-                        cm.setAcceptThirdPartyCookies(this, false)
-
+                    createDevShellWebView(
+                        context = ctx,
+                        bgArgb = bgArgb,
+                        initialVisible = visible && webUrl != null,
+                    ) {
                         addJavascriptInterface(viewModel.webBridge.jsInterface, "__devshellAndroid")
 
-                        setDownloadListener { downloadUrl, userAgent, contentDisposition, mimeType, _ ->
-                            if (!downloadUrl.startsWith("https://", ignoreCase = true) &&
-                                !downloadUrl.startsWith("http://", ignoreCase = true)
-                            ) {
-                                return@setDownloadListener
-                            }
-                            val fileName = URLUtil.guessFileName(downloadUrl, contentDisposition, mimeType)
-                            val cookie = if (viewModel.webBridge.isAllowedOrigin(downloadUrl)) {
-                                CookieManager.getInstance().getCookie(downloadUrl)?.takeIf { it.isNotBlank() }
-                            } else {
-                                null
-                            }
-                            fun buildRequest(publicDir: Boolean) = DownloadManager.Request(Uri.parse(downloadUrl)).apply {
-                                setMimeType(mimeType)
-                                cookie?.let { addRequestHeader("Cookie", it) }
-                                userAgent?.takeIf { it.isNotBlank() }?.let { addRequestHeader("User-Agent", it) }
-                                setTitle(fileName)
-                                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                                if (publicDir) {
-                                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
-                                } else {
-                                    setDestinationInExternalFilesDir(ctx, Environment.DIRECTORY_DOWNLOADS, fileName)
-                                }
-                            }
-                            val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                            runCatching {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                    try {
-                                        dm.enqueue(buildRequest(publicDir = true))
-                                    } catch (_: SecurityException) {
-                                        dm.enqueue(buildRequest(publicDir = false))
-                                    }
-                                } else {
-                                    dm.enqueue(buildRequest(publicDir = false))
-                                }
-                                Toast.makeText(ctx, "Downloading $fileName...", Toast.LENGTH_SHORT).show()
-                            }.onFailure {
-                                runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl))) }
-                            }
-                        }
+                        setDownloadListener(
+                            createWebViewDownloadListener(
+                                context = ctx,
+                                isAllowedOrigin = { viewModel.webBridge.isAllowedOrigin(it) },
+                            ),
+                        )
 
                         webViewClient = object : WebViewClient() {
                             private var inOAuthFlow = false
@@ -334,13 +241,8 @@ fun ControlScreen(
                                 }
                                 // Block cross-origin subframes from loading inside the privileged WebView,
                                 // and open external main-frame links in the system browser instead.
-                                if (request?.isForMainFrame == true &&
-                                    (target.startsWith("https://", ignoreCase = true) ||
-                                        target.startsWith("http://", ignoreCase = true))
-                                ) {
-                                    runCatching {
-                                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
-                                    }
+                                if (request?.isForMainFrame == true) {
+                                    ctx.openExternalHttpUrl(target)
                                 }
                                 return true
                             }
@@ -348,24 +250,10 @@ fun ControlScreen(
                             override fun shouldInterceptRequest(
                                 view: WebView?,
                                 request: WebResourceRequest?,
-                            ): WebResourceResponse? {
-                                val req = request ?: return null
-                                val target = req.url?.toString().orEmpty()
-                                val dest = req.requestHeaders["Sec-Fetch-Dest"]?.lowercase()
-                                val isSubframeDoc = !req.isForMainFrame &&
-                                    (dest == "iframe" || dest == "frame" || dest == "document")
-                                if (isSubframeDoc && !viewModel.webBridge.isAllowedOrigin(target)) {
-                                    return WebResourceResponse(
-                                        "text/plain",
-                                        "utf-8",
-                                        403,
-                                        "Forbidden",
-                                        emptyMap(),
-                                        "".byteInputStream(),
-                                    )
-                                }
-                                return null
-                            }
+                            ): WebResourceResponse? = blockCrossOriginSubframeRequest(
+                                request = request,
+                                isAllowedOrigin = { viewModel.webBridge.isAllowedOrigin(it) },
+                            )
 
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                 viewModel.webBridge.updateCurrentPageUrl(url)
@@ -420,61 +308,22 @@ fun ControlScreen(
                                 view: WebView?,
                                 detail: RenderProcessGoneDetail?,
                             ): Boolean {
-                                pendingFileCallback?.onReceiveValue(null)
-                                pendingFileCallback = null
+                                fileChooser.cancelPending()
                                 canGoBack = false
                                 viewModel.webBridge.attachWebView(null)
                                 if (webViewRef === view) webViewRef = null
                                 loadedKey = null
-                                runCatching {
-                                    (view?.parent as? ViewGroup)?.removeView(view)
-                                    view?.destroy()
-                                }
+                                view.detachAndDestroy()
                                 webViewGeneration += 1
                                 return true
                             }
                         }
 
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                                if (BuildConfig.DEBUG && consoleMessage?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                                    Log.e(
-                                        "DevShellWebView",
-                                        "${consoleMessage.sourceId().orEmpty()}:${consoleMessage.lineNumber()} ${consoleMessage.message().orEmpty()}",
-                                    )
-                                }
-                                return true
-                            }
-
-                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                loadProgress = newProgress
-                            }
-
-                            override fun onShowFileChooser(
-                                webView: WebView?,
-                                filePathCallback: ValueCallback<Array<Uri>>?,
-                                fileChooserParams: FileChooserParams?,
-                            ): Boolean {
-                                pendingFileCallback?.onReceiveValue(null)
-                                pendingFileCallback = filePathCallback
-                                val intent = runCatching { fileChooserParams?.createIntent() }.getOrNull()
-                                    ?: Intent(Intent.ACTION_GET_CONTENT).apply {
-                                        addCategory(Intent.CATEGORY_OPENABLE)
-                                        type = "*/*"
-                                    }
-                                if (fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
-                                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                                }
-                                return runCatching {
-                                    fileChooserLauncher.launch(intent)
-                                    true
-                                }.getOrElse {
-                                    pendingFileCallback?.onReceiveValue(null)
-                                    pendingFileCallback = null
-                                    true
-                                }
-                            }
-                        }
+                        webChromeClient = DevShellWebChromeClient(
+                            logTag = "DevShellWebView",
+                            fileChooser = fileChooser,
+                            onProgress = { loadProgress = it },
+                        )
 
                         viewModel.webBridge.attachWebView(this)
                         webViewRef = this
@@ -491,136 +340,95 @@ fun ControlScreen(
         if (visible) {
             if (webUrl == null) {
                 // Unbound: QR-first pairing welcome card
-                Box(
-                    modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(24.dp),
-                    contentAlignment = Alignment.Center,
+                WebViewStatusCard(
+                    icon = Icons.Default.Cloud,
+                    title = "Pair Your Control",
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(CardCorner),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.padding(24.dp),
+                    Text(
+                        text = "Run `devshell mobile` on your host and scan the QR code. Web console, native Nerd Font terminals, and local Arch worker will share one P2P-capable connection.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    controlError?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+                    }
+                    if (pairingBusy) {
+                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                    } else {
+                        Spacer(Modifier.height(4.dp))
+                        Button(
+                            onClick = { viewModel.openQrScanner() },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-                                modifier = Modifier.size(56.dp),
-                            ) {
-                                Icon(Icons.Default.Cloud, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(14.dp))
-                            }
-                            Text("Pair Your Control", style = MaterialTheme.typography.titleLarge)
-                            Text(
-                                text = "Run `devshell mobile` on your host and scan the QR code. Web console, native Nerd Font terminals, and local Arch worker will share one P2P-capable connection.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
-                            controlError?.let {
-                                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
-                            }
-                            if (pairingBusy) {
-                                CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
-                            } else {
-                                Spacer(Modifier.height(4.dp))
-                                Button(
-                                    onClick = { viewModel.openQrScanner() },
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Scan QR Code")
-                                }
-                                OutlinedButton(
-                                    onClick = ::openManualSheet,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Paste Pair Link or Manual")
-                                }
-                            }
+                            Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Scan QR Code")
+                        }
+                        OutlinedButton(
+                            onClick = ::openManualSheet,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Paste Pair Link or Manual")
                         }
                     }
                 }
             } else {
                 // Thin progress bar while Web Console is loading or re-pairing
-                val progressModifier = Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter)
-                if (pairingBusy) {
-                    LinearProgressIndicator(modifier = progressModifier, trackColor = MaterialTheme.colorScheme.background)
-                } else if (loadProgress in 1..99 && webLoadError == null) {
-                    LinearProgressIndicator(progress = { loadProgress / 100f }, modifier = progressModifier, trackColor = MaterialTheme.colorScheme.background)
-                }
+                WebViewLoadingBar(
+                    pairingBusy = pairingBusy,
+                    loadProgress = loadProgress,
+                    hasError = webLoadError != null,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
 
                 // Native offline / unreachable recovery fallback so the user is never trapped
                 webLoadError?.let { errText ->
-                    Box(
-                        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(24.dp),
-                        contentAlignment = Alignment.Center,
+                    WebViewStatusCard(
+                        icon = Icons.Default.CloudOff,
+                        title = "Control Unreachable",
+                        isError = true,
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(CardCorner),
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                        Text(webUrl, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                        Text(errText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+                        Spacer(Modifier.height(4.dp))
+                        Button(
+                            onClick = { webLoadError = null; viewModel.reloadWebConsole() },
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.padding(24.dp),
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Retry Connection")
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { viewModel.openQrScanner() },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f),
                             ) {
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
-                                    modifier = Modifier.size(56.dp),
-                                ) {
-                                    Icon(Icons.Default.CloudOff, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.padding(14.dp))
-                                }
-                                Text("Control Unreachable", style = MaterialTheme.typography.titleLarge)
-                                Text(webUrl, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-                                Text(errText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
-                                Spacer(Modifier.height(4.dp))
-                                Button(
-                                    onClick = { webLoadError = null; viewModel.reloadWebConsole() },
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Retry Connection")
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                                    OutlinedButton(
-                                        onClick = { viewModel.openQrScanner() },
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.weight(1f),
-                                    ) {
-                                        Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Scan QR")
-                                    }
-                                    OutlinedButton(
-                                        onClick = { viewModel.unbindControl(clearCookies = true) },
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.weight(1f),
-                                    ) {
-                                        Icon(Icons.Default.LinkOff, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Disconnect", color = MaterialTheme.colorScheme.error)
-                                    }
-                                }
-                                TextButton(onClick = ::openManualSheet) {
-                                    Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Edit URL or Paste Pair Link")
-                                }
+                                Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Scan QR")
                             }
+                            OutlinedButton(
+                                onClick = { viewModel.unbindControl(clearCookies = true) },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Default.LinkOff, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Disconnect", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                        TextButton(onClick = ::openManualSheet) {
+                            Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Edit URL or Paste Pair Link")
                         }
                     }
                 }

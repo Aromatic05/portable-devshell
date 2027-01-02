@@ -36,6 +36,34 @@ export function safeTokenEquals(a: string, b: string): boolean {
     return ba.length === bb.length && timingSafeEqual(ba, bb);
 }
 
+export function extractHandlePid(handle: unknown): number | undefined {
+    const o = asObj(handle);
+    if (!o) return undefined;
+    if (typeof o.pid === "number" && Number.isInteger(o.pid) && o.pid > 0) return o.pid;
+    const proc = asObj(o.child) ?? asObj(asObj(o.rpc)?.child);
+    const pid = proc?.pid;
+    return typeof pid === "number" &&
+        Number.isInteger(pid) &&
+        pid > 0 &&
+        proc?.exitCode == null &&
+        proc?.signalCode == null
+        ? pid
+        : undefined;
+}
+
+export function parseRequestUrl(
+    rawUrl: string | undefined,
+    hostHeader?: string | string[] | null,
+    fallbackPath = "/",
+): URL | undefined {
+    const rawHost = (Array.isArray(hostHeader) ? hostHeader[0] : hostHeader)?.trim();
+    try {
+        return new URL(rawUrl ?? fallbackPath, `http://${rawHost || "127.0.0.1"}`);
+    } catch {
+        return undefined;
+    }
+}
+
 export const asObj = (v: unknown): Record<string, unknown> | undefined =>
     Input.asRecord<Record<string, unknown>>(v);
 export const optStr = (v: unknown): string | undefined =>
@@ -197,4 +225,30 @@ export function commitDomainEvents<T>(
         }
         return out.result;
     });
+}
+
+export type DomainErrorHandler = (error: unknown, context: string) => void;
+
+export function reportDomainError(
+    onError: DomainErrorHandler | undefined,
+    error: unknown,
+    context: string,
+): void {
+    try {
+        onError?.(error, context);
+    } catch {
+        // Isolate error-reporter failures
+    }
+}
+
+export function fireAsyncTask(
+    fn: () => unknown,
+    context: string,
+    onError?: DomainErrorHandler,
+): void {
+    try {
+        void Promise.resolve(fn()).catch((err) => reportDomainError(onError, err, context));
+    } catch (err) {
+        reportDomainError(onError, err, context);
+    }
 }

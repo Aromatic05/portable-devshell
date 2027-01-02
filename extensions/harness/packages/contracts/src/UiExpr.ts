@@ -118,14 +118,20 @@ class ExprParser {
     private parseOr(depth: number): JsonValue | undefined {
         if (depth > MAX_EXPR_DEPTH) throw new Error("depth");
         let left = this.parseAnd(depth + 1);
-        while (this.matchOp("||")) left = Boolean(left) || Boolean(this.parseAnd(depth + 1));
+        while (this.matchOp("||")) {
+            const right = this.parseAnd(depth + 1);
+            left = Boolean(left) || Boolean(right);
+        }
         return left;
     }
 
     private parseAnd(depth: number): JsonValue | undefined {
         if (depth > MAX_EXPR_DEPTH) throw new Error("depth");
         let left = this.parseCmp(depth + 1);
-        while (this.matchOp("&&")) left = Boolean(left) && Boolean(this.parseCmp(depth + 1));
+        while (this.matchOp("&&")) {
+            const right = this.parseCmp(depth + 1);
+            left = Boolean(left) && Boolean(right);
+        }
         return left;
     }
 

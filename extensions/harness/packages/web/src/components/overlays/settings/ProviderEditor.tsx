@@ -21,6 +21,9 @@ import {
     useRunAction,
 } from "../../../context/HarnessContext.js";
 import {
+    buildApprovalProfileOptions,
+    buildExecutionModeOptions,
+    buildReasoningEffortOptions,
     collectDriverModels,
     formatCompactNumber,
     formatDriverLabel,
@@ -30,7 +33,6 @@ import {
     CheckIcon,
     ChevronDownIcon,
     ChevronRightIcon,
-    CopyIcon,
     LockIcon,
     PlusIcon,
     ProviderGlyph,
@@ -41,6 +43,7 @@ import {
 import {
     Btn,
     ConfirmButton,
+    CopyButton,
     Dot,
     EmptyState,
     Field,
@@ -240,6 +243,88 @@ const driverToDraft = (d: DriverInstanceConfig): ProviderDraft => {
     };
 };
 
+function buildProviderPayload(draft: ProviderDraft) {
+    const env: Record<string, string> = {};
+    const preserveSecretEnvKeys: string[] = [];
+    for (const r of draft.envRows) {
+        const k = r.key.trim();
+        if (!k) continue;
+        if (r.masked && !r.value) preserveSecretEnvKeys.push(k);
+        else env[k] = r.value;
+    }
+    const name = draft.name.trim();
+    const accountTag = draft.accountTag.trim().slice(0, 2);
+    const profilePath = draft.profilePath.trim();
+    const apiBaseUrl = draft.apiBaseUrl.trim();
+    const apiKey = draft.apiKey.trim();
+    const command = draft.command.trim();
+    const defaultModel = draft.defaultModel.trim();
+    const args = draft.argsText
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+    const customModels = draft.customModels.map((id) => ({ id }));
+    const base = { name, enabled: draft.enabled, customModels };
+
+    const createPayload = {
+        ...base,
+        kind: draft.kind,
+        ...(accountTag ? { accountTag } : {}),
+        ...(draft.kind !== "native" && draft.profileMode ? { profileMode: draft.profileMode } : {}),
+        ...(draft.kind !== "native" && draft.profileMode === "custom" && profilePath
+            ? { profilePath }
+            : {}),
+        ...(draft.kind === "native"
+            ? {
+                  protocol: draft.protocol,
+                  ...(apiBaseUrl ? { apiBaseUrl } : {}),
+                  ...(apiKey ? { apiKey } : {}),
+              }
+            : { ...(command ? { command } : {}), args }),
+        ...(Object.keys(env).length > 0 ? { env } : {}),
+        ...(defaultModel ? { defaultModel } : {}),
+        ...(draft.defaultExecutionMode ? { defaultExecutionMode: draft.defaultExecutionMode } : {}),
+        ...(draft.defaultApprovalProfile
+            ? { defaultApprovalProfile: draft.defaultApprovalProfile }
+            : {}),
+        ...(draft.defaultReasoningEffort
+            ? { defaultReasoningEffort: draft.defaultReasoningEffort }
+            : {}),
+    };
+
+    const updatePayload = (driverInstanceId: string) => ({
+        driverInstanceId,
+        ...base,
+        accountTag: accountTag || null,
+        ...(draft.kind !== "native"
+            ? {
+                  profileMode: draft.profileMode || null,
+                  profilePath:
+                      draft.profileMode === "custom"
+                          ? profilePath || null
+                          : draft.profileMode === "default"
+                            ? null
+                            : undefined,
+              }
+            : {}),
+        ...(draft.kind === "native"
+            ? {
+                  protocol: draft.protocol,
+                  apiBaseUrl: apiBaseUrl || null,
+                  ...(draft.clearApiKey ? { apiKey: null } : apiKey ? { apiKey } : {}),
+              }
+            : { command: command || null, args }),
+        env,
+        preserveSecretEnvKeys,
+        defaultModel: defaultModel || null,
+        defaultExecutionMode: draft.defaultExecutionMode || null,
+        defaultApprovalProfile: draft.defaultApprovalProfile || null,
+        defaultReasoningEffort: draft.defaultReasoningEffort || null,
+    });
+
+    return { createPayload, updatePayload };
+}
+
 export function isProviderDirty(
     ui: ProviderEditorState,
     drivers: Readonly<Record<string, DriverInstanceConfig>>,
@@ -300,7 +385,6 @@ export function ProviderEditor({
     const [revealEmail, setRevealEmail] = useState(false);
     const [showAddCustomModel, setShowAddCustomModel] = useState(false);
     const [showAdvanced, setShowAdvanced] = useState(false);
-    const [copiedKey, setCopiedKey] = useState<string | undefined>(undefined);
 
     useEffect(() => {
         setShowApiKeyAuth(false);
@@ -336,11 +420,29 @@ export function ProviderEditor({
     const activeAuthFlow =
         authFlow && active && authFlow.driverInstanceId === active.id ? authFlow : undefined;
 
-    const copyText = (key: string, text: string) => {
-        void navigator.clipboard?.writeText(text).then(() => {
-            setCopiedKey(key);
-            window.setTimeout(() => setCopiedKey((c) => (c === key ? undefined : c)), 1600);
-        });
+    const probeAndRefreshQuota = async (
+        target?: DriverInstanceConfig,
+        opts?: { readonly quiet?: boolean; readonly probeNonNative?: boolean },
+    ) => {
+        const runProbe = (driverInstanceId?: string) => {
+            const p = client.providers.probe(driverInstanceId ? { driverInstanceId } : undefined);
+            return opts?.quiet ? p.catch(() => {}) : p;
+        };
+        const refreshQuotaFor = (driverInstanceId: string) =>
+            client.providers.refreshQuota({ driverInstanceId, force: true }).catch(() => {});
+        if (target) {
+            if (target.kind === "native" || opts?.probeNonNative !== false) {
+                await runProbe(target.id);
+            }
+            if (target.kind !== "native") await refreshQuotaFor(target.id);
+            return;
+        }
+        await runProbe();
+        await Promise.all(
+            drivers
+                .filter((d) => d.enabled && d.kind !== "native")
+                .map((d) => refreshQuotaFor(d.id)),
+        );
     };
 
     const withBusy = async <T,>(
@@ -392,107 +494,13 @@ export function ProviderEditor({
             setUi({ error: t("Display name is required.") });
             return undefined;
         }
-        const env: Record<string, string> = {};
-        const preserveSecretEnvKeys: string[] = [];
-        for (const r of draft.envRows) {
-            const k = r.key.trim();
-            if (!k) continue;
-            if (r.masked && !r.value) {
-                preserveSecretEnvKeys.push(k);
-            } else {
-                env[k] = r.value;
-            }
-        }
-        const args = draft.argsText
-            .split(",")
-            .map((s) => s.trim())
-            .filter(Boolean);
-        const customModels = draft.customModels.map((id) => ({ id }));
+        const { createPayload, updatePayload } = buildProviderPayload(draft);
         const saved = await withBusy(
             "save",
             async () => {
-                if (ui.creating) {
-                    return client.providers.create({
-                        name: draft.name.trim(),
-                        kind: draft.kind,
-                        enabled: draft.enabled,
-                        ...(draft.accountTag.trim()
-                            ? { accountTag: draft.accountTag.trim().slice(0, 2) }
-                            : {}),
-                        ...(draft.kind !== "native" && draft.profileMode
-                            ? { profileMode: draft.profileMode }
-                            : {}),
-                        ...(draft.kind !== "native" &&
-                        draft.profileMode === "custom" &&
-                        draft.profilePath.trim()
-                            ? { profilePath: draft.profilePath.trim() }
-                            : {}),
-                        ...(draft.kind === "native"
-                            ? {
-                                  protocol: draft.protocol,
-                                  ...(draft.apiBaseUrl.trim()
-                                      ? { apiBaseUrl: draft.apiBaseUrl.trim() }
-                                      : {}),
-                                  ...(draft.apiKey.trim() ? { apiKey: draft.apiKey.trim() } : {}),
-                              }
-                            : {
-                                  ...(draft.command.trim()
-                                      ? { command: draft.command.trim() }
-                                      : {}),
-                                  args,
-                              }),
-                        ...(Object.keys(env).length > 0 ? { env } : {}),
-                        ...(draft.defaultModel.trim()
-                            ? { defaultModel: draft.defaultModel.trim() }
-                            : {}),
-                        ...(draft.defaultExecutionMode
-                            ? { defaultExecutionMode: draft.defaultExecutionMode }
-                            : {}),
-                        ...(draft.defaultApprovalProfile
-                            ? { defaultApprovalProfile: draft.defaultApprovalProfile }
-                            : {}),
-                        ...(draft.defaultReasoningEffort
-                            ? { defaultReasoningEffort: draft.defaultReasoningEffort }
-                            : {}),
-                        customModels,
-                    });
-                }
+                if (ui.creating) return client.providers.create(createPayload);
                 if (!active) return undefined;
-                return client.providers.update({
-                    driverInstanceId: active.id,
-                    name: draft.name.trim(),
-                    enabled: draft.enabled,
-                    accountTag: draft.accountTag.trim().slice(0, 2) || null,
-                    ...(draft.kind !== "native"
-                        ? {
-                              profileMode: draft.profileMode || null,
-                              profilePath:
-                                  draft.profileMode === "custom"
-                                      ? draft.profilePath.trim() || null
-                                      : draft.profileMode === "default"
-                                        ? null
-                                        : undefined,
-                          }
-                        : {}),
-                    ...(draft.kind === "native"
-                        ? {
-                              protocol: draft.protocol,
-                              apiBaseUrl: draft.apiBaseUrl.trim() || null,
-                              ...(draft.clearApiKey
-                                  ? { apiKey: null }
-                                  : draft.apiKey.trim()
-                                    ? { apiKey: draft.apiKey.trim() }
-                                    : {}),
-                          }
-                        : { command: draft.command.trim() || null, args }),
-                    env,
-                    preserveSecretEnvKeys,
-                    defaultModel: draft.defaultModel.trim() || null,
-                    defaultExecutionMode: draft.defaultExecutionMode || null,
-                    defaultApprovalProfile: draft.defaultApprovalProfile || null,
-                    defaultReasoningEffort: draft.defaultReasoningEffort || null,
-                    customModels,
-                });
+                return client.providers.update(updatePayload(active.id));
             },
             quiet ? undefined : t("Provider saved"),
         );
@@ -504,12 +512,8 @@ export function ProviderEditor({
                 baselineDraft: undefined,
                 pendingSwitchId: undefined,
             });
-            if (saved.enabled && saved.kind !== "native") {
-                void client.providers
-                    .refreshQuota({ driverInstanceId: saved.id, force: true })
-                    .catch(() => {});
-            } else if (saved.enabled && saved.kind === "native") {
-                void client.providers.probe({ driverInstanceId: saved.id }).catch(() => {});
+            if (saved.enabled) {
+                void probeAndRefreshQuota(saved, { quiet: true, probeNonNative: false });
             }
         }
         return saved;
@@ -724,23 +728,7 @@ export function ProviderEditor({
                         <IconBtn
                             label={ui.busy === "probe" ? t("Probing...") : t("Refresh all")}
                             disabled={ui.busy === "probe"}
-                            onClick={() =>
-                                void withBusy("probe", async () => {
-                                    await client.providers.probe();
-                                    await Promise.all(
-                                        drivers
-                                            .filter((d) => d.enabled && d.kind !== "native")
-                                            .map((d) =>
-                                                client.providers
-                                                    .refreshQuota({
-                                                        driverInstanceId: d.id,
-                                                        force: true,
-                                                    })
-                                                    .catch(() => {}),
-                                            ),
-                                    );
-                                })
-                            }
+                            onClick={() => void withBusy("probe", () => probeAndRefreshQuota())}
                         >
                             <RefreshIcon size={13} />
                         </IconBtn>
@@ -882,19 +870,9 @@ export function ProviderEditor({
                                         icon={<RefreshIcon size={12} />}
                                         disabled={ui.busy === "probe"}
                                         onClick={() =>
-                                            void withBusy("probe", async () => {
-                                                await client.providers.probe({
-                                                    driverInstanceId: active.id,
-                                                });
-                                                if (active.kind !== "native") {
-                                                    await client.providers
-                                                        .refreshQuota({
-                                                            driverInstanceId: active.id,
-                                                            force: true,
-                                                        })
-                                                        .catch(() => {});
-                                                }
-                                            })
+                                            void withBusy("probe", () =>
+                                                probeAndRefreshQuota(active),
+                                            )
                                         }
                                     >
                                         {t("Refresh Probe")}
@@ -1086,18 +1064,12 @@ export function ProviderEditor({
                                             >
                                                 {draft.profilePath}
                                             </span>
-                                            <IconBtn
-                                                label={t("Copy")}
-                                                onClick={() =>
-                                                    void copyText("profilePath", draft.profilePath)
-                                                }
-                                            >
-                                                {copiedKey === "profilePath" ? (
-                                                    <CheckIcon size={12} />
-                                                ) : (
-                                                    <CopyIcon size={12} />
-                                                )}
-                                            </IconBtn>
+                                            <CopyButton
+                                                iconOnly
+                                                iconSize={12}
+                                                text={draft.profilePath}
+                                                ariaLabel={t("Copy")}
+                                            />
                                         </div>
                                     </Field>
                                 ) : draft.profileMode === "managed" ? (
@@ -1352,21 +1324,12 @@ export function ProviderEditor({
                                                         <Tag variant="violet" mono>
                                                             {activeAuthFlow.userCode}
                                                         </Tag>
-                                                        <IconBtn
-                                                            label={t("Copy")}
-                                                            onClick={() =>
-                                                                copyText(
-                                                                    "code",
-                                                                    activeAuthFlow.userCode!,
-                                                                )
-                                                            }
-                                                        >
-                                                            {copiedKey === "code" ? (
-                                                                <CheckIcon size={12} />
-                                                            ) : (
-                                                                <CopyIcon size={12} />
-                                                            )}
-                                                        </IconBtn>
+                                                        <CopyButton
+                                                            iconOnly
+                                                            iconSize={12}
+                                                            text={activeAuthFlow.userCode}
+                                                            ariaLabel={t("Copy")}
+                                                        />
                                                     </div>
                                                 )}
                                             {(activeAuthFlow.authUrl ||
@@ -1387,22 +1350,15 @@ export function ProviderEditor({
                                                         >
                                                             {t("Open Sign-In Page")}
                                                         </Btn>
-                                                        <IconBtn
-                                                            label={t("Copy link")}
-                                                            onClick={() =>
-                                                                copyText(
-                                                                    "url",
-                                                                    (activeAuthFlow.authUrl ??
-                                                                        activeAuthFlow.verificationUri)!,
-                                                                )
+                                                        <CopyButton
+                                                            iconOnly
+                                                            iconSize={12}
+                                                            text={
+                                                                (activeAuthFlow.authUrl ??
+                                                                    activeAuthFlow.verificationUri)!
                                                             }
-                                                        >
-                                                            {copiedKey === "url" ? (
-                                                                <CheckIcon size={12} />
-                                                            ) : (
-                                                                <CopyIcon size={12} />
-                                                            )}
-                                                        </IconBtn>
+                                                            ariaLabel={t("Copy link")}
+                                                        />
                                                     </div>
                                                 )}
                                             {activeAuthFlow.needsCodeInput &&
@@ -1706,14 +1662,9 @@ export function ProviderEditor({
                                             <SelectMenu
                                                 value={draft.defaultReasoningEffort}
                                                 ariaLabel={t("Default Reasoning Effort")}
-                                                options={[
-                                                    { value: "", label: t("Default") },
-                                                    { value: "low", label: t("Low") },
-                                                    { value: "medium", label: t("Medium") },
-                                                    { value: "high", label: t("High") },
-                                                    { value: "xhigh", label: t("Extra High") },
-                                                    { value: "max", label: t("Max") },
-                                                ]}
+                                                options={buildReasoningEffortOptions(t, {
+                                                    includeDefault: true,
+                                                })}
                                                 onChange={(defaultReasoningEffort) =>
                                                     patchDraft({ defaultReasoningEffort })
                                                 }
@@ -1723,21 +1674,9 @@ export function ProviderEditor({
                                             <SelectMenu
                                                 value={draft.defaultExecutionMode}
                                                 ariaLabel={t("Default Execution Mode")}
-                                                options={[
-                                                    {
-                                                        value: "",
-                                                        label: t("Inherit (Global Default)"),
-                                                    },
-                                                    { value: "local-hybrid", label: t("Hybrid") },
-                                                    {
-                                                        value: "devshell-strict",
-                                                        label: t("Full DevShell"),
-                                                    },
-                                                    {
-                                                        value: "local-only",
-                                                        label: t("No DevShell"),
-                                                    },
-                                                ]}
+                                                options={buildExecutionModeOptions(t, {
+                                                    includeInherit: true,
+                                                })}
                                                 onChange={(defaultExecutionMode) =>
                                                     patchDraft({ defaultExecutionMode })
                                                 }
@@ -1747,19 +1686,9 @@ export function ProviderEditor({
                                             <SelectMenu
                                                 value={draft.defaultApprovalProfile}
                                                 ariaLabel={t("Default Approval Profile")}
-                                                options={[
-                                                    {
-                                                        value: "",
-                                                        label: t("Inherit (Global Default)"),
-                                                    },
-                                                    { value: "plan", label: t("Plan") },
-                                                    { value: "ask", label: t("Supervised") },
-                                                    {
-                                                        value: "workspace-auto",
-                                                        label: t("Workspace Auto"),
-                                                    },
-                                                    { value: "auto", label: t("Full Access") },
-                                                ]}
+                                                options={buildApprovalProfileOptions(t, {
+                                                    includeInherit: true,
+                                                })}
                                                 onChange={(defaultApprovalProfile) =>
                                                     patchDraft({ defaultApprovalProfile })
                                                 }

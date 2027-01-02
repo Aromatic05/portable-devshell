@@ -17,6 +17,7 @@ import {
     type DriverToolExecutor,
 } from "@portable-devshell/harness-driver-core";
 
+import { parseRequestUrl } from "../../base/index.js";
 import {
     TOOL_CALL_NAME,
     TOOL_SEARCH_NAME,
@@ -497,7 +498,8 @@ export class McpGateway {
     }
 
     async handleRequest(req: Request): Promise<Response> {
-        const url = new URL(req.url, "http://127.0.0.1");
+        const url = parseRequestUrl(req.url, undefined, "/mcp/bridge");
+        if (!url) return jsonResponse(rpcError(null, -32600, "Invalid request URL"), 400);
         const token = extractBearerToken(
             req.headers.get("authorization"),
             req.headers.get("x-mcp-token"),
@@ -541,7 +543,13 @@ export class McpGateway {
     }
 
     async handleNodeRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
-        const url = new URL(req.url ?? "/mcp/bridge", `http://${req.headers.host ?? "127.0.0.1"}`);
+        const url = parseRequestUrl(req.url, req.headers.host, "/mcp/bridge");
+        if (!url) {
+            res.statusCode = 400;
+            res.setHeader("content-type", "application/json");
+            res.end(JSON.stringify(rpcError(null, -32600, "Invalid request URL")));
+            return;
+        }
         const method = (req.method ?? "GET").toUpperCase();
         const controller = new AbortController();
         res.on("close", () => {

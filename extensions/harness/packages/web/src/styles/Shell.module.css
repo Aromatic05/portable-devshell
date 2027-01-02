@@ -997,7 +997,6 @@
     flex-shrink: 0;
 }
 .botsHeaderLeft,
-.botsHeaderActions,
 .botsInlineRow,
 .botsFlatTitleRow,
 .botsFlatRight {
@@ -1035,14 +1034,12 @@
     opacity: 0.75;
     font-variant-numeric: tabular-nums;
 }
-.botsBody,
 .botsScroll {
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
     padding: 24px 28px 56px;
 }
-.botsPane,
 .botsInner {
     max-width: 860px;
     margin: 0 auto;
@@ -1143,19 +1140,6 @@
 .botsChevron {
     color: var(--text-muted);
     flex-shrink: 0;
-}
-.botsDetail {
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-}
-.botsDetailBar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding-bottom: 12px;
-    border-bottom: 1px solid var(--border-hairline);
 }
 .botsDetailTitle {
     flex: 1 1 0;
@@ -1262,14 +1246,6 @@
     flex-direction: column;
     gap: 14px;
     margin-top: 12px;
-}
-.botsDetailFooter {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding-top: 14px;
-    border-top: 1px solid var(--border-hairline);
 }
 .botsSearchHits {
     display: flex;

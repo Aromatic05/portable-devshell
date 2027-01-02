@@ -368,6 +368,6 @@ export function attenuateBoundary(
         ...(allowedPaths !== undefined ? { allowedPaths } : {}),
         ...(readOnly ? { readOnly: true } : {}),
         ...(maxDepth !== undefined ? { maxDepth } : {}),
-        propagateToChildren: requested.propagateToChildren ?? true,
+        propagateToChildren: true,
     };
 }

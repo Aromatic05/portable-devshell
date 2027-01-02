@@ -245,10 +245,6 @@ function parseFrontmatterAndBody(markdown: string): {
     };
 }
 
-export function parseExtendedSkillFrontmatter(markdown: string): ExtendedSkillFrontmatter {
-    return parseFrontmatterAndBody(markdown).ext;
-}
-
 export class SkillsDomain {
     private readonly homeDir: string;
     private readonly builtinDirs: readonly string[];

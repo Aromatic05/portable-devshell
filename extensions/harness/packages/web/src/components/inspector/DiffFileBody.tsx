@@ -14,6 +14,7 @@ import { useI18n } from "../../context/HarnessContext.js";
 import { buildSplitDiffRows, parseUnifiedPatch, type ParsedDiffLine } from "../../lib/format.js";
 import {
     getHljsVersion,
+    guessLanguageFromPath,
     highlightCodeHtml,
     isHljsLanguagePending,
     sanitizeHtml,
@@ -24,20 +25,6 @@ import { Btn, ConfirmButton } from "../ui/Primitives.js";
 import { buildHunkPatch, extractDiffExcerpt } from "./DiffUtils.js";
 
 const MAX_INITIAL_DIFF_LINES = 400;
-
-const DIFF_EXT: Readonly<Record<string, string>> = Object.fromEntries(
-    "ts,tsx:typescript|js,jsx:javascript|json:json|css:css|html,xml:xml|md:markdown|py:python|rs:rust|go:go|sh:bash|yml,yaml:yaml|toml:ini|sql:sql|c:c|cpp:cpp|java:java"
-        .split("|")
-        .flatMap((g) => {
-            const [exts, lang] = g.split(":");
-            return exts!.split(",").map((e) => [e, lang!]);
-        }),
-);
-
-function detectDiffLang(path: string): string | undefined {
-    const dot = path.lastIndexOf(".");
-    return dot > 0 ? DIFF_EXT[path.slice(dot + 1).toLowerCase()] : undefined;
-}
 
 function diffLineHtml(line: ParsedDiffLine, lang?: string): string {
     const pfx =
@@ -99,7 +86,7 @@ export const DiffFileBody = memo(function DiffFileBody({
     renderComposer,
 }: DiffFileBodyProps) {
     const { t } = useI18n();
-    const lang = detectDiffLang(file.path);
+    const lang = guessLanguageFromPath(file.path);
     const [hljsVer, setHljsVer] = useState(getHljsVersion);
     const parsedAll = useMemo(
         () => (file.patch ? parseUnifiedPatch(file.patch) : []),

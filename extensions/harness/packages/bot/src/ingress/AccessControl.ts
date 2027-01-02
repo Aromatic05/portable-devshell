@@ -6,6 +6,7 @@ import type {
     ChannelChatType,
 } from "@portable-devshell/harness-contracts";
 import type { InboundEnvelope } from "../adapters/ChannelAdapter.js";
+import { isGroupChatType } from "../policy/BotPermissionPolicy.js";
 
 export interface PairingChallenge {
     readonly code: string;
@@ -18,8 +19,6 @@ export interface PairingChallenge {
     lastText?: string;
     readonly createdAt: string;
     readonly expiresAt: string;
-    readonly maxAttempts: number;
-    attempts: number;
     status: "pending" | "approved" | "revoked" | "expired";
 }
 
@@ -35,7 +34,6 @@ export interface AccessPolicyConfig {
     readonly blockedChatIds?: readonly string[];
     readonly triggerKeywords?: readonly string[];
     readonly pairingTtlMs?: number;
-    readonly pairingMaxAttempts?: number;
     readonly rateLimitWindowMs?: number;
     readonly rateLimitMaxEvents?: number;
 }
@@ -62,7 +60,6 @@ export type AccessDecision =
       };
 
 const DEFAULT_PAIRING_TTL_MS = 10 * 60 * 1_000;
-const DEFAULT_PAIRING_MAX_ATTEMPTS = 5;
 const DEFAULT_RATE_WINDOW_MS = 10_000;
 const DEFAULT_RATE_MAX_EVENTS = 15;
 const APPROVAL_FAIL_WINDOW_MS = 10 * 60 * 1_000;
@@ -200,11 +197,7 @@ export class AccessControl {
             return { allowed: false, reason: "user_not_allowed" };
         }
 
-        const isGroup =
-            envelope.chatType === "group" ||
-            envelope.chatType === "supergroup" ||
-            envelope.chatType === "room" ||
-            envelope.chatType === "channel";
+        const isGroup = isGroupChatType(envelope.chatType);
 
         // Anti-spam & anti-bot-loop: drop rapid identical duplicates (4s), light group cooldown for members (3s),
         // and cap sustained rapid exchanges (> 8 msgs / 60s) from non-privileged senders to prevent bot-to-bot loops.
@@ -295,7 +288,6 @@ export class AccessControl {
                 const challenge = this.issueOrGetPairing(
                     envelope,
                     policy.pairingTtlMs ?? DEFAULT_PAIRING_TTL_MS,
-                    policy.pairingMaxAttempts ?? DEFAULT_PAIRING_MAX_ATTEMPTS,
                 );
                 return {
                     allowed: false,
@@ -323,7 +315,6 @@ export class AccessControl {
             "botId" | "senderId" | "senderDisplayName" | "chatType" | "externalChatId" | "topicId"
         > & { readonly text?: string },
         ttlMs = DEFAULT_PAIRING_TTL_MS,
-        maxAttempts = DEFAULT_PAIRING_MAX_ATTEMPTS,
     ): PairingChallenge {
         const now = this.nowFn();
         this.prunePairings(now);
@@ -351,8 +342,6 @@ export class AccessControl {
             ...(preview ? { lastText: preview } : {}),
             createdAt: new Date(now).toISOString(),
             expiresAt: new Date(now + ttlMs).toISOString(),
-            maxAttempts,
-            attempts: 0,
             status: "pending",
         };
         this.pairingsByCode.set(code, challenge);
@@ -381,12 +370,6 @@ export class AccessControl {
             }
             fails.push(now);
             this.approvalFailures.set(scopeKey, fails);
-            return null;
-        }
-        challenge.attempts += 1;
-        if (challenge.attempts > challenge.maxAttempts) {
-            challenge.status = "revoked";
-            this.pairingsByCode.delete(normalized);
             return null;
         }
         challenge.status = "approved";

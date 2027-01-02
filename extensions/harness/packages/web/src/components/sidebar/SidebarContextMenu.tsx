@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import {
+    shallowEqual,
     useHarness,
     useHarnessSelector,
     useI18n,
@@ -72,10 +73,7 @@ function SidebarContextMenuBody({
                       )
                     : undefined,
         }),
-        (a, b) =>
-            a.overlay === b.overlay &&
-            a.projectsMap === b.projectsMap &&
-            a.threadPath === b.threadPath,
+        shallowEqual,
     );
     const { t } = useI18n();
     const run = useRunAction();

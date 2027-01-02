@@ -10,6 +10,7 @@ import {
     selectThreadTimeline,
     type TimelineTurnSegment,
 } from "@portable-devshell/harness-client-runtime";
+import type { ToolCallItem } from "@portable-devshell/harness-contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useHarnessClient, useHarnessSelector, useI18n } from "../../context/HarnessContext.js";
@@ -30,7 +31,11 @@ import { SemanticToolCallView } from "./SemanticToolCallView.js";
 import { StepItemView } from "./StepItemView.js";
 import { TranscriptWaitingBar } from "./TranscriptWaitingBar.js";
 import { TurnMinimap, type TurnMinimapEntry } from "./TurnMinimap.js";
-import { formatPreReplyPhaseLabel, TurnProcessGroup } from "./TurnProcessGroup.js";
+import {
+    formatPreReplyPhaseLabel,
+    TurnProcessGroup,
+    type TurnProcessGroupProps,
+} from "./TurnProcessGroup.js";
 
 export interface TranscriptFeedProps {
     readonly sessionId: string;
@@ -56,19 +61,22 @@ interface FeedUiState {
     readonly loadingOlder?: boolean;
 }
 
+const extractBlockToolCalls = (
+    block: TimelineTurnSegment["blocks"][number],
+): readonly ToolCallItem[] =>
+    block.kind === "single_tool"
+        ? [block.call]
+        : block.kind === "process_group"
+          ? block.steps.flatMap((s) => (s.kind === "tool" ? [s.call] : []))
+          : [];
+
 function summarizeSegmentAssistant(seg: TimelineTurnSegment, locale: "zh" | "en"): string {
     for (let i = seg.blocks.length - 1; i >= 0; i -= 1) {
         const b = seg.blocks[i]!;
         if (b.kind === "item" && b.item.kind === "assistant_message" && b.item.text.trim())
             return compactPreview(b.item.text, 160);
     }
-    const calls = seg.blocks.flatMap((b) =>
-        b.kind === "single_tool"
-            ? [b.call]
-            : b.kind === "process_group"
-              ? b.steps.flatMap((s) => (s.kind === "tool" ? [s.call] : []))
-              : [],
-    );
+    const calls = seg.blocks.flatMap(extractBlockToolCalls);
     return calls.length ? compactPreview(summarizeToolGroupSemantic(calls, locale), 160) : "";
 }
 
@@ -365,28 +373,22 @@ export function TranscriptFeed({
 
     const handleMouseUp = () => {
         if (effectiveSurface !== "main") return;
+        const clearSelection = () =>
+            setFeedUi((p) => (p.selection ? { ...p, selection: null } : p));
         const winSel = window.getSelection();
         const wrap = wrapRef.current;
         const inner = innerRef.current;
-        if (!winSel || winSel.isCollapsed || !wrap || !inner) {
-            setFeedUi((p) => (p.selection ? { ...p, selection: null } : p));
-            return;
-        }
+        if (!winSel || winSel.isCollapsed || !wrap || !inner) return clearSelection();
         const text = winSel.toString().trim();
         if (
             text.length < 2 ||
             !inner.contains(winSel.anchorNode) ||
             !inner.contains(winSel.focusNode)
-        ) {
-            setFeedUi((p) => (p.selection ? { ...p, selection: null } : p));
-            return;
-        }
+        )
+            return clearSelection();
         const rect = winSel.getRangeAt(0).getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0) return clearSelection();
         const wrapRect = wrap.getBoundingClientRect();
-        if (rect.width === 0 && rect.height === 0) {
-            setFeedUi((p) => (p.selection ? { ...p, selection: null } : p));
-            return;
-        }
         setFeedUi((p) => ({
             ...p,
             selection: {
@@ -429,13 +431,7 @@ export function TranscriptFeed({
         const last = timeline.segments.at(-1);
         if (!last) return undefined;
         for (let i = last.blocks.length - 1; i >= 0; i -= 1) {
-            const b = last.blocks[i]!;
-            const calls =
-                b.kind === "single_tool"
-                    ? [b.call]
-                    : b.kind === "process_group"
-                      ? b.steps.flatMap((s) => (s.kind === "tool" ? [s.call] : []))
-                      : [];
+            const calls = extractBlockToolCalls(last.blocks[i]!);
             for (let j = calls.length - 1; j >= 0; j -= 1) {
                 const c = calls[j]!;
                 if (c.status === "running" && classifySemanticTool(c.toolName) === "event_wait") {
@@ -447,6 +443,24 @@ export function TranscriptFeed({
         }
         return undefined;
     }, [timeline.segments]);
+
+    const renderPreReplyGroup = (
+        id: string,
+        targetThreadId: string,
+        extra?: Pick<TurnProcessGroupProps, "turn" | "segmentStartMs" | "isMultiSegmentTurn">,
+    ) => (
+        <TurnProcessGroup
+            id={id}
+            steps={[]}
+            toolCount={0}
+            isRunning
+            phaseLabel={phaseLabel}
+            phaseDetail={phaseDetail}
+            sessionId={sessionId}
+            threadId={targetThreadId}
+            {...extra}
+        />
+    );
 
     const isThreadRunning = thread?.status === "running";
     const lastSeg = timeline.segments.at(-1);
@@ -659,21 +673,12 @@ export function TranscriptFeed({
                                         />
                                     );
                                 })}
-                                {showPreReplyInSeg && (
-                                    <TurnProcessGroup
-                                        id={`pre:${seg.id}`}
-                                        steps={[]}
-                                        toolCount={0}
-                                        isRunning
-                                        phaseLabel={phaseLabel}
-                                        phaseDetail={phaseDetail}
-                                        turn={seg.turn}
-                                        segmentStartMs={segmentStartMs}
-                                        isMultiSegmentTurn={isMultiSegmentTurn}
-                                        sessionId={sessionId}
-                                        threadId={seg.threadId}
-                                    />
-                                )}
+                                {showPreReplyInSeg &&
+                                    renderPreReplyGroup(`pre:${seg.id}`, seg.threadId, {
+                                        turn: seg.turn,
+                                        segmentStartMs,
+                                        isMultiSegmentTurn,
+                                    })}
                                 {showAbortedBar && (
                                     <div
                                         className={styles.abortedTurnBar}
@@ -727,18 +732,12 @@ export function TranscriptFeed({
                         </div>
                     ))}
 
-                    {hasNewPendingTurn && (isThreadRunning || Boolean(timeline.startupPhase)) && (
-                        <TurnProcessGroup
-                            id={`pre:${threadId}:${timeline.startupPhase?.turnId ?? "pending"}`}
-                            steps={[]}
-                            toolCount={0}
-                            isRunning
-                            phaseLabel={phaseLabel}
-                            phaseDetail={phaseDetail}
-                            sessionId={sessionId}
-                            threadId={threadId}
-                        />
-                    )}
+                    {hasNewPendingTurn &&
+                        (isThreadRunning || Boolean(timeline.startupPhase)) &&
+                        renderPreReplyGroup(
+                            `pre:${threadId}:${timeline.startupPhase?.turnId ?? "pending"}`,
+                            threadId,
+                        )}
 
                     <TranscriptWaitingBar
                         thread={thread}

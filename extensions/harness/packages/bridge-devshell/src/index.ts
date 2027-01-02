@@ -28,7 +28,6 @@ export {
     type ExecCommandResult,
 } from "./LocalExec.js";
 export {
-    BRIDGE_CODE_EVAL_TOOL,
     BRIDGE_INSTANCE_LIST_TOOL,
     BRIDGE_TOOL_PREFIX,
     assertInstanceAllowed,

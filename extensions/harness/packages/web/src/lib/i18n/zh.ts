@@ -164,7 +164,6 @@ export const ZH: Record<string, string> = {
     "Ask in side chat": "在侧边对话提问",
     "Scroll to bottom": "回到底部",
     "Conversation transcript": "对话记录",
-    "Open Project Settings for {name}": "打开 {name} 的项目设置",
     "Copied {path}": "已复制 {path}",
     "Workspace surfaces": "工作区面板开关",
     "Ask anything... (/, $, @)": "输入任何问题… (/, $, @)",
@@ -588,11 +587,9 @@ export const ZH: Record<string, string> = {
     "No settings found": "未找到相关设置",
     "Settings navigation": "设置导航",
     "All Projects": "全部项目",
-    "Applying settings for": "当前配置范围：",
     "Settings project scope": "设置所属项目范围",
     on: "于",
     "Close settings": "关闭设置",
-    "Project Settings — {name}": "项目设置 — {name}",
     "Agent Providers ({count})": "代理提供方 ({count})",
     "Refresh all": "全部刷新",
     "You have unsaved provider changes. Discard them and switch?":
@@ -710,7 +707,6 @@ export const ZH: Record<string, string> = {
     Allow: "允许",
     "Tool Name": "工具名称",
     "Pattern (optional)": "匹配模式（可选）",
-    "Description / Label (optional)": "说明 / 标签（可选）",
     "Add Rule": "添加规则",
     "No project permission rules configured yet.": "暂未配置项目权限规则。",
     Revoke: "撤销",
@@ -759,8 +755,6 @@ export const ZH: Record<string, string> = {
     "Edit Title Instructions": "编辑标题生成指令",
     "Guides the utility model on thread title style, language, or length. Leave empty for default.":
         "指导辅助模型如何生成会话标题（如风格、语言、字数）；留空则使用默认规则。",
-    "Optional system prompt or persona injected on every turn of this bot session.":
-        "可选的系统提示词或人设说明，会在该机器人会话每次执行时注入给代理。",
     "No project instructions configured yet.": "尚未配置项目系统指令。",
     "No global instructions configured yet.": "尚未配置全局指令。",
     "Using built-in default working guidelines.": "使用内置默认工作准则。",
@@ -784,29 +778,7 @@ export const ZH: Record<string, string> = {
         "支持 Markdown，仅作用于当前项目下的会话。",
     "Applied automatically whenever a new thread title is generated.":
         "在自动生成新会话标题时生效。",
-    "Create a bot session to run autonomous tasks or bind it to a messaging channel.":
-        "创建机器人会话以执行自主任务，或将其绑定到外部消息通道。",
-    "Connect Telegram or an HTTP webhook to route external messages into a bot session.":
-        "接入 Telegram 或 HTTP Webhook，将外部消息自动路由到机器人会话。",
     "Display name shown in the Bots list and sidebar.": "在机器人列表和侧边栏中显示的名称。",
-    "Project directory for this session. Scratch uses an isolated temporary workspace.":
-        "该会话运行的项目目录；Scratch 将使用隔离的临时工作区。",
-    "Agent provider used to execute turns.": "用于执行对话轮次的代理提供方。",
-    "Leave as default to inherit the provider's model.": "保持默认即可继承该提供方的默认模型。",
-    "Controls whether tool calls run automatically or pause for approval.":
-        "控制工具调用是自动执行还是暂停等待审批。",
-    "Display name for this messaging channel.": "该消息通道的显示名称。",
-    "Transport protocol used to send and receive messages.": "用于收发消息的通道协议。",
-    "Token issued by @BotFather. Leave blank when editing to keep the current token.":
-        "由 @BotFather 颁发的令牌；编辑时留空则保留当前令牌。",
-    "Optional custom Telegram Bot API endpoint. Leave blank for the official API.":
-        "可选的自定义 Telegram Bot API 地址，留空则使用官方接口。",
-    "Endpoint receiving outgoing bot replies via HTTP POST.":
-        "通过 HTTP POST 接收机器人回复的目标地址。",
-    "Used to sign and verify webhook requests. Supports $ENV_VAR or a literal value.":
-        "用于签名与校验 Webhook 请求，支持环境变量名（$ENV_VAR）或字面值。",
-    "Incoming messages from this channel are routed to the selected bot session.":
-        "来自此通道的入站消息将路由至所选的机器人会话。",
     "No saved memories match this filter.": "没有符合筛选条件的记忆。",
     "Project memory saved": "项目记忆已保存",
     "Memory updated": "记忆已更新",
@@ -1032,16 +1004,10 @@ export const ZH: Record<string, string> = {
     "Open Chat": "打开对话",
     "Auto (Scratch)": "自动分配（独立沙箱目录）",
     "Driver default": "驱动默认",
-    "Full Access (default)": "完全权限（默认）",
     "Copy URL": "复制 URL",
     "Outbound Webhook URL": "出站 Webhook URL",
-    "Shared Secret (env var or value)": "共享密钥（环境变量名或值）",
     "New Channel": "新建通道",
-    "Prompt (optional)": "提示词（可选）",
-    "Back to list": "返回列表",
     Unbind: "解除绑定",
-    "Not bound": "未绑定",
-    "Bound Session": "绑定会话",
     "Bound Channel": "绑定通道",
     "Leave blank to keep current": "留空保持当前配置",
     "Delete Session": "删除会话",
@@ -1210,8 +1176,6 @@ export const ZH: Record<string, string> = {
     Missing: "目录已缺失",
     External: "外部托管",
     "DM Access Policy": "私聊访问策略",
-    "Pairing replies with a one-time code you can approve below. Open allows any DM sender as member.":
-        "配对模式会回复一次性配对码供你在下方审批；开放模式允许所有私聊用户以成员身份对话。",
     "Pairing Code (Recommended)": "配对码审批（推荐）",
     "Allowlist Only": "仅白名单",
     "Open (All DMs)": "开放（所有私聊）",
@@ -1219,24 +1183,6 @@ export const ZH: Record<string, string> = {
     "Controls whether group chats/rooms can talk to this bot.":
         "控制群聊或房间是否可以与该机器人对话。",
     "Open (All Groups)": "开放（所有群聊）",
-    "Require @mention in Groups": "群聊需 @ 提及",
-    "Ignore group messages that do not mention or reply to the bot.":
-        "忽略群聊中未 @ 或未回复机器人的消息。",
-    "Require mention": "需要 @ 提及",
-    "Owner User IDs": "拥有者用户 ID",
-    "Comma-separated platform user IDs with full owner privileges (can use bound full-access sessions and /commands).":
-        "逗号分隔的平台用户 ID，拥有完整 Owner 权限（可使用绑定的完全权限会话及全部斜杠命令）。",
-    "Allowed User IDs": "允许的用户 ID",
-    "Optional comma-separated platform user IDs allowed as member.":
-        "可选，逗号分隔的允许用户 ID（以 member 身份访问）。",
-    "Allowed Group / Room IDs": "允许的群/房间 ID",
-    "Optional comma-separated group/room IDs when Group Policy is Allowlist.":
-        "可选，群聊策略为“仅白名单”时生效，逗号分隔。",
-    "Allow Local / Private Network": "允许本机/内网地址",
-    "Required for localhost or LAN OneBot servers such as ws://127.0.0.1:3001.":
-        "连接本机或局域网 OneBot 服务（如 ws://127.0.0.1:3001）时必须开启。",
-    "Allow private network WS": "允许连接私网 WebSocket",
-    "Access & Pairings": "访问授权与配对审批",
     "Enter pairing code...": "输入配对码...",
     "Approve Code": "审批配对码",
     "Invalid or expired pairing code": "配对码无效或已过期",
@@ -1246,82 +1192,29 @@ export const ZH: Record<string, string> = {
     Reject: "拒绝",
     "Add platform user ID...": "输入平台用户 ID...",
     "Add User": "添加用户",
-    "No authorized users recorded yet.": "暂无已授权用户。",
-    "Matrix homeserver base URL, e.g. https://matrix.org. Supports E2EE (Olm/Megolm) and auto-joining room invites.":
-        "Matrix Homeserver 地址，例如 https://matrix.org。已支持 E2EE（Olm/Megolm）端到端加密与自动接受房间邀请。",
-    "Optional Matrix device ID (auto-detected via whoami for E2EE).":
-        "可选，Matrix 设备 ID（留空则通过 whoami 自动识别用于 E2EE）。",
-    "Optional bot user ID (auto-detected via whoami if omitted).":
-        "可选，机器人 Matrix 用户 ID（留空则通过 whoami 自动识别）。",
-    "Matrix access token or $ENV_VAR. Leave blank when editing to keep current.":
-        "Matrix Access Token 或 $ENV_VAR（编辑时留空保持当前配置）。",
     "Connection Mode": "连接模式",
-    "Reverse WS accepts connections from Snowluma/NapCat/Lagrange; Forward WS dials out.":
-        "反向 WS 监听 Snowluma / NapCat / Lagrange 主动连入；正向 WS 由本机主动连接对方。",
     "Reverse WebSocket (Server)": "反向 WebSocket（服务端）",
     "Forward WebSocket (Client)": "正向 WebSocket（客户端）",
-    "OneBot v11 Forward WS endpoint, e.g. ws://127.0.0.1:3001.":
-        "OneBot v11 正向 WS 地址，例如 ws://127.0.0.1:3001。",
-    "Bearer token or $ENV_VAR for OneBot WS auth. Leave blank when editing to keep current.":
-        "OneBot WS 鉴权 Bearer Token 或 $ENV_VAR（编辑时留空保持当前配置）。",
-    "Optional bot account ID for X-Self-ID verification and @mention detection.":
-        "可选，机器人账号 ID（QQ 号），用于 X-Self-ID 校验和群聊 @ 识别。",
-    "HMAC-SHA256 secret or $ENV_VAR. Leave blank when editing to keep current.":
-        "HMAC-SHA256 密钥或 $ENV_VAR（编辑时留空保持当前配置）。",
     "Reverse WS Endpoint": "反向 WS 接入地址",
-    "Direct local daemon endpoint (bypasses Control Web OAuth2).":
-        "Harness 守护进程本机直连地址（绕过 Control Web OAuth2 登录校验）。",
-    "Send /start or any message to this bot from your chat app — your request will appear below automatically for 1-click Owner approval and binding.":
-        "直接在聊天软件里给机器人发送 /start 或任意消息，请求会实时显示在下方，一键即可批准为 Owner 并完成绑定（无需手动查 ID）。",
     "Bound Channels": "已绑定通道",
     "Channel Bindings": "通道绑定与路由",
-    "Default Session (New Chats)": "新对话默认会话",
     "Auto-create new session": "自动创建新会话",
-    "Used when an authorized chat messages this channel for the first time. Existing bindings below are kept independently.":
-        "已授权的新聊天首次发消息时默认路由至此会话；下方已有聊天绑定互不影响。",
-    "No active chat bindings yet. Bindings are created automatically when an authorized user messages this bot or when you approve a request above.":
-        "暂无活跃聊天绑定。当已授权用户给机器人发消息或在上方批准接入请求后会自动创建绑定。",
-    "No channels bound yet. Bind one or more Telegram, Matrix, QQ, or Webhook chats from the Channels tab.":
-        "暂未绑定任何通道。可在「消息通道」标签页中将一个或多个 Telegram、Matrix、QQ 或 Webhook 聊天绑定到此会话。",
-    "Create a bot session to run autonomous tasks or bind it to messaging channels.":
-        "创建机器人会话以执行自主任务，或将其绑定到一个或多个消息通道。",
     "Connect Telegram, Matrix (with E2EE), OneBot v11 (QQ), or an HTTP webhook to route messages to your sessions.":
         "接入 Telegram、Matrix（支持 E2EE）、OneBot v11（QQ）或 HTTP Webhook，将多平台消息路由至不同会话。",
-    "{count} bindings → {targets}": "{count} 个绑定 → {targets}",
     DM: "私聊",
     Group: "群聊",
     "Add Binding": "添加绑定",
-    "Chat / Room ID": "聊天 / 房间 ID",
     Optional: "可选",
-    "Advanced Settings & Diagnostics": "高级设置与诊断",
-    "Pairing replies with a one-time code you can approve above. Open allows any DM sender as member.":
-        "配对模式会回复一次性配对码供你在上方一键审批；开放模式允许所有私聊用户以成员身份对话。",
-    "Comma-separated platform user IDs with full owner privileges.":
-        "逗号分隔的平台用户 ID，拥有完整 Owner 权限。",
     "Daily Turn Quota (Bot)": "每日对话配额（通道）",
-    "Optional max inbound turns per UTC day for this channel. Leave blank for unlimited.":
-        "可选，该通道每日最大入站轮数（UTC 日），留空不限。",
     "Daily Turn Quota (Per User)": "每日对话配额（单用户）",
-    "Optional max inbound turns per sender per UTC day. Leave blank for unlimited.":
-        "可选，单个用户每日最大入站轮数（UTC 日），留空不限。",
     Unlimited: "不限",
     "Delivery Outbox": "出站投递队列",
     "No outbox deliveries recorded yet.": "暂无出站投递记录。",
     "Allow new pairing requests": "允许新用户配对申请",
     "Blocklist Mode": "黑名单模式",
-    "Blocked User IDs": "黑名单用户 ID",
-    "Comma-separated user IDs silently ignored across all DMs and groups (highest priority).":
-        "逗号分隔的黑名单用户 ID，在所有私聊和群聊中最高优先级静默拦截。",
-    "Blocked Group / Room IDs": "黑名单群 / 房间 ID",
-    "Comma-separated group/room IDs silently ignored (used in Blocklist or Open mode).":
-        "逗号分隔的黑名单群/房间 ID，静默忽略（适用于黑名单或开放模式）。",
     "Group Trigger Keywords": "群聊唤醒词（可选）",
-    "Optional comma-separated prefixes/nicknames that wake the bot in groups in addition to @mention.":
-        "可选，逗号分隔的群聊唤醒词/前缀（除 @机器人 外也可触发）。",
     "Controls who can DM this bot. Pairing only triggers when 'Allow new pairing requests' is enabled (auto-locks after Owner is set).":
         "控制谁可私聊机器人。仅在开启「允许新用户配对申请」时发放配对码（认领 Owner 后自动关闭）。",
-    "Controls whether group chats/rooms can talk to this bot. Owner can also run /allow or /mute inside a group.":
-        "控制群聊/房间是否可与机器人对话。Owner 也可直接在群内发 /allow 放行或 /mute 屏蔽当前群。",
     Redeliver: "重新投递",
     "Confirm (may duplicate)": "确认重发（可能重复）",
     "Group Chat (0 tools, @mention)": "纯聊天群（0 工具 · 需 @ 提及）",
@@ -1337,33 +1230,14 @@ export const ZH: Record<string, string> = {
     "Read-only tools": "只读工具",
     "Full tools": "完整工具",
     "Full tools (Owner only)": "完整工具（仅 Owner）",
-    "Isolated memory": "独立记忆域",
     "Outbound only": "仅出站",
     "Streaming edit": "流式编辑",
-    "Isolation, Tools & Per-Chat Policy": "隔离边界、工具权限与单聊/单群策略",
     "Chat Type": "聊天类型",
-    "Tool Isolation Profile": "工具隔离档位",
     "Approval Policy": "审批策略",
     "Ask before actions": "执行前询问审批",
     "Plan only": "仅规划",
-    "Long Message Strategy": "长消息策略",
-    "Auto (smart card / text)": "自动（智能卡片 / 分段）",
-    "Prefer QQ Forward Nodes": "优先 QQ 合并转发",
-    "Prefer PNG Card": "优先渲染 PNG 卡片",
     "Plain Text Chunks": "纯文本分段",
-    "Per-Chat Trigger Keywords": "本群专属唤醒词",
-    "e.g. 小助手, bot": "例如：小助手, bot",
-    "Daily Turn Limit (This Chat)": "本群每日轮数上限",
     "Persona Profile": "人设模板",
-    "Inherit Channel Default": "继承通道默认",
-    "Memory Scope ID": "记忆域 ID",
-    "Auto-isolated for groups": "群聊自动独立隔离",
-    "Require @mention in group": "群聊需 @ 提及",
-    "Buffer recent group context": "缓冲近期群聊上下文",
-    "Streaming edit output": "流式编辑输出",
-    "Respond to poke / welcome events": "响应戳一戳 / 入群欢迎事件",
-    "Inbound enabled": "允许入站",
-    "Outbound enabled": "允许出站",
     "Save Policy": "保存策略",
     "Scheduled Triggers": "定时触发器",
     "New Trigger": "新建触发器",
@@ -1392,7 +1266,6 @@ export const ZH: Record<string, string> = {
     "Short note": "简短说明",
     "Persona instructions injected for bindings using this profile...":
         "使用此人设模板的通道或群聊会自动注入该系统提示词…",
-    "Default Memory Scope ID (optional)": "默认记忆域 ID（可选）",
     "No reusable persona profiles yet. Create one to share across channels and groups.":
         "暂无可复用人设模板，可新建并在多个通道与群聊间复用。",
     "Persona profile saved": "已保存人设模板",
@@ -1402,7 +1275,6 @@ export const ZH: Record<string, string> = {
     "Manage triggers": "管理定时任务",
     "Cross-channel send": "跨通道发送",
     "Write memory": "写入长期记忆",
-    "Today's Quota (UTC)": "今日配额用量（UTC）",
     "Inbound Audit": "入站审计日志",
     "No inbound events recorded yet.": "暂无入站事件记录。",
     "Matrix E2EE & Device Verification": "Matrix 端到端加密与设备验证",
@@ -1466,7 +1338,6 @@ export const ZH: Record<string, string> = {
         "来自不同聊天窗口的消息始终独立排队，避免跨群/跨人回复串线。",
     "Queue sequentially (Recommended)": "顺序排队执行（推荐）",
     "Steer same-chat turn": "同窗口插话引导",
-    "Collect same-chat batch": "同窗口合并批量处理",
     "Interrupt active turn": "打断当前回合",
     "Max Pending Queue": "最大排队条数",
     "Overflow Strategy": "队列满时策略",
@@ -1534,10 +1405,8 @@ export const ZH: Record<string, string> = {
     "Inbound Debounce (ms)": "入站防抖合并（毫秒）",
     "Merge rapid consecutive messages from the same user (0 disables debounce).":
         "合并同一用户的连续短消息（填 0 关闭防抖）。",
-    "Daily Turn Quotas & Debounce": "每日配额与防抖",
     "Today's Quota & Inbound Audit": "今日配额与入站审计",
     "Bot Session": "机器人会话",
-    "Bot ({count})": "机器人 ({count})",
     "Bot Settings": "机器人设置",
     "Allow Local / Private WS": "允许连接本机/内网 WS",
     "Allow private network": "允许内网地址",
@@ -1633,4 +1502,18 @@ export const ZH: Record<string, string> = {
         "点击任意会话进入对话；点击「设置」管理人设、会话记忆、权限与绑定通道。",
     "Manage platform connections, group/friend routing, access control, rate limits, and token quotas.":
         "管理平台接入、群聊与好友绑定、准入与黑名单、突发限流及 Token 预算。",
+    All: "全部",
+    "Always auto-reply": "始终自动回复",
+    "Create Trigger": "创建触发器",
+    "Cron Expression": "Cron 表达式",
+    "Cron Schedule": "Cron 定时计划",
+    Description: "描述",
+    Disabled: "已禁用",
+    "Explicit tool calls only": "仅在显式调用通道工具时发送",
+    "Fallback (auto reply if no channel tool call)": "兜底回复（未调用通道工具时自动发送）",
+    "No Bot Sessions yet": "暂无机器人会话",
+    Recommended: "推荐",
+    "Save Binding": "保存绑定",
+    "Voice STT Endpoint": "语音转写 STT 接口",
+    "Webhook Secret": "Webhook 密钥",
 };

@@ -27,7 +27,12 @@ import { openTerminalAttachment } from "@portable-devshell/shared";
 import { Hono, type Context } from "hono";
 import { WebSocket, WebSocketServer } from "ws";
 
-import { safeTokenEquals, truncateUtf8Bytes, type ChangeBus } from "../../base/index.js";
+import {
+    parseRequestUrl,
+    safeTokenEquals,
+    truncateUtf8Bytes,
+    type ChangeBus,
+} from "../../base/index.js";
 import { wrapWsSocket } from "../../domains/channel/PlatformAdapters.js";
 import type { McpGateway } from "../mcp/McpGateway.js";
 import { AttachmentStore } from "./Attachments.js";
@@ -490,7 +495,12 @@ export class ClientGateway {
         const honoListeners = server.listeners("request").slice();
         server.removeAllListeners("request");
         server.on("request", (req: IncomingMessage, res: ServerResponse) => {
-            const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
+            const url = parseRequestUrl(req.url, req.headers.host);
+            if (!url) {
+                res.statusCode = 400;
+                res.end("Invalid request URL");
+                return;
+            }
             const path = resolvedPath(url.pathname, req.headers["x-forwarded-prefix"]);
             if (path !== url.pathname) {
                 req.url = `${path}${url.search}`;
@@ -942,12 +952,8 @@ export class ClientGateway {
 
     private handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
         if (this.closed) return rejectUpgrade(socket, 503, "Service Unavailable");
-        let url: URL;
-        try {
-            url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
-        } catch {
-            return rejectUpgrade(socket, 400, "Invalid request URL");
-        }
+        const url = parseRequestUrl(req.url, req.headers.host);
+        if (!url) return rejectUpgrade(socket, 400, "Invalid request URL");
         const path = resolvedPath(url.pathname, req.headers["x-forwarded-prefix"]);
         if (path.startsWith("/api/ws/onebot/")) {
             if (this.draining) return rejectUpgrade(socket, 503, "Service Unavailable");

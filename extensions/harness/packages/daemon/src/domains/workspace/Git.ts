@@ -651,6 +651,47 @@ export async function switchGitBranch(
     return { branch: safeBranch };
 }
 
+async function resetIndexPaths(
+    pool: DevShellPool,
+    target: WorkspaceTarget,
+    pathArgs: readonly string[],
+    options: WorkspaceCallOptions & {
+        readonly quiet?: boolean;
+        readonly forceRm?: boolean;
+        readonly allowResetFailure?: boolean;
+    } = {},
+): Promise<boolean> {
+    const hasHead =
+        (
+            await runGit(pool, target, ["rev-parse", "--verify", "HEAD"], {
+                ...options,
+                allowFailure: true,
+            })
+        ).exitCode === 0;
+    if (hasHead) {
+        await runGit(
+            pool,
+            target,
+            ["reset", ...(options.quiet ? ["-q"] : []), "HEAD", "--", ...pathArgs],
+            options.allowResetFailure ? { ...options, allowFailure: true } : options,
+        );
+    } else {
+        await runGit(
+            pool,
+            target,
+            [
+                "rm",
+                "--cached",
+                ...(options.forceRm ? ["-f", "-r", "--ignore-unmatch"] : ["-r"]),
+                "--",
+                ...pathArgs,
+            ],
+            { ...options, allowFailure: true },
+        );
+    }
+    return hasHead;
+}
+
 export async function discardGitChanges(
     pool: DevShellPool,
     target: WorkspaceTarget,
@@ -667,27 +708,12 @@ export async function discardGitChanges(
     }
     if (safePaths.length === 0) return { discarded: [] };
 
-    const hasHead =
-        (
-            await runGit(pool, target, ["rev-parse", "--verify", "HEAD"], {
-                ...options,
-                allowFailure: true,
-            })
-        ).exitCode === 0;
-
-    if (hasHead) {
-        await runGit(pool, target, ["reset", "-q", "HEAD", "--", ...safePaths], {
-            ...options,
-            allowFailure: true,
-        });
-    } else {
-        await runGit(
-            pool,
-            target,
-            ["rm", "--cached", "-f", "-r", "--ignore-unmatch", "--", ...safePaths],
-            { ...options, allowFailure: true },
-        );
-    }
+    const hasHead = await resetIndexPaths(pool, target, safePaths, {
+        ...options,
+        quiet: true,
+        forceRm: true,
+        allowResetFailure: true,
+    });
 
     if (hasHead) {
         const lsRes = await runGit(pool, target, ["ls-files", "-z", "--", ...safePaths], {
@@ -912,32 +938,7 @@ export async function unstageGitFiles(
     options: WorkspaceCallOptions = {},
 ): Promise<void> {
     const safePaths = paths?.length ? [...new Set(paths.map(validateRelativeRepoPath))] : undefined;
-    const hasHead =
-        (
-            await runGit(pool, target, ["rev-parse", "--verify", "HEAD"], {
-                ...options,
-                allowFailure: true,
-            })
-        ).exitCode === 0;
-    if (hasHead) {
-        await runGit(
-            pool,
-            target,
-            safePaths?.length
-                ? ["reset", "HEAD", "--", ...safePaths]
-                : ["reset", "HEAD", "--", "."],
-            options,
-        );
-    } else {
-        await runGit(
-            pool,
-            target,
-            safePaths?.length
-                ? ["rm", "--cached", "-r", "--", ...safePaths]
-                : ["rm", "--cached", "-r", "--", "."],
-            { ...options, allowFailure: true },
-        );
-    }
+    await resetIndexPaths(pool, target, safePaths?.length ? safePaths : ["."], options);
 }
 
 export async function commitGit(

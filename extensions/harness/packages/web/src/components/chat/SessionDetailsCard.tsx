@@ -2,6 +2,7 @@ import { selectThreadContext, selectTurnTps } from "@portable-devshell/harness-c
 import { useState } from "react";
 
 import {
+    shallowEqual,
     useHarness,
     useHarnessSelector,
     useI18n,
@@ -48,30 +49,19 @@ export function SessionDetailsCard({ sessionId, threadId, onClose }: SessionDeta
     const runAction = useRunAction();
 
     const { session, thread, threadContext, driver, turns, items, settings, quotas } =
-        useHarnessSelector(
-            (s) => {
-                const th = s.server.threads[threadId];
-                return {
-                    session: s.server.sessions[sessionId],
-                    thread: th,
-                    threadContext: selectThreadContext(s, threadId),
-                    driver: th ? s.server.drivers[th.driverInstanceId] : undefined,
-                    turns: s.server.turnsByThread[threadId],
-                    items: s.server.itemsByThread[threadId]?.items,
-                    settings: s.server.settings,
-                    quotas: s.server.quotas,
-                };
-            },
-            (a, b) =>
-                a.session === b.session &&
-                a.thread === b.thread &&
-                a.threadContext === b.threadContext &&
-                a.driver === b.driver &&
-                a.turns === b.turns &&
-                a.items === b.items &&
-                a.settings === b.settings &&
-                a.quotas === b.quotas,
-        );
+        useHarnessSelector((s) => {
+            const th = s.server.threads[threadId];
+            return {
+                session: s.server.sessions[sessionId],
+                thread: th,
+                threadContext: selectThreadContext(s, threadId),
+                driver: th ? s.server.drivers[th.driverInstanceId] : undefined,
+                turns: s.server.turnsByThread[threadId],
+                items: s.server.itemsByThread[threadId]?.items,
+                settings: s.server.settings,
+                quotas: s.server.quotas,
+            };
+        }, shallowEqual);
 
     useEscapeGuard(true, onClose);
 

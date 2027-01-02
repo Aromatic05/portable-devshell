@@ -9,7 +9,12 @@ import {
     useRunAction,
     type SettingsTabId,
 } from "../../context/HarnessContext.js";
-import { normalizeInstances, type InstanceInfo } from "../../lib/format.js";
+import {
+    buildApprovalProfileOptions,
+    buildExecutionModeOptions,
+    normalizeInstances,
+    type InstanceInfo,
+} from "../../lib/format.js";
 import { applyDocumentTheme, resolveTheme } from "../../lib/theme.js";
 import styles from "../../styles/Overlays.module.css";
 import { Dialog } from "../ui/Dialog.js";
@@ -46,9 +51,10 @@ import {
     SettingRow,
     Switch,
     Tag,
-    Textarea,
+    type SegmentedOption,
 } from "../ui/Primitives.js";
 import { MemoryPanel } from "./settings/MemoryPanel.js";
+import { SettingsTextEditor } from "./settings/SettingsTextEditor.js";
 import {
     INITIAL_PROJECT_STATE,
     ProjectSettingsEditor,
@@ -66,6 +72,15 @@ import {
     isProviderDirty,
     type ProviderEditorState,
 } from "./settings/ProviderEditor.js";
+
+const TAB_LABELS: Record<SettingsTabId, string> = {
+    general: "General",
+    prompts: "Prompts",
+    providers: "Providers",
+    memory: "Memory",
+    environments: "Environments",
+    projects: "Projects",
+};
 
 const SEARCH_INDEX: readonly [SettingsTabId, string, string][] = [
     ["general", "Language", "locale language chinese english 中文 语言 界面语言"],
@@ -355,19 +370,11 @@ export function SettingsModal({
     const searchQ = ui.search.trim().toLowerCase();
     const hits = useMemo<readonly SearchHit[]>(() => {
         if (!searchQ) return [];
-        const tabLabel: Record<SettingsTabId, string> = {
-            general: t("General"),
-            prompts: t("Prompts"),
-            providers: t("Providers"),
-            memory: t("Memory"),
-            environments: t("Environments"),
-            projects: t("Projects"),
-        };
         const out: SearchHit[] = [];
         for (const [tab, lbl, kw] of SEARCH_INDEX) {
             const localized = t(lbl);
             if (`${lbl} ${localized} ${kw}`.toLowerCase().includes(searchQ)) {
-                out.push({ key: `${tab}:${lbl}`, tab, title: localized, sub: tabLabel[tab] });
+                out.push({ key: `${tab}:${lbl}`, tab, title: localized, sub: t(TAB_LABELS[tab]) });
             }
         }
         for (const d of drivers) {
@@ -380,7 +387,7 @@ export function SettingsModal({
                     key: `drv:${d.id}`,
                     tab: "providers",
                     title: d.name,
-                    sub: tabLabel.providers,
+                    sub: t(TAB_LABELS.providers),
                     driverId: d.id,
                 });
             }
@@ -391,7 +398,7 @@ export function SettingsModal({
                     key: `prj:${p.id}`,
                     tab: "projects",
                     title: p.name,
-                    sub: `${tabLabel.projects} · ${p.instance}`,
+                    sub: `${t(TAB_LABELS.projects)} · ${p.instance}`,
                     projectId: p.id,
                 });
             }
@@ -489,6 +496,37 @@ export function SettingsModal({
                     step={opts?.step}
                     width={opts?.width ?? 92}
                     onCommit={(next) => upd({ [key]: next })}
+                />
+            }
+        />
+    );
+    const seg = <
+        K extends {
+            [P in keyof GlobalSettings]-?: NonNullable<GlobalSettings[P]> extends string
+                ? P
+                : never;
+        }[keyof GlobalSettings],
+    >(
+        key: K,
+        label: string,
+        desc: string,
+        options: readonly SegmentedOption<NonNullable<GlobalSettings[K]>>[],
+        opts?: {
+            readonly fallback?: NonNullable<GlobalSettings[K]>;
+            readonly onChange?: (v: NonNullable<GlobalSettings[K]>) => void;
+        },
+    ) => (
+        <SettingRow
+            label={t(label)}
+            description={t(desc)}
+            control={
+                <Segmented
+                    value={(s[key] ?? opts?.fallback) as NonNullable<GlobalSettings[K]>}
+                    options={options}
+                    onChange={(v) => {
+                        if (opts?.onChange) opts.onChange(v);
+                        else upd({ [key]: v });
+                    }}
                 />
             }
         />
@@ -641,21 +679,7 @@ export function SettingsModal({
                                     )}
                                 </>
                             ) : (
-                                <strong>
-                                    {t(
-                                        activeTab === "general"
-                                            ? "General"
-                                            : activeTab === "prompts"
-                                              ? "Prompts"
-                                              : activeTab === "providers"
-                                                ? "Providers"
-                                                : activeTab === "memory"
-                                                  ? "Memory"
-                                                  : activeTab === "environments"
-                                                    ? "Environments"
-                                                    : "Projects",
-                                    )}
-                                </strong>
+                                <strong>{t(TAB_LABELS[activeTab])}</strong>
                             )}
                             <button
                                 type="button"
@@ -711,92 +735,32 @@ export function SettingsModal({
                         ) : (
                             <>
                                 {activeTab === "general" && ui.titleInstructionsOpen && (
-                                    <div className={styles.editorView}>
-                                        <div className={styles.editorHeader}>
-                                            <Btn
-                                                size="xs"
-                                                variant="ghost"
-                                                icon={<ArrowLeftIcon size={13} />}
-                                                onClick={() =>
-                                                    patchUi({ titleInstructionsOpen: false })
-                                                }
-                                            >
-                                                {t("Back")}
-                                            </Btn>
-                                            <h3 className={styles.editorTitle}>
-                                                {t("Edit Title Instructions")}
-                                            </h3>
-                                            <div className={styles.row}>
-                                                <Btn
-                                                    size="xs"
-                                                    variant="ghost"
-                                                    onClick={() =>
-                                                        patchUi({ titleInstructionsOpen: false })
-                                                    }
-                                                >
-                                                    {t("Cancel")}
-                                                </Btn>
-                                                <Btn
-                                                    size="xs"
-                                                    variant="primary"
-                                                    onClick={() => {
-                                                        const v = ui.titleInstructionsDraft.trim();
-                                                        if (v !== (s.titleInstructions ?? "")) {
-                                                            upd({ titleInstructions: v });
-                                                        }
-                                                        patchUi({ titleInstructionsOpen: false });
-                                                    }}
-                                                >
-                                                    {t("Save")}
-                                                </Btn>
-                                            </div>
-                                        </div>
-                                        <div className={styles.editorBanner}>
-                                            {t(
-                                                "Guides the utility model on thread title style, language, or length. Leave empty for default.",
-                                            )}
-                                        </div>
-                                        <Field
-                                            label={t("Title Generation Instructions")}
-                                            hint={t(
-                                                "Applied automatically whenever a new thread title is generated.",
-                                            )}
-                                        >
-                                            <Textarea
-                                                className={styles.longTextEditor}
-                                                value={ui.titleInstructionsDraft}
-                                                placeholder={t(
-                                                    "e.g. Keep under 6 words, use imperative verbs",
-                                                )}
-                                                onChange={(e) =>
-                                                    patchUi({
-                                                        titleInstructionsDraft: e.target.value,
-                                                    })
-                                                }
-                                            />
-                                        </Field>
-                                        <div className="h-between">
-                                            <span className={`${styles.muted} h-mono`}>
-                                                {t("{chars} chars · ~{tokens} tokens", {
-                                                    chars: ui.titleInstructionsDraft.length,
-                                                    tokens: Math.ceil(
-                                                        ui.titleInstructionsDraft.length / 4,
-                                                    ),
-                                                })}
-                                            </span>
-                                            {ui.titleInstructionsDraft.length > 0 && (
-                                                <Btn
-                                                    size="xs"
-                                                    variant="ghost"
-                                                    onClick={() =>
-                                                        patchUi({ titleInstructionsDraft: "" })
-                                                    }
-                                                >
-                                                    {t("Clear")}
-                                                </Btn>
-                                            )}
-                                        </div>
-                                    </div>
+                                    <SettingsTextEditor
+                                        title={t("Edit Title Instructions")}
+                                        banner={t(
+                                            "Guides the utility model on thread title style, language, or length. Leave empty for default.",
+                                        )}
+                                        fieldLabel={t("Title Generation Instructions")}
+                                        fieldHint={t(
+                                            "Applied automatically whenever a new thread title is generated.",
+                                        )}
+                                        value={ui.titleInstructionsDraft}
+                                        placeholder={t(
+                                            "e.g. Keep under 6 words, use imperative verbs",
+                                        )}
+                                        allowClear
+                                        onChange={(titleInstructionsDraft) =>
+                                            patchUi({ titleInstructionsDraft })
+                                        }
+                                        onCancel={() => patchUi({ titleInstructionsOpen: false })}
+                                        onSave={() => {
+                                            const v = ui.titleInstructionsDraft.trim();
+                                            if (v !== (s.titleInstructions ?? "")) {
+                                                upd({ titleInstructions: v });
+                                            }
+                                            patchUi({ titleInstructionsOpen: false });
+                                        }}
+                                    />
                                 )}
                                 {activeTab === "general" && !ui.titleInstructionsOpen && (
                                     <>
@@ -815,25 +779,21 @@ export function SettingsModal({
                                                 />
                                             }
                                         >
-                                            <SettingRow
-                                                label={t("Language")}
-                                                description={t(
-                                                    "Switch WebUI display language immediately without reloading.",
-                                                )}
-                                                control={
-                                                    <Segmented
-                                                        value={s.locale}
-                                                        options={[
-                                                            { value: "zh", label: "中文" },
-                                                            { value: "en", label: "English" },
-                                                        ]}
-                                                        onChange={(loc) => (
-                                                            setLocale(loc),
-                                                            upd({ locale: loc })
-                                                        )}
-                                                    />
-                                                }
-                                            />
+                                            {seg(
+                                                "locale",
+                                                "Language",
+                                                "Switch WebUI display language immediately without reloading.",
+                                                [
+                                                    { value: "zh", label: "中文" },
+                                                    { value: "en", label: "English" },
+                                                ],
+                                                {
+                                                    onChange: (loc) => (
+                                                        setLocale(loc),
+                                                        upd({ locale: loc })
+                                                    ),
+                                                },
+                                            )}
                                             <Field label={t("Appearance")}>
                                                 <div className={styles.appearanceGrid}>
                                                     {(
@@ -927,66 +887,20 @@ export function SettingsModal({
                                         </SectionCard>
 
                                         <SectionCard title={t("Defaults & Permissions")}>
-                                            <SettingRow
-                                                label={t("Default Permission Profile")}
-                                                description={t(
-                                                    s.defaultApprovalProfile === "auto"
-                                                        ? "Full Access grants unattended file and command execution without approval prompts."
-                                                        : "Baseline approval policy for new threads unless overridden by a project.",
-                                                )}
-                                                control={
-                                                    <Segmented
-                                                        value={s.defaultApprovalProfile}
-                                                        options={[
-                                                            { value: "plan", label: t("Plan") },
-                                                            {
-                                                                value: "ask",
-                                                                label: t("Supervised"),
-                                                            },
-                                                            {
-                                                                value: "workspace-auto",
-                                                                label: t("Workspace Auto"),
-                                                            },
-                                                            {
-                                                                value: "auto",
-                                                                label: t("Full Access"),
-                                                                danger: true,
-                                                            },
-                                                        ]}
-                                                        onChange={(defaultApprovalProfile) =>
-                                                            upd({ defaultApprovalProfile })
-                                                        }
-                                                    />
-                                                }
-                                            />
-                                            <SettingRow
-                                                label={t("Default DevShell Mode")}
-                                                description={t(
-                                                    "Choose between Hybrid (recommended), Full DevShell strict isolation, or disabling DevShell tools.",
-                                                )}
-                                                control={
-                                                    <Segmented
-                                                        value={s.defaultExecutionMode}
-                                                        options={[
-                                                            {
-                                                                value: "local-hybrid",
-                                                                label: t("Hybrid"),
-                                                            },
-                                                            {
-                                                                value: "devshell-strict",
-                                                                label: t("Full DevShell"),
-                                                            },
-                                                            {
-                                                                value: "local-only",
-                                                                label: t("No DevShell"),
-                                                            },
-                                                        ]}
-                                                        onChange={(defaultExecutionMode) =>
-                                                            upd({ defaultExecutionMode })
-                                                        }
-                                                    />
-                                                }
-                                            />
+                                            {seg(
+                                                "defaultApprovalProfile",
+                                                "Default Permission Profile",
+                                                s.defaultApprovalProfile === "auto"
+                                                    ? "Full Access grants unattended file and command execution without approval prompts."
+                                                    : "Baseline approval policy for new threads unless overridden by a project.",
+                                                buildApprovalProfileOptions(t),
+                                            )}
+                                            {seg(
+                                                "defaultExecutionMode",
+                                                "Default DevShell Mode",
+                                                "Choose between Hybrid (recommended), Full DevShell strict isolation, or disabling DevShell tools.",
+                                                buildExecutionModeOptions(t),
+                                            )}
                                             {sw(
                                                 "strictKeepWebSearch",
                                                 "Keep Native Web Search in Strict Mode",
@@ -1128,95 +1042,53 @@ export function SettingsModal({
                                         </SectionCard>
 
                                         <SectionCard title={t("Chat, Composer & Diff")}>
-                                            <SettingRow
-                                                label={t("Send Shortcut")}
-                                                description={t(
-                                                    "Keybinding used to submit messages from the composer.",
-                                                )}
-                                                control={
-                                                    <Segmented
-                                                        value={s.sendShortcut ?? "enter"}
-                                                        options={[
-                                                            { value: "enter", label: "Enter" },
-                                                            {
-                                                                value: "mod-enter",
-                                                                label: "⌘/Ctrl+Enter",
-                                                            },
-                                                        ]}
-                                                        onChange={(sendShortcut) =>
-                                                            upd({ sendShortcut })
-                                                        }
-                                                    />
-                                                }
-                                            />
-                                            <SettingRow
-                                                label={t("Follow-up while Running")}
-                                                description={t(
-                                                    "Decide whether sending a message during an active run steers immediately or queues.",
-                                                )}
-                                                control={
-                                                    <Segmented
-                                                        value={s.followUpBehavior ?? "steer"}
-                                                        options={[
-                                                            {
-                                                                value: "steer",
-                                                                label: t("Steer active run"),
-                                                            },
-                                                            {
-                                                                value: "queue",
-                                                                label: t("Queue follow-up"),
-                                                            },
-                                                        ]}
-                                                        onChange={(followUpBehavior) =>
-                                                            upd({ followUpBehavior })
-                                                        }
-                                                    />
-                                                }
-                                            />
-                                            <SettingRow
-                                                label={t("Chat Column Width")}
-                                                description={t(
-                                                    "Maximum reading width of messages and transcript blocks.",
-                                                )}
-                                                control={
-                                                    <Segmented
-                                                        value={s.chatWidth ?? "comfortable"}
-                                                        options={[
-                                                            {
-                                                                value: "comfortable",
-                                                                label: t("Comfortable"),
-                                                            },
-                                                            { value: "wide", label: t("Wide") },
-                                                            {
-                                                                value: "full",
-                                                                label: t("Full width"),
-                                                            },
-                                                        ]}
-                                                        onChange={(chatWidth) => upd({ chatWidth })}
-                                                    />
-                                                }
-                                            />
-                                            <SettingRow
-                                                label={t("Diff Layout")}
-                                                description={t(
-                                                    "Default presentation of code diffs in the workspace inspector.",
-                                                )}
-                                                control={
-                                                    <Segmented
-                                                        value={s.diffLayout ?? "stacked"}
-                                                        options={[
-                                                            {
-                                                                value: "stacked",
-                                                                label: t("Unified"),
-                                                            },
-                                                            { value: "split", label: t("Split") },
-                                                        ]}
-                                                        onChange={(diffLayout) =>
-                                                            upd({ diffLayout })
-                                                        }
-                                                    />
-                                                }
-                                            />
+                                            {seg(
+                                                "sendShortcut",
+                                                "Send Shortcut",
+                                                "Keybinding used to submit messages from the composer.",
+                                                [
+                                                    { value: "enter", label: "Enter" },
+                                                    { value: "mod-enter", label: "⌘/Ctrl+Enter" },
+                                                ],
+                                                { fallback: "enter" },
+                                            )}
+                                            {seg(
+                                                "followUpBehavior",
+                                                "Follow-up while Running",
+                                                "Decide whether sending a message during an active run steers immediately or queues.",
+                                                [
+                                                    {
+                                                        value: "steer",
+                                                        label: t("Steer active run"),
+                                                    },
+                                                    { value: "queue", label: t("Queue follow-up") },
+                                                ],
+                                                { fallback: "steer" },
+                                            )}
+                                            {seg(
+                                                "chatWidth",
+                                                "Chat Column Width",
+                                                "Maximum reading width of messages and transcript blocks.",
+                                                [
+                                                    {
+                                                        value: "comfortable",
+                                                        label: t("Comfortable"),
+                                                    },
+                                                    { value: "wide", label: t("Wide") },
+                                                    { value: "full", label: t("Full width") },
+                                                ],
+                                                { fallback: "comfortable" },
+                                            )}
+                                            {seg(
+                                                "diffLayout",
+                                                "Diff Layout",
+                                                "Default presentation of code diffs in the workspace inspector.",
+                                                [
+                                                    { value: "stacked", label: t("Unified") },
+                                                    { value: "split", label: t("Split") },
+                                                ],
+                                                { fallback: "stacked" },
+                                            )}
                                             {sw(
                                                 "diffIgnoreWhitespace",
                                                 "Ignore Whitespace in Diffs",

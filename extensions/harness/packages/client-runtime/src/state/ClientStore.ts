@@ -424,6 +424,16 @@ function omitKey<T>(rec: Readonly<Record<string, T>>, key: string): Readonly<Rec
     return next;
 }
 
+function setOrOmitKey<T>(
+    rec: Readonly<Record<string, T>>,
+    key: string | undefined,
+    val?: T,
+): Readonly<Record<string, T>> {
+    if (key === undefined) return Object.keys(rec).length === 0 ? rec : {};
+    if (val === undefined) return omitKey(rec, key);
+    return rec[key] === val ? rec : { ...rec, [key]: val };
+}
+
 function filterRecord<T>(
     rec: Readonly<Record<string, T>>,
     keep: (k: string, v: T) => boolean,
@@ -545,6 +555,25 @@ function removeThreadsFromSessionIndex(
     return next;
 }
 
+function collectLruEvictions(
+    map: Readonly<Record<string, unknown>>,
+    lruOrder: readonly string[],
+    maxCached: number,
+    canEvict: (id: string) => boolean,
+): Set<string> {
+    let rem = Object.keys(map).length;
+    const evicted = new Set<string>();
+    if (rem <= maxCached) return evicted;
+    for (const id of lruOrder) {
+        if (rem <= maxCached) break;
+        if (id in map && canEvict(id)) {
+            evicted.add(id);
+            rem -= 1;
+        }
+    }
+    return evicted;
+}
+
 function boundWorkspaces(
     workspaces: Readonly<Record<string, SessionWorkspaceUiState>>,
     lruOrder: readonly string[],
@@ -554,18 +583,12 @@ function boundWorkspaces(
     readonly workspaceBySession: Readonly<Record<string, SessionWorkspaceUiState>>;
     readonly workspaceLruOrder: readonly string[];
 } {
-    let rem = Object.keys(workspaces).length;
-    if (rem <= maxCached) {
-        return { workspaceBySession: workspaces, workspaceLruOrder: lruOrder };
-    }
-    const evicted = new Set<string>();
-    for (const sid of lruOrder) {
-        if (rem <= maxCached) break;
-        if (sid !== activeSessionId && sid in workspaces) {
-            evicted.add(sid);
-            rem -= 1;
-        }
-    }
+    const evicted = collectLruEvictions(
+        workspaces,
+        lruOrder,
+        maxCached,
+        (sid) => sid !== activeSessionId,
+    );
     return evicted.size === 0
         ? { workspaceBySession: workspaces, workspaceLruOrder: lruOrder }
         : {
@@ -602,17 +625,13 @@ const setThreadStreaming = (
         : { ...map, [tid]: next };
 
 function evictUnsubscribed(server: ServerSlice, maxCached: number): ServerSlice {
-    let rem = Object.keys(server.itemsByThread).length;
-    if (rem <= maxCached) return server;
     const sub = new Set(server.subscribedThreadIds);
-    const evicted = new Set<string>();
-    for (const id of server.threadLruOrder) {
-        if (rem <= maxCached) break;
-        if (id in server.itemsByThread && !sub.has(id)) {
-            evicted.add(id);
-            rem -= 1;
-        }
-    }
+    const evicted = collectLruEvictions(
+        server.itemsByThread,
+        server.threadLruOrder,
+        maxCached,
+        (id) => !sub.has(id),
+    );
     return evicted.size === 0
         ? server
         : {
@@ -1082,45 +1101,40 @@ function applyChangeEvent(
                 streamingUsageByThread,
             });
         }
-        case "thread.cleared": {
-            const thread = readEntity<Thread>(p, "thread");
-            const tid = thread?.id ?? readStr(p, "threadId", "id");
-            if (!tid) return base;
-            const validThread = thread && thread.sessionId in s.sessions ? thread : undefined;
-            return {
-                server: {
-                    ...s,
-                    threads: validThread ? upsertById(s.threads, validThread) : s.threads,
-                    threadsBySession: validThread
-                        ? addThreadToSessionIndex(s.threadsBySession, s.threads, validThread)
-                        : s.threadsBySession,
-                    pendingInteractions: filterRecord(
-                        s.pendingInteractions,
-                        (_id, i) => i.threadId !== tid,
-                    ),
-                    itemsByThread: {
-                        ...s.itemsByThread,
-                        [tid]: { items: [], hasMore: false },
-                    },
-                    turnsByThread: { ...s.turnsByThread, [tid]: [] },
-                    streamingByThread: omitKey(s.streamingByThread, tid),
-                    streamingUsageByThread: omitKey(s.streamingUsageByThread, tid),
-                },
-                ui: {
-                    ...base.ui,
-                    optimisticByThread: omitKey(base.ui.optimisticByThread, tid),
-                },
-            };
-        }
+        case "thread.cleared":
         case "thread.rolled_back": {
             const thread = readEntity<Thread>(p, "thread");
             const tid = thread?.id ?? readStr(p, "threadId", "id");
             if (!tid) return base;
-            const cutoff = obj && typeof obj.cutoffSeq === "number" ? obj.cutoffSeq : undefined;
-            const deletedTurnIds = new Set(readStrArr(p, "deletedTurnIds"));
-            const win = s.itemsByThread[tid];
-            const prevTurns = s.turnsByThread[tid];
             const validThread = thread && thread.sessionId in s.sessions ? thread : undefined;
+            let itemsByThread = s.itemsByThread;
+            let turnsByThread = s.turnsByThread;
+            if (event.kind === "thread.cleared") {
+                itemsByThread = { ...s.itemsByThread, [tid]: { items: [], hasMore: false } };
+                turnsByThread = { ...s.turnsByThread, [tid]: [] };
+            } else {
+                const cutoff = obj && typeof obj.cutoffSeq === "number" ? obj.cutoffSeq : undefined;
+                const deletedTurnIds = new Set(readStrArr(p, "deletedTurnIds"));
+                const win = s.itemsByThread[tid];
+                const prevTurns = s.turnsByThread[tid];
+                if (win && cutoff !== undefined) {
+                    itemsByThread = {
+                        ...s.itemsByThread,
+                        [tid]: boundItemsWindow(
+                            win.items.filter((i) => i.seq <= cutoff),
+                            win.hasMore,
+                            maxItems,
+                            true,
+                        ),
+                    };
+                }
+                if (prevTurns && deletedTurnIds.size > 0) {
+                    turnsByThread = {
+                        ...s.turnsByThread,
+                        [tid]: prevTurns.filter((t) => !deletedTurnIds.has(t.id)),
+                    };
+                }
+            }
             return {
                 server: {
                     ...s,
@@ -1132,27 +1146,8 @@ function applyChangeEvent(
                         s.pendingInteractions,
                         (_id, i) => i.threadId !== tid,
                     ),
-                    ...(win && cutoff !== undefined
-                        ? {
-                              itemsByThread: {
-                                  ...s.itemsByThread,
-                                  [tid]: boundItemsWindow(
-                                      win.items.filter((i) => i.seq <= cutoff),
-                                      win.hasMore,
-                                      maxItems,
-                                      true,
-                                  ),
-                              },
-                          }
-                        : {}),
-                    ...(prevTurns && deletedTurnIds.size > 0
-                        ? {
-                              turnsByThread: {
-                                  ...s.turnsByThread,
-                                  [tid]: prevTurns.filter((t) => !deletedTurnIds.has(t.id)),
-                              },
-                          }
-                        : {}),
+                    itemsByThread,
+                    turnsByThread,
                     streamingByThread: omitKey(s.streamingByThread, tid),
                     streamingUsageByThread: omitKey(s.streamingUsageByThread, tid),
                 },
@@ -1630,18 +1625,8 @@ function reduceClientState(
                 options.maxTurnsPerThread,
             );
         case "server/reset_streaming": {
-            const next =
-                action.threadId === undefined
-                    ? Object.keys(s.streamingByThread).length === 0
-                        ? s.streamingByThread
-                        : {}
-                    : omitKey(s.streamingByThread, action.threadId);
-            const nextUsage =
-                action.threadId === undefined
-                    ? Object.keys(s.streamingUsageByThread).length === 0
-                        ? s.streamingUsageByThread
-                        : {}
-                    : omitKey(s.streamingUsageByThread, action.threadId);
+            const next = setOrOmitKey(s.streamingByThread, action.threadId);
+            const nextUsage = setOrOmitKey(s.streamingUsageByThread, action.threadId);
             return next === s.streamingByThread && nextUsage === s.streamingUsageByThread
                 ? state
                 : patchServer(state, {
@@ -1826,14 +1811,14 @@ function reduceClientState(
                     : [...u.hiddenModels, action.modelKey],
             });
         case "ui/set_find_query": {
-            const paneId = action.paneId ?? "main";
-            const curVal = u.findQueryByPane[paneId];
-            if (curVal === action.query) return state;
-            const findQueryByPane =
-                action.query === undefined
-                    ? omitKey(u.findQueryByPane, paneId)
-                    : { ...u.findQueryByPane, [paneId]: action.query };
-            return { ...state, ui: { ...u, findQueryByPane } };
+            const findQueryByPane = setOrOmitKey(
+                u.findQueryByPane,
+                action.paneId ?? "main",
+                action.query,
+            );
+            return findQueryByPane === u.findQueryByPane
+                ? state
+                : patchUi(state, { findQueryByPane });
         }
         case "ui/patch_sidebar":
             return patchUi(state, { sidebar: { ...u.sidebar, ...action.patch } });
@@ -1852,13 +1837,14 @@ function reduceClientState(
         case "ui/set_new_thread_intent":
             return patchUi(state, { newThreadIntent: action.intent });
         case "ui/set_requested_file": {
-            const cur = u.requestedFileBySession[action.sessionId];
-            if (cur === action.filePath) return state;
-            const requestedFileBySession =
-                action.filePath === undefined
-                    ? omitKey(u.requestedFileBySession, action.sessionId)
-                    : { ...u.requestedFileBySession, [action.sessionId]: action.filePath };
-            return patchUi(state, { requestedFileBySession });
+            const requestedFileBySession = setOrOmitKey(
+                u.requestedFileBySession,
+                action.sessionId,
+                action.filePath,
+            );
+            return requestedFileBySession === u.requestedFileBySession
+                ? state
+                : patchUi(state, { requestedFileBySession });
         }
         case "ui/set_bots_tab":
             return u.botsTab === action.tab ? state : patchUi(state, { botsTab: action.tab });

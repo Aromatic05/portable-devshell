@@ -502,32 +502,46 @@ export class BotPersistenceStore {
         return changed;
     }
 
+    private queryTable<T>(
+        table: "bot_outbox" | "bot_inbox",
+        pairs: readonly [string, string | undefined][],
+        limit: number,
+        maxLimit: number,
+        mapRow: (r: Row) => T,
+    ): T[] {
+        const clauses: string[] = [];
+        const params: Array<string | number> = [];
+        for (const [col, val] of pairs) {
+            if (val) {
+                clauses.push(`${col} = ?`);
+                params.push(val);
+            }
+        }
+        const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+        const capped = Math.max(1, Math.min(limit, maxLimit));
+        const rows = this.store
+            .stmt(`SELECT * FROM ${table} ${where} ORDER BY created_at DESC, rowid DESC LIMIT ?`)
+            .all(...params, capped) as Row[];
+        return rows.map(mapRow);
+    }
+
     listOutbox(filter?: {
         readonly botId?: string;
         readonly status?: BotOutboxStatus;
         readonly turnId?: string;
         readonly limit?: number;
     }): BotOutboxRecord[] {
-        const clauses: string[] = [];
-        const params: Array<string | number> = [];
-        if (filter?.botId) {
-            clauses.push("bot_id = ?");
-            params.push(filter.botId);
-        }
-        if (filter?.status) {
-            clauses.push("status = ?");
-            params.push(filter.status);
-        }
-        if (filter?.turnId) {
-            clauses.push("turn_id = ?");
-            params.push(filter.turnId);
-        }
-        const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-        const capped = Math.max(1, Math.min(filter?.limit ?? 100, 500));
-        const rows = this.store
-            .stmt(`SELECT * FROM bot_outbox ${where} ORDER BY created_at DESC, rowid DESC LIMIT ?`)
-            .all(...params, capped) as Row[];
-        return rows.map(rowToOutbox);
+        return this.queryTable(
+            "bot_outbox",
+            [
+                ["bot_id", filter?.botId],
+                ["status", filter?.status],
+                ["turn_id", filter?.turnId],
+            ],
+            filter?.limit ?? 100,
+            500,
+            rowToOutbox,
+        );
     }
 
     /**
@@ -601,22 +615,16 @@ export class BotPersistenceStore {
         readonly status?: BotInboxStatus;
         readonly limit?: number;
     }): BotInboxRecord[] {
-        const clauses: string[] = [];
-        const params: Array<string | number> = [];
-        if (filter?.botId) {
-            clauses.push("bot_id = ?");
-            params.push(filter.botId);
-        }
-        if (filter?.status) {
-            clauses.push("status = ?");
-            params.push(filter.status);
-        }
-        const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-        const capped = Math.max(1, Math.min(filter?.limit ?? 50, 200));
-        const rows = this.store
-            .stmt(`SELECT * FROM bot_inbox ${where} ORDER BY created_at DESC, rowid DESC LIMIT ?`)
-            .all(...params, capped) as Row[];
-        return rows.map(rowToInbox);
+        return this.queryTable(
+            "bot_inbox",
+            [
+                ["bot_id", filter?.botId],
+                ["status", filter?.status],
+            ],
+            filter?.limit ?? 50,
+            200,
+            rowToInbox,
+        );
     }
 
     getDailyQuotaBreakdown(
@@ -627,31 +635,23 @@ export class BotPersistenceStore {
         readonly byChat: readonly { readonly externalChatId: string; readonly used: number }[];
         readonly bySender: readonly { readonly senderId: string; readonly used: number }[];
     } {
-        const botUsed = this.countActiveInboxSince(botId, sinceIso);
-        const byChatRows = this.store
-            .stmt(
-                `SELECT external_chat_id, COUNT(*) AS cnt FROM bot_inbox
-                 WHERE bot_id = ? AND created_at >= ?
-                   AND status IN ('processing', 'completed') AND reject_reason IS NULL
-                 GROUP BY external_chat_id ORDER BY cnt DESC LIMIT 50`,
-            )
-            .all(botId, sinceIso) as { external_chat_id: string; cnt: number }[];
-        const bySenderRows = this.store
-            .stmt(
-                `SELECT sender_id, COUNT(*) AS cnt FROM bot_inbox
-                 WHERE bot_id = ? AND created_at >= ? AND sender_id IS NOT NULL
-                   AND status IN ('processing', 'completed') AND reject_reason IS NULL
-                 GROUP BY sender_id ORDER BY cnt DESC LIMIT 50`,
-            )
-            .all(botId, sinceIso) as { sender_id: string; cnt: number }[];
+        const groupCounts = (col: "external_chat_id" | "sender_id", extraWhere = "") =>
+            this.store
+                .stmt(
+                    `SELECT ${col} AS k, COUNT(*) AS cnt FROM bot_inbox
+                     WHERE bot_id = ? AND created_at >= ? ${extraWhere}
+                       AND status IN ('processing', 'completed') AND reject_reason IS NULL
+                     GROUP BY ${col} ORDER BY cnt DESC LIMIT 50`,
+                )
+                .all(botId, sinceIso) as { k: string; cnt: number }[];
         return {
-            botUsed,
-            byChat: byChatRows.map((r) => ({
-                externalChatId: String(r.external_chat_id),
+            botUsed: this.countActiveInboxSince(botId, sinceIso),
+            byChat: groupCounts("external_chat_id").map((r) => ({
+                externalChatId: String(r.k),
                 used: Number(r.cnt ?? 0),
             })),
-            bySender: bySenderRows.map((r) => ({
-                senderId: String(r.sender_id),
+            bySender: groupCounts("sender_id", "AND sender_id IS NOT NULL").map((r) => ({
+                senderId: String(r.k),
                 used: Number(r.cnt ?? 0),
             })),
         };

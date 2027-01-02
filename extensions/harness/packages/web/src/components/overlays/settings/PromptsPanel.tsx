@@ -7,18 +7,11 @@ import {
     useI18n,
     useRunAction,
 } from "../../../context/HarnessContext.js";
+import { formatApproxTokens } from "../../../lib/format.js";
 import styles from "../../../styles/Overlays.module.css";
-import { ArrowLeftIcon, ChevronRightIcon, RefreshIcon, SparklesIcon } from "../../ui/Icons.js";
-import {
-    Btn,
-    EmptyState,
-    Field,
-    Segmented,
-    SelectMenu,
-    Switch,
-    Tag,
-    Textarea,
-} from "../../ui/Primitives.js";
+import { ChevronRightIcon, RefreshIcon, SparklesIcon } from "../../ui/Icons.js";
+import { Btn, EmptyState, Segmented, SelectMenu, Switch, Tag } from "../../ui/Primitives.js";
+import { SettingsTextEditor } from "./SettingsTextEditor.js";
 
 const PROMPT_SECTIONS = [
     ["globalPrompt", "Global Instructions", "Include shared workspace-wide instructions"],
@@ -258,52 +251,19 @@ export function PromptsPanel({
                     };
 
         return (
-            <div className={styles.editorView}>
-                <div className={styles.editorHeader}>
-                    <Btn
-                        size="xs"
-                        variant="ghost"
-                        icon={<ArrowLeftIcon size={13} />}
-                        onClick={() => setEditing(null)}
-                    >
-                        {t("Back")}
-                    </Btn>
-                    <h3 className={styles.editorTitle}>{meta.title}</h3>
-                    <div className={styles.row}>
-                        <Btn size="xs" variant="ghost" onClick={() => setEditing(null)}>
-                            {t("Cancel")}
-                        </Btn>
-                        <Btn size="xs" variant="primary" onClick={saveEditor}>
-                            {t("Save")}
-                        </Btn>
-                    </div>
-                </div>
-
-                <div className={styles.editorBanner}>{meta.banner}</div>
-
-                <Field label={meta.label} hint={meta.hint}>
-                    <Textarea
-                        className={styles.longTextEditorTall}
-                        value={draftText}
-                        placeholder={meta.placeholder}
-                        onChange={(e) => setDraftText(e.target.value)}
-                    />
-                </Field>
-
-                <div className="h-between">
-                    <span className={`${styles.muted} h-mono`}>
-                        {t("{chars} chars · ~{tokens} tokens", {
-                            chars: draftText.length,
-                            tokens: Math.ceil(draftText.length / 4),
-                        })}
-                    </span>
-                    {draftText.length > 0 && (
-                        <Btn size="xs" variant="ghost" onClick={() => setDraftText("")}>
-                            {t("Clear")}
-                        </Btn>
-                    )}
-                </div>
-            </div>
+            <SettingsTextEditor
+                title={meta.title}
+                banner={meta.banner}
+                fieldLabel={meta.label}
+                fieldHint={meta.hint}
+                value={draftText}
+                placeholder={meta.placeholder}
+                tall
+                allowClear
+                onChange={setDraftText}
+                onSave={saveEditor}
+                onCancel={() => setEditing(null)}
+            />
         );
     }
 
@@ -322,9 +282,7 @@ export function PromptsPanel({
                     <div className={styles.row}>
                         {globalText.trim() && (
                             <span className={`${styles.muted} h-mono`}>
-                                {t("~{tokens} tokens", {
-                                    tokens: Math.ceil(globalText.length / 4),
-                                })}
+                                {formatApproxTokens(globalText, t)}
                             </span>
                         )}
                         <Btn
@@ -365,11 +323,7 @@ export function PromptsPanel({
                             <div className={styles.row}>
                                 <strong>{t("Base System Prompt (optional override)")}</strong>
                                 {baseText.trim() && (
-                                    <Tag mono>
-                                        {t("~{tokens} tokens", {
-                                            tokens: Math.ceil(baseText.length / 4),
-                                        })}
-                                    </Tag>
+                                    <Tag mono>{formatApproxTokens(baseText, t)}</Tag>
                                 )}
                             </div>
                             <div className={styles.flatRowPreview}>
@@ -393,11 +347,7 @@ export function PromptsPanel({
                             <div className={styles.row}>
                                 <strong>{t("Agent Appendix")}</strong>
                                 {appendixText.trim() && (
-                                    <Tag mono>
-                                        {t("~{tokens} tokens", {
-                                            tokens: Math.ceil(appendixText.length / 4),
-                                        })}
-                                    </Tag>
+                                    <Tag mono>{formatApproxTokens(appendixText, t)}</Tag>
                                 )}
                             </div>
                             <div className={styles.flatRowPreview}>
@@ -447,7 +397,7 @@ export function PromptsPanel({
                     <div className="h-col" style={{ gap: 2 }}>
                         <h3 className={styles.flatPaneTitle}>{t("Composed Prompt Preview")}</h3>
                         <span className={`${styles.muted} h-mono`}>
-                            {t("~{tokens} tokens", { tokens: Math.ceil(previewText.length / 4) })}
+                            {formatApproxTokens(previewText, t)}
                         </span>
                     </div>
                     <div className={styles.row}>
@@ -500,9 +450,7 @@ export function PromptsPanel({
                                         {part.source}
                                     </Tag>
                                     <span className={`${styles.muted} h-mono`}>
-                                        {t("~{tokens} tokens", {
-                                            tokens: Math.ceil(part.content.length / 4),
-                                        })}
+                                        {formatApproxTokens(part.content, t)}
                                     </span>
                                 </div>
                                 <pre className={styles.codePreview}>{part.content}</pre>

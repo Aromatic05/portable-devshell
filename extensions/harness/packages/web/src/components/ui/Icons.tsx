@@ -165,4 +165,3 @@ export const ListChecksIcon = mk("ListChecksIcon", 13);
 export const BellIcon = mk("BellIcon", 15);
 export const WrapTextIcon = mk("WrapTextIcon", 12);
 export const QuoteIcon = mk("QuoteIcon", 14);
-export const DownloadIcon = mk("DownloadIcon", 14);

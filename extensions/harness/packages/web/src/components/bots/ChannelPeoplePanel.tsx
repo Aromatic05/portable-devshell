@@ -3,7 +3,6 @@ import type {
     BotPrincipalRecord,
     BotPrincipalRole,
     BotRecord,
-    ChannelChatType,
 } from "@portable-devshell/harness-contracts";
 import { useMemo, useState } from "react";
 
@@ -18,14 +17,26 @@ import {
     SelectMenu,
     Switch,
     Tag,
+    type BadgeVariant,
     type SelectMenuOption,
 } from "../ui/Primitives.js";
+import {
+    chatTypeLabel,
+    type DmPolicy,
+    type GroupPolicy,
+    type NewChatRouting,
+    type PersonStatus,
+} from "./botConfigUtils.js";
 import { PrincipalCapabilitiesEditor } from "./BotOpsPanels.js";
 
-type PersonStatus = BotPrincipalRole | "blocked";
-type DmPolicy = "pairing" | "allowlist" | "blocklist" | "open" | "disabled";
-type GroupPolicy = "disabled" | "allowlist" | "blocklist" | "open";
-type NewChatRouting = "auto_session" | "manual_only" | "shared_dm_session";
+const PERSON_STATUS_META: Readonly<
+    Record<PersonStatus, { readonly variant: BadgeVariant; readonly label: string }>
+> = {
+    owner: { variant: "emerald", label: "Owner" },
+    trusted: { variant: "blue", label: "Trusted" },
+    member: { variant: "neutral", label: "Member" },
+    blocked: { variant: "rose", label: "Blacklisted" },
+};
 
 interface UnifiedPerson {
     readonly userId: string;
@@ -33,12 +44,6 @@ interface UnifiedPerson {
     readonly status: PersonStatus;
     readonly principal?: BotPrincipalRecord;
     readonly source: "principal" | "config";
-}
-
-function chatTypeTag(ct: ChannelChatType | undefined, t: (k: string) => string): string {
-    if (ct === "dm") return t("Private Chat");
-    if (ct === "room") return t("Room");
-    return t("Group");
 }
 
 export function ChannelPeoplePanel({
@@ -264,7 +269,7 @@ export function ChannelPeoplePanel({
                                     <div className={shell.botsFlatMain}>
                                         <div className={shell.botsFlatTitleRow}>
                                             <Tag variant="amber">{p.code}</Tag>
-                                            <Tag variant="blue">{chatTypeTag(p.chatType, t)}</Tag>
+                                            <Tag variant="blue">{chatTypeLabel(p.chatType, t)}</Tag>
                                             <span className={shell.botsFlatTitle}>
                                                 {p.displayName || p.platformUserId}
                                             </span>
@@ -396,26 +401,8 @@ export function ChannelPeoplePanel({
                             <div key={person.userId} className={shell.botsFlatRow}>
                                 <div className={shell.botsFlatMain}>
                                     <div className={shell.botsFlatTitleRow}>
-                                        <Tag
-                                            variant={
-                                                person.status === "owner"
-                                                    ? "emerald"
-                                                    : person.status === "trusted"
-                                                      ? "blue"
-                                                      : person.status === "blocked"
-                                                        ? "rose"
-                                                        : "neutral"
-                                            }
-                                        >
-                                            {t(
-                                                person.status === "owner"
-                                                    ? "Owner"
-                                                    : person.status === "trusted"
-                                                      ? "Trusted"
-                                                      : person.status === "blocked"
-                                                        ? "Blacklisted"
-                                                        : "Member",
-                                            )}
+                                        <Tag variant={PERSON_STATUS_META[person.status].variant}>
+                                            {t(PERSON_STATUS_META[person.status].label)}
                                         </Tag>
                                         <span className={shell.botsFlatTitle}>
                                             {person.displayName || person.userId}
