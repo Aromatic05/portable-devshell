@@ -5,6 +5,7 @@ import {
     selectPendingInteractionsForThread,
     selectPendingSteers,
     selectSessionSubagents,
+    selectSessionThreads,
     selectSessionTimeline,
     selectThreadTimeline,
     type TimelineTurnSegment,
@@ -96,19 +97,19 @@ export function TranscriptFeed({
             const thr = state.server.threads[threadId];
             const sess = state.server.sessions[sessionId];
             const proj = sess ? state.server.projects[sess.projectId] : undefined;
+            const sessThreads =
+                useMultiEraTimeline || effectiveSurface === "main"
+                    ? selectSessionThreads(state, sessionId)
+                    : [];
             const relevantThreads = useMultiEraTimeline
-                ? Object.values(state.server.threads).filter(
-                      (th) => th.sessionId === sessionId && isMainEraThread(th),
-                  )
+                ? sessThreads.filter((th) => isMainEraThread(th))
                 : thr
                   ? [thr]
                   : [];
             const subagentThreads =
                 effectiveSurface === "main"
-                    ? Object.values(state.server.threads).filter(
-                          (th) =>
-                              th.sessionId === sessionId &&
-                              (th.role === "subagent" || th.parentThreadId !== undefined),
+                    ? sessThreads.filter(
+                          (th) => th.role === "subagent" || th.parentThreadId !== undefined,
                       )
                     : [];
             return {
@@ -162,12 +163,25 @@ export function TranscriptFeed({
     const innerRef = useRef<HTMLDivElement | null>(null);
     const stickToBottomRef = useRef(true);
     const loadingMoreRef = useRef(false);
+    const scrollRafRef = useRef<number | null>(null);
 
     // Single merged UI-only state (0 business data): scroll pill + text selection
     const [feedUi, setFeedUi] = useState<FeedUiState>({
         showScrollBottom: false,
         selection: null,
     });
+    const feedUiRef = useRef(feedUi);
+    feedUiRef.current = feedUi;
+
+    useEffect(
+        () => () => {
+            if (scrollRafRef.current !== null) {
+                window.cancelAnimationFrame(scrollRafRef.current);
+                scrollRafRef.current = null;
+            }
+        },
+        [],
+    );
 
     const {
         thread,
@@ -299,45 +313,54 @@ export function TranscriptFeed({
     ]);
 
     const handleScroll = () => {
-        const el = scrollRef.current;
-        if (!el) return;
-        const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 72;
-        stickToBottomRef.current = atBottom;
-        const shouldShowPill = !atBottom && el.scrollHeight > el.clientHeight + 120;
-        let nextActiveId: string | undefined;
-        if (effectiveSurface === "main") {
-            const segEls = innerRef.current?.querySelectorAll<HTMLElement>("[data-segment-id]");
-            if (segEls && segEls.length > 0) {
-                const elRect = el.getBoundingClientRect();
-                const anchorY = elRect.top + Math.min(140, elRect.height * 0.35);
-                let bestDist = Number.POSITIVE_INFINITY;
-                for (const node of segEls) {
-                    const r = node.getBoundingClientRect();
-                    const dist =
-                        r.top <= anchorY && r.bottom >= anchorY ? 0 : Math.abs(r.top - anchorY);
-                    if (dist < bestDist) {
-                        bestDist = dist;
-                        nextActiveId = node.dataset.segmentId;
-                        if (dist === 0) break;
+        if (scrollRafRef.current !== null) return;
+        scrollRafRef.current = window.requestAnimationFrame(() => {
+            scrollRafRef.current = null;
+            const el = scrollRef.current;
+            if (!el) return;
+            const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 72;
+            stickToBottomRef.current = atBottom;
+            const shouldShowPill = !atBottom && el.scrollHeight > el.clientHeight + 120;
+            let nextActiveId: string | undefined;
+            if (effectiveSurface === "main") {
+                const segEls = innerRef.current?.querySelectorAll<HTMLElement>("[data-segment-id]");
+                if (segEls && segEls.length > 0) {
+                    const elRect = el.getBoundingClientRect();
+                    const anchorY = elRect.top + Math.min(140, elRect.height * 0.35);
+                    let bestDist = Number.POSITIVE_INFINITY;
+                    for (const node of segEls) {
+                        const r = node.getBoundingClientRect();
+                        const dist =
+                            r.top <= anchorY && r.bottom >= anchorY ? 0 : Math.abs(r.top - anchorY);
+                        if (dist < bestDist) {
+                            bestDist = dist;
+                            nextActiveId = node.dataset.segmentId;
+                            if (dist === 0) break;
+                        }
                     }
                 }
             }
-        }
-        setFeedUi((prev) => {
+            const cur = feedUiRef.current;
             const activeChanged =
-                nextActiveId !== undefined && nextActiveId !== prev.activeSegmentId;
-            if (prev.showScrollBottom === shouldShowPill && !prev.selection && !activeChanged) {
-                return prev;
+                nextActiveId !== undefined && nextActiveId !== cur.activeSegmentId;
+            if (cur.showScrollBottom !== shouldShowPill || cur.selection || activeChanged) {
+                setFeedUi((prev) => {
+                    const changed =
+                        nextActiveId !== undefined && nextActiveId !== prev.activeSegmentId;
+                    if (prev.showScrollBottom === shouldShowPill && !prev.selection && !changed) {
+                        return prev;
+                    }
+                    return {
+                        ...prev,
+                        showScrollBottom: shouldShowPill,
+                        selection: null,
+                        ...(changed ? { activeSegmentId: nextActiveId } : {}),
+                    };
+                });
             }
-            return {
-                ...prev,
-                showScrollBottom: shouldShowPill,
-                selection: null,
-                ...(activeChanged ? { activeSegmentId: nextActiveId } : {}),
-            };
+            if (el.scrollTop < 120 && timeline.hasMore && !loadingMoreRef.current)
+                void handleLoadMore();
         });
-        if (el.scrollTop < 120 && timeline.hasMore && !loadingMoreRef.current)
-            void handleLoadMore();
     };
 
     const handleMouseUp = () => {

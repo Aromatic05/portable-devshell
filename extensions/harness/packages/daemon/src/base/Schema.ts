@@ -1,5 +1,24 @@
 export const SCHEMA_VERSION = 3;
 
+export const ITEMS_FTS_TRIGGERS_SQL = `
+CREATE TRIGGER IF NOT EXISTS trg_items_ai AFTER INSERT ON items BEGIN
+    INSERT INTO items_fts(rowid, text) VALUES (new.rowid, new.text);
+    INSERT INTO items_fts_trigram(rowid, text) VALUES (new.rowid, new.text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_items_ad AFTER DELETE ON items BEGIN
+    INSERT INTO items_fts(items_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
+    INSERT INTO items_fts_trigram(items_fts_trigram, rowid, text) VALUES ('delete', old.rowid, old.text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_items_au AFTER UPDATE OF text ON items BEGIN
+    INSERT INTO items_fts(items_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
+    INSERT INTO items_fts(rowid, text) VALUES (new.rowid, new.text);
+    INSERT INTO items_fts_trigram(items_fts_trigram, rowid, text) VALUES ('delete', old.rowid, old.text);
+    INSERT INTO items_fts_trigram(rowid, text) VALUES (new.rowid, new.text);
+END;
+`;
+
 export const V2_SCHEMA_SQL = `
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
@@ -90,6 +109,10 @@ CREATE INDEX IF NOT EXISTS idx_threads_session_created
 CREATE INDEX IF NOT EXISTS idx_threads_parent
     ON threads (parent_thread_id);
 
+CREATE INDEX IF NOT EXISTS idx_threads_projected_status
+    ON threads (backing_kind, status)
+    WHERE backing_kind = 'projected';
+
 CREATE TABLE IF NOT EXISTS turns (
     id TEXT PRIMARY KEY,
     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
@@ -108,6 +131,9 @@ CREATE TABLE IF NOT EXISTS turns (
 CREATE INDEX IF NOT EXISTS idx_turns_thread_created
     ON turns (thread_id, created_at ASC);
 
+CREATE INDEX IF NOT EXISTS idx_turns_state
+    ON turns (state);
+
 CREATE TABLE IF NOT EXISTS items (
     id TEXT PRIMARY KEY,
     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
@@ -120,6 +146,13 @@ CREATE TABLE IF NOT EXISTS items (
     UNIQUE (thread_id, seq)
 );
 
+CREATE INDEX IF NOT EXISTS idx_items_turn_id
+    ON items (turn_id);
+
+CREATE INDEX IF NOT EXISTS idx_items_running_tool_call
+    ON items (id)
+    WHERE kind = 'tool_call' AND json_extract(payload_json, '$.status') = 'running';
+
 CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
     text,
     content='items',
@@ -127,18 +160,14 @@ CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
     tokenize='unicode61'
 );
 
-CREATE TRIGGER IF NOT EXISTS trg_items_ai AFTER INSERT ON items BEGIN
-    INSERT INTO items_fts(rowid, text) VALUES (new.rowid, new.text);
-END;
+CREATE VIRTUAL TABLE IF NOT EXISTS items_fts_trigram USING fts5(
+    text,
+    content='items',
+    content_rowid='rowid',
+    tokenize='trigram'
+);
 
-CREATE TRIGGER IF NOT EXISTS trg_items_ad AFTER DELETE ON items BEGIN
-    INSERT INTO items_fts(items_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_items_au AFTER UPDATE ON items BEGIN
-    INSERT INTO items_fts(items_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
-    INSERT INTO items_fts(rowid, text) VALUES (new.rowid, new.text);
-END;
+${ITEMS_FTS_TRIGGERS_SQL}
 
 CREATE TABLE IF NOT EXISTS interactions (
     id TEXT PRIMARY KEY,
@@ -241,6 +270,9 @@ CREATE INDEX IF NOT EXISTS idx_memories_project_scope
 CREATE INDEX IF NOT EXISTS idx_memories_session_scope
     ON memories (session_id, scope);
 
+CREATE INDEX IF NOT EXISTS idx_memories_scope
+    ON memories (scope, project_id, session_id, thread_id);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
     title,
     content,
@@ -274,6 +306,12 @@ CREATE TABLE IF NOT EXISTS board_posts (
     created_at TEXT NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_board_posts_session_created
+    ON board_posts (session_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_board_posts_session_topic
+    ON board_posts (session_id, topic, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS diff_comments (
     id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -288,6 +326,9 @@ CREATE TABLE IF NOT EXISTS diff_comments (
     updated_at TEXT NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_diff_comments_session
+    ON diff_comments (session_id, resolved, file_path, line_start);
+
 CREATE TABLE IF NOT EXISTS linked_prs (
     id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -300,6 +341,9 @@ CREATE TABLE IF NOT EXISTS linked_prs (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_linked_prs_session
+    ON linked_prs (session_id, url);
 
 CREATE TABLE IF NOT EXISTS session_inbox (
     session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
@@ -329,6 +373,9 @@ CREATE TABLE IF NOT EXISTS permission_rules (
     note TEXT,
     created_at TEXT NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_permission_rules_lookup
+    ON permission_rules (scope, project_id, session_id, thread_id);
 
 CREATE TABLE IF NOT EXISTS triggers (
     id TEXT PRIMARY KEY,
@@ -406,4 +453,8 @@ CREATE TABLE IF NOT EXISTS pending_effects (
 
 CREATE INDEX IF NOT EXISTS idx_pending_effects_next_run
     ON pending_effects (next_run_at ASC);
+
+CREATE INDEX IF NOT EXISTS idx_pending_effects_due
+    ON pending_effects (next_run_at ASC, created_at ASC)
+    WHERE attempts < max_attempts;
 `;

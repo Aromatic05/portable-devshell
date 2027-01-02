@@ -2,7 +2,9 @@ import type { DiffComment, GitDiffFile } from "@portable-devshell/harness-contra
 import {
     Fragment,
     memo,
+    useEffect,
     useMemo,
+    useState,
     type MouseEvent,
     type MutableRefObject,
     type ReactNode,
@@ -10,7 +12,13 @@ import {
 
 import { useI18n } from "../../context/HarnessContext.js";
 import { buildSplitDiffRows, parseUnifiedPatch, type ParsedDiffLine } from "../../lib/format.js";
-import { highlightCodeHtml, sanitizeHtml } from "../../lib/markdown.js";
+import {
+    getHljsVersion,
+    highlightCodeHtml,
+    isHljsLanguagePending,
+    sanitizeHtml,
+    subscribeHljs,
+} from "../../lib/markdown.js";
 import s from "../../styles/Inspector.module.css";
 import { Btn, ConfirmButton } from "../ui/Primitives.js";
 import { buildHunkPatch, extractDiffExcerpt } from "./DiffUtils.js";
@@ -92,18 +100,55 @@ export const DiffFileBody = memo(function DiffFileBody({
 }: DiffFileBodyProps) {
     const { t } = useI18n();
     const lang = detectDiffLang(file.path);
+    const [hljsVer, setHljsVer] = useState(getHljsVersion);
     const parsedAll = useMemo(
         () => (file.patch ? parseUnifiedPatch(file.patch) : []),
         [file.patch],
     );
     const isCapped = !expandedFull && parsedAll.length > MAX_INITIAL_DIFF_LINES;
-    const parsed = isCapped ? parsedAll.slice(0, MAX_INITIAL_DIFF_LINES) : parsedAll;
+    const parsed = useMemo(
+        () => (isCapped ? parsedAll.slice(0, MAX_INITIAL_DIFF_LINES) : parsedAll),
+        [isCapped, parsedAll],
+    );
+    const sanitizedLines = useMemo(() => {
+        void hljsVer;
+        return parsed.map((line) =>
+            sanitizeHtml(
+                line.kind === "hunk" || line.kind === "meta"
+                    ? highlightCodeHtml(line.content)
+                    : diffLineHtml(line, lang),
+            ),
+        );
+    }, [parsed, lang, hljsVer]);
+    const splitRows = useMemo(
+        () => (mode === "split" ? buildSplitDiffRows(parsed) : []),
+        [mode, parsed],
+    );
 
-    const byLineSide = new Map<string, DiffComment[]>();
-    for (const c of fileCmts) {
-        const k = `${c.lineEnd ?? c.lineStart}:${c.side ?? "new"}`;
-        byLineSide.set(k, [...(byLineSide.get(k) ?? []), c]);
-    }
+    const langPending = Boolean(lang && parsed.length > 0 && isHljsLanguagePending(lang));
+    useEffect(() => {
+        if (!langPending) return undefined;
+        const latest = getHljsVersion();
+        if (latest !== hljsVer) {
+            setHljsVer(latest);
+            return undefined;
+        }
+        return subscribeHljs(() => setHljsVer(getHljsVersion()));
+    }, [langPending, hljsVer]);
+
+    const byLineSide = useMemo(() => {
+        const map = new Map<string, DiffComment[]>();
+        for (const c of fileCmts) {
+            const k = `${c.lineEnd ?? c.lineStart}:${c.side ?? "new"}`;
+            let list = map.get(k);
+            if (!list) {
+                list = [];
+                map.set(k, list);
+            }
+            list.push(c);
+        }
+        return map;
+    }, [fileCmts]);
     const shown = new Set<string>();
     const renderOrphans = () => {
         const orphans = fileCmts.filter((c) => !shown.has(c.id));
@@ -232,11 +277,12 @@ export const DiffFileBody = memo(function DiffFileBody({
 
     if (mode === "split") {
         const renderSide = (
-            ln: ParsedDiffLine | undefined,
+            cell: { readonly index: number; readonly line: ParsedDiffLine } | undefined,
             side: "old" | "new",
             hlCls: string | undefined,
             num: number | undefined,
         ) => {
+            const ln = cell?.line;
             const cellCls =
                 [hlCls, isSelected(ln?.commentLine, side) && s.diffLineSelected]
                     .filter(Boolean)
@@ -261,7 +307,7 @@ export const DiffFileBody = memo(function DiffFileBody({
                         className={cellCls}
                         style={wrapSt}
                         dangerouslySetInnerHTML={{
-                            __html: sanitizeHtml(ln ? diffLineHtml(ln, lang) : ""),
+                            __html: cell ? (sanitizedLines[cell.index] ?? "") : "",
                         }}
                     />
                 </>
@@ -277,7 +323,7 @@ export const DiffFileBody = memo(function DiffFileBody({
                         <col />
                     </colgroup>
                     <tbody>
-                        {buildSplitDiffRows(parsed).map((row, idx) => {
+                        {splitRows.map((row, idx) => {
                             if (row.kind !== "pair") {
                                 return (
                                     <tr key={idx} className={s.diffHunk}>
@@ -308,13 +354,13 @@ export const DiffFileBody = memo(function DiffFileBody({
                                 <Fragment key={idx}>
                                     <tr>
                                         {renderSide(
-                                            l,
+                                            row.left,
                                             "old",
                                             l?.kind === "del" ? s.diffDel : undefined,
                                             l?.oldLine,
                                         )}
                                         {renderSide(
-                                            r,
+                                            row.right,
                                             "new",
                                             r?.kind === "add" ? s.diffAdd : undefined,
                                             r?.newLine,
@@ -360,10 +406,7 @@ export const DiffFileBody = memo(function DiffFileBody({
                 const lc = cLine !== undefined ? byLineSide.get(`${cLine}:${side}`) : undefined;
                 lc?.forEach((c) => shown.add(c.id));
                 const handlers = gutterHandlers(cLine, side);
-                const html =
-                    line.kind === "hunk" || line.kind === "meta"
-                        ? highlightCodeHtml(line.content)
-                        : diffLineHtml(line, lang);
+                const sanitized = sanitizedLines[idx] ?? "";
                 return (
                     <div key={idx}>
                         <div className={`${s.diffLine}${cls ? ` ${cls}` : ""}`} style={wrapSt}>
@@ -371,7 +414,7 @@ export const DiffFileBody = memo(function DiffFileBody({
                                 <>
                                     <span
                                         className={s.flex1}
-                                        dangerouslySetInnerHTML={{ __html: sanitizeHtml(html) }}
+                                        dangerouslySetInnerHTML={{ __html: sanitized }}
                                     />
                                     {renderHunkActions(line.hunkIndex)}
                                 </>
@@ -394,7 +437,7 @@ export const DiffFileBody = memo(function DiffFileBody({
                                     ))}
                                     <span
                                         className={s.flex1}
-                                        dangerouslySetInnerHTML={{ __html: sanitizeHtml(html) }}
+                                        dangerouslySetInnerHTML={{ __html: sanitized }}
                                     />
                                 </>
                             )}

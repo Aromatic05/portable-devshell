@@ -11,9 +11,12 @@ import type {
 
 import {
     ClientStore,
+    HarnessClient,
     RpcTransport,
     computeThreadElapsedMs,
     selectSessionSubagents,
+    selectSessionThreads,
+    selectThreadContext,
     selectThreadDraft,
     selectTurnTps,
     type WebSocketLike,
@@ -651,5 +654,356 @@ describe("client-runtime real incident regressions (R06 / R08 / R31 / R33 / R38)
         await new Promise((r) => setTimeout(r, 20));
         assert.deepEqual(raceUrls, ["ws://127.0.0.1:4190/rpc?ticket=ticket_2"]);
         t4.dispose();
+    });
+
+    it("perf: usage.updated does not mutate state.server.threads and selectThreadContext merges live usage", () => {
+        const store = new ClientStore();
+        const t1 = makeThread("thr_1", "ses_1", {
+            context: { inputTokens: 1000, window: 200_000 },
+        });
+        store.dispatch({
+            type: "server/bootstrap",
+            snapshot: makeBootstrap([makeSession("ses_1", "thr_1")], [t1]),
+        });
+        const threadsBefore = store.getState().server.threads;
+        store.dispatch({
+            type: "server/transient",
+            frame: {
+                type: "transient",
+                kind: "usage.updated",
+                threadId: "thr_1",
+                usage: { inputTokens: 5432, outputTokens: 0, cachedTokens: 2000 },
+            },
+        });
+        assert.equal(store.getState().server.threads, threadsBefore);
+        assert.deepEqual(selectThreadContext(store.getState(), "thr_1"), {
+            inputTokens: 5432,
+            window: 200_000,
+            cachedTokens: 2000,
+        });
+
+        // Committed thread.updated clears streamingUsageByThread override
+        store.dispatch({
+            type: "server/event",
+            event: {
+                type: "event",
+                revision: 2,
+                topic: "thread:thr_1",
+                kind: "thread.updated",
+                ts: "2026-12-30T00:05:00.000Z",
+                payload: {
+                    thread: {
+                        ...t1,
+                        context: { inputTokens: 6000, window: 200_000 },
+                        revision: 2,
+                    },
+                } as unknown as JsonValue,
+            },
+        });
+        assert.equal(store.getState().server.streamingUsageByThread.thr_1, undefined);
+        assert.equal(selectThreadContext(store.getState(), "thr_1")?.inputTokens, 6000);
+    });
+
+    it("perf: threadsBySession index, upsertItem ordering, and bounded turns/workspaces stay consistent", () => {
+        const store = new ClientStore({ maxTurnsPerThread: 3, maxCachedWorkspaces: 2 });
+        const t1 = makeThread("thr_1", "ses_1");
+        store.dispatch({
+            type: "server/bootstrap",
+            snapshot: makeBootstrap([makeSession("ses_1", "thr_1")], [t1]),
+        });
+        assert.deepEqual(
+            selectSessionThreads(store.getState(), "ses_1").map((t) => t.id),
+            ["thr_1"],
+        );
+
+        // Out-of-order + tail append + in-place update on upsertItem
+        const emitItem = (rev: number, id: string, seq: number, text: string) =>
+            store.dispatch({
+                type: "server/event",
+                event: {
+                    type: "event",
+                    revision: rev,
+                    topic: "thread:thr_1",
+                    kind: "item.created",
+                    ts: "2026-12-30T00:00:00.000Z",
+                    payload: {
+                        item: {
+                            id,
+                            threadId: "thr_1",
+                            seq,
+                            kind: "user_message",
+                            text,
+                            createdAt: "2026-12-30T00:00:00.000Z",
+                        },
+                    } as unknown as JsonValue,
+                },
+            });
+        emitItem(2, "i2", 2, "two");
+        emitItem(3, "i1", 1, "one");
+        emitItem(4, "i3", 3, "three");
+        emitItem(5, "i2", 2, "two-updated");
+        assert.deepEqual(
+            store
+                .getState()
+                .server.itemsByThread.thr_1?.items.map((i) => [
+                    i.id,
+                    i.kind === "user_message" ? i.text : "",
+                ]),
+            [
+                ["i1", "one"],
+                ["i2", "two-updated"],
+                ["i3", "three"],
+            ],
+        );
+
+        // Bounded turnsByThread (max 3)
+        for (let i = 1; i <= 5; i += 1) {
+            store.dispatch({
+                type: "server/event",
+                event: {
+                    type: "event",
+                    revision: 10 + i,
+                    topic: "thread:thr_1",
+                    kind: "turn.created",
+                    ts: `2026-12-30T00:0${i}:00.000Z`,
+                    payload: {
+                        turn: {
+                            id: `trn_${i}`,
+                            threadId: "thr_1",
+                            state: "completed",
+                            prompt: `p${i}`,
+                            createdAt: `2026-12-30T00:0${i}:00.000Z`,
+                        },
+                    } as unknown as JsonValue,
+                },
+            });
+        }
+        assert.deepEqual(
+            store.getState().server.turnsByThread.thr_1?.map((t) => t.id),
+            ["trn_3", "trn_4", "trn_5"],
+        );
+
+        // Bounded workspaceBySession (max 2, never evicting active session)
+        store.dispatch({ type: "ui/set_route", route: { view: "chat", sessionId: "ses_1" } });
+        store.dispatch({
+            type: "ui/patch_workspace",
+            sessionId: "ses_1",
+            patch: { diff: { commitMsg: "a" } },
+        });
+        store.dispatch({
+            type: "ui/patch_workspace",
+            sessionId: "ses_2",
+            patch: { diff: { commitMsg: "b" } },
+        });
+        store.dispatch({
+            type: "ui/patch_workspace",
+            sessionId: "ses_3",
+            patch: { diff: { commitMsg: "c" } },
+        });
+        const wsKeys = Object.keys(store.getState().ui.workspaceBySession).sort();
+        assert.deepEqual(wsKeys, ["ses_1", "ses_3"]);
+    });
+
+    it("perf: HarnessClient coalesces item.delta frames and flushes deterministically before committed events", async () => {
+        const listeners: Record<string, ((arg?: unknown) => void)[]> = {};
+        const t1 = makeThread("thr_1", "ses_1");
+        const fakeWs = (): WebSocketLike => {
+            const ws: WebSocketLike = {
+                readyState: 1,
+                send(raw: string) {
+                    const req = JSON.parse(raw) as { id: string; method: string };
+                    if (req.method === "sync.bootstrap") {
+                        queueMicrotask(() => {
+                            for (const fn of listeners.message ?? []) {
+                                fn(
+                                    JSON.stringify({
+                                        type: "res",
+                                        id: req.id,
+                                        ok: true,
+                                        result: makeBootstrap(
+                                            [makeSession("ses_1", "thr_1")],
+                                            [t1],
+                                        ),
+                                    }),
+                                );
+                            }
+                        });
+                    }
+                },
+                close() {},
+                on(ev, fn) {
+                    (listeners[ev] ??= []).push(fn);
+                },
+                off(ev, fn) {
+                    listeners[ev] = (listeners[ev] ?? []).filter((x) => x !== fn);
+                },
+            };
+            queueMicrotask(() => {
+                for (const fn of listeners.open ?? []) fn();
+            });
+            return ws;
+        };
+
+        const client = new HarnessClient({
+            baseUrl: "http://127.0.0.1:4190",
+            autoReconnect: false,
+            webSocketFactory: fakeWs,
+        });
+        client.connect();
+        await new Promise((r) => setTimeout(r, 20));
+
+        let notifyCount = 0;
+        const unsub = client.store.subscribe(() => {
+            notifyCount += 1;
+        });
+
+        const sendMsg = (frame: unknown) => {
+            for (const fn of listeners.message ?? []) fn(JSON.stringify(frame));
+        };
+
+        // Burst of 5 deltas for the same item -> 0 immediate dispatches until flush
+        for (const chunk of ["Hel", "lo", ", ", "wor", "ld!"]) {
+            sendMsg({
+                type: "transient",
+                kind: "item.delta",
+                threadId: "thr_1",
+                turnId: "trn_1",
+                itemId: "itm_stream",
+                itemKind: "assistant_message",
+                delta: chunk,
+            });
+        }
+        assert.equal(notifyCount, 0);
+
+        // Wait for 32ms fallback timer -> single coalesced dispatch!
+        await new Promise((r) => setTimeout(r, 50));
+        assert.equal(notifyCount, 1);
+        assert.equal(
+            client.store.getState().server.streamingByThread.thr_1?.items.itm_stream?.text,
+            "Hello, world!",
+        );
+
+        // Pending delta flushes BEFORE committed item.created arrives, so committed item prunes it cleanly
+        sendMsg({
+            type: "transient",
+            kind: "item.delta",
+            threadId: "thr_1",
+            turnId: "trn_1",
+            itemId: "itm_stream",
+            itemKind: "assistant_message",
+            delta: " More.",
+        });
+        sendMsg({
+            type: "event",
+            revision: 2,
+            topic: "thread:thr_1",
+            kind: "item.created",
+            ts: "2026-12-30T00:01:00.000Z",
+            payload: {
+                item: {
+                    id: "itm_stream",
+                    threadId: "thr_1",
+                    turnId: "trn_1",
+                    seq: 1,
+                    kind: "assistant_message",
+                    text: "Hello, world! More.",
+                    createdAt: "2026-12-30T00:01:00.000Z",
+                },
+            },
+        });
+        assert.equal(
+            client.store.getState().server.streamingByThread.thr_1?.items.itm_stream,
+            undefined,
+        );
+        assert.equal(
+            client.store.getState().server.itemsByThread.thr_1?.items[0]?.id,
+            "itm_stream",
+        );
+
+        unsub();
+        client.dispose();
+    });
+
+    it("session.era_handoff indexes newThread in threadsBySession and mid-turn thread.updated preserves streamingUsageByThread", () => {
+        const store = new ClientStore();
+        const t1 = makeThread("thr_1", "ses_1", {
+            status: "running",
+            context: { inputTokens: 1000, window: 200_000 },
+        });
+        store.dispatch({
+            type: "server/bootstrap",
+            snapshot: makeBootstrap([makeSession("ses_1", "thr_1")], [t1]),
+        });
+
+        // Streaming usage update overrides thread.context without mutating threads
+        store.dispatch({
+            type: "server/transient",
+            frame: {
+                type: "transient",
+                kind: "usage.updated",
+                threadId: "thr_1",
+                usage: { inputTokens: 4500, outputTokens: 0, contextWindow: 200_000 },
+            },
+        });
+        assert.equal(selectThreadContext(store.getState(), "thr_1")?.inputTokens, 4500);
+
+        // Mid-turn thread.updated with unchanged context keeps live streaming usage
+        store.dispatch({
+            type: "server/event",
+            event: {
+                type: "event",
+                revision: 2,
+                topic: "thread:thr_1",
+                kind: "thread.updated",
+                ts: "2026-12-30T00:01:00.000Z",
+                payload: {
+                    thread: { ...t1, activeTool: "bash_run", revision: 2 },
+                } as unknown as JsonValue,
+            },
+        });
+        assert.equal(selectThreadContext(store.getState(), "thr_1")?.inputTokens, 4500);
+
+        // Terminal turn.completed clears streamingUsageByThread even without embedded thread
+        store.dispatch({
+            type: "server/event",
+            event: {
+                type: "event",
+                revision: 3,
+                topic: "thread:thr_1",
+                kind: "turn.completed",
+                ts: "2026-12-30T00:02:00.000Z",
+                payload: {
+                    turn: {
+                        id: "trn_1",
+                        threadId: "thr_1",
+                        state: "completed",
+                        prompt: "hi",
+                        createdAt: "2026-12-30T00:00:00.000Z",
+                    },
+                } as unknown as JsonValue,
+            },
+        });
+        assert.equal(store.getState().server.streamingUsageByThread.thr_1, undefined);
+
+        // session.era_handoff must index newThread in threadsBySession
+        const oldThr = makeThread("thr_1", "ses_1", { segment: ".era-1", status: "frozen" });
+        const newThr = makeThread("thr_2", "ses_1", { segment: "main", status: "idle" });
+        store.dispatch({
+            type: "server/event",
+            event: {
+                type: "event",
+                revision: 4,
+                topic: "session:ses_1",
+                kind: "session.era_handoff",
+                ts: "2026-12-30T00:03:00.000Z",
+                payload: {
+                    session: makeSession("ses_1", "thr_2"),
+                    oldThread: oldThr,
+                    newThread: newThr,
+                } as unknown as JsonValue,
+            },
+        });
+        const indexedIds = selectSessionThreads(store.getState(), "ses_1").map((t) => t.id);
+        assert.deepEqual(indexedIds.sort(), ["thr_1", "thr_2"]);
     });
 });

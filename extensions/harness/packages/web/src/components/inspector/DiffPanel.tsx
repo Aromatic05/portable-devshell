@@ -15,6 +15,7 @@ import {
     useRef,
     useState,
     type KeyboardEvent,
+    type MutableRefObject,
     type ReactNode,
 } from "react";
 
@@ -125,6 +126,271 @@ interface DiffExtrasState {
     readonly prUrl: string;
     readonly cpNote: string;
 }
+
+const EMPTY_DIFF_COMMENTS: readonly DiffComment[] = [];
+
+interface DiffFileActions {
+    readonly toggleCollapse: (fileKey: string, nextCollapsed: boolean) => void;
+    readonly toggleViewed: (filePath: string, fileKey: string, patchHash: string) => void;
+    readonly expandFull: (fileKey: string) => void;
+    readonly selectTarget: (target: CommentTarget) => void;
+    readonly cancelTarget: () => void;
+    readonly stageFile: (path: string, staged: boolean) => void;
+    readonly discardFile: (path: string) => void;
+    readonly stageHunk: (patch: string, unstage: boolean) => void;
+    readonly discardHunk: (patch: string) => void;
+    readonly toggleResolve: (c: DiffComment) => void;
+    readonly startEdit: (id: string, body: string) => void;
+    readonly changeEditBody: (body: string) => void;
+    readonly cancelEdit: () => void;
+    readonly saveEdit: (id: string) => void;
+    readonly deleteComment: (id: string) => void;
+    readonly changeDraft: (filePath: string, val: string) => void;
+    readonly changeSendToAgent: (val: boolean) => void;
+    readonly submitComment: (target: CommentTarget) => void;
+}
+
+interface DiffFileCardProps {
+    readonly file: GitDiffFile;
+    readonly fileKey: string;
+    readonly patchHash: string;
+    readonly fileCmts: readonly DiffComment[];
+    readonly isViewed: boolean;
+    readonly isCollapsed: boolean;
+    readonly expandedFull: boolean;
+    readonly mode: "unified" | "split";
+    readonly wrap: boolean;
+    readonly allowHunkActions: boolean;
+    readonly busy?: string;
+    readonly target?: CommentTarget;
+    readonly commentDraft: string;
+    readonly sendToAgent: boolean;
+    readonly editId?: string;
+    readonly editBody: string;
+    readonly dragRef: MutableRefObject<DiffDragState | null>;
+    readonly actions: DiffFileActions;
+}
+
+const DiffFileCard = memo(function DiffFileCard({
+    file,
+    fileKey,
+    patchHash,
+    fileCmts,
+    isViewed,
+    isCollapsed,
+    expandedFull,
+    mode,
+    wrap,
+    allowHunkActions,
+    busy,
+    target,
+    commentDraft,
+    sendToAgent,
+    editId,
+    editBody,
+    dragRef,
+    actions,
+}: DiffFileCardProps) {
+    const { t } = useI18n();
+    const [statusCode, statusVariant] = DIFF_STATUS_BADGE[file.status] ?? ["M", "neutral"];
+    const handleExpandFull = useCallback(() => actions.expandFull(fileKey), [actions, fileKey]);
+
+    const renderComment = useCallback(
+        (c: DiffComment) => (
+            <div key={c.id} className={s.commentBox}>
+                <div className={s.rowBetween}>
+                    <div className={s.rowLeft}>
+                        <Tag variant="blue" mono>
+                            {t("Line {n}", { n: formatLineRangeLabel(c.lineStart, c.lineEnd) })}
+                        </Tag>
+                        {c.resolved && <Tag variant="emerald">{t("resolved")}</Tag>}
+                    </div>
+                    <div className={s.inlineActions}>
+                        <IconBtn label={t("Resolve")} onClick={() => actions.toggleResolve(c)}>
+                            <I.CheckIcon size={12} />
+                        </IconBtn>
+                        <IconBtn
+                            label={t("Edit comment")}
+                            onClick={() => actions.startEdit(c.id, c.body)}
+                        >
+                            <I.PencilIcon size={11} />
+                        </IconBtn>
+                        <ConfirmButton
+                            iconOnly
+                            icon={<I.TrashIcon size={11} />}
+                            ariaLabel={t("Delete comment")}
+                            onConfirm={() => actions.deleteComment(c.id)}
+                        />
+                    </div>
+                </div>
+                {c.excerpt && <pre className={s.commentExcerpt}>{c.excerpt}</pre>}
+                {editId === c.id ? (
+                    <div className={s.colGap4}>
+                        <Textarea
+                            value={editBody}
+                            onChange={(e) => actions.changeEditBody(e.target.value)}
+                        />
+                        <div className={s.inlineActions}>
+                            <Btn size="xs" variant="ghost" onClick={actions.cancelEdit}>
+                                {t("Cancel")}
+                            </Btn>
+                            <Btn size="xs" variant="primary" onClick={() => actions.saveEdit(c.id)}>
+                                {t("Save")}
+                            </Btn>
+                        </div>
+                    </div>
+                ) : (
+                    <div className={s.text115}>{c.body}</div>
+                )}
+            </div>
+        ),
+        [actions, editBody, editId, t],
+    );
+
+    const renderComposer = useCallback(
+        (compTarget: CommentTarget) => {
+            const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                    e.preventDefault();
+                    actions.submitComment(compTarget);
+                } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    actions.cancelTarget();
+                }
+            };
+            return (
+                <div className={s.commentBox} data-testid="diff-comment-composer">
+                    <div className={s.metaLine}>
+                        <span>{t("Review comment on")}</span>
+                        <span className={s.mono}>{compTarget.filePath}</span>
+                        <Tag variant="blue" mono>
+                            {t("Line {n}", {
+                                n: formatLineRangeLabel(compTarget.lineStart, compTarget.lineEnd),
+                            })}
+                        </Tag>
+                        <span className={s.muted105}>
+                            {t("Shift+click or drag lines for range")}
+                        </span>
+                    </div>
+                    {compTarget.excerpt && (
+                        <pre className={s.commentExcerpt}>{compTarget.excerpt}</pre>
+                    )}
+                    <Textarea
+                        autoFocus
+                        value={commentDraft}
+                        placeholder={t("Write review feedback... (⌘Enter to send, Esc to cancel)")}
+                        onChange={(e) => actions.changeDraft(compTarget.filePath, e.target.value)}
+                        onKeyDown={onKey}
+                    />
+                    <div className={s.commentFooter}>
+                        <Switch
+                            checked={sendToAgent}
+                            onChange={actions.changeSendToAgent}
+                            label={t("Also send to agent")}
+                        />
+                        <div className={s.inlineActions}>
+                            <Btn size="xs" variant="ghost" onClick={actions.cancelTarget}>
+                                {t("Cancel")}
+                            </Btn>
+                            <Btn
+                                size="xs"
+                                variant="primary"
+                                disabled={!commentDraft.trim()}
+                                onClick={() => actions.submitComment(compTarget)}
+                            >
+                                {t("Submit")}
+                            </Btn>
+                        </div>
+                    </div>
+                </div>
+            );
+        },
+        [actions, commentDraft, sendToAgent, t],
+    );
+
+    return (
+        <div className={s.diffCard}>
+            <div className={`${s.diffFileHeader}${isCollapsed ? "" : ` ${s.diffFileHeaderOpen}`}`}>
+                <button
+                    type="button"
+                    className={`${s.rowLeft} ${s.flex1}`}
+                    onClick={() => actions.toggleCollapse(fileKey, !isCollapsed)}
+                >
+                    {isCollapsed ? (
+                        <I.ChevronRightIcon size={12} />
+                    ) : (
+                        <I.ChevronDownIcon size={12} />
+                    )}
+                    <Tag variant={statusVariant} mono>
+                        {statusCode}
+                    </Tag>
+                    <span className={s.diffFilePath} dir="ltr" title={file.path}>
+                        {file.path}
+                    </span>
+                </button>
+                <div className={s.inlineActions}>
+                    {file.conflicted && <Tag variant="rose">{t("Conflict")}</Tag>}
+                    {file.staged && <Tag variant="emerald">{t("Staged")}</Tag>}
+                    {fileCmts.length > 0 && isCollapsed && (
+                        <Tag variant="blue">{fileCmts.length}</Tag>
+                    )}
+                    <span className={s.diffStatAdd}>+{file.additions}</span>
+                    <span className={s.diffStatDel}>-{file.deletions}</span>
+                    <label
+                        className={`${s.viewedToggle}${isViewed ? ` ${s.viewedToggleOn}` : ""}`}
+                        title={t("Mark file as viewed")}
+                    >
+                        <input
+                            type="checkbox"
+                            checked={isViewed}
+                            onChange={() => actions.toggleViewed(file.path, fileKey, patchHash)}
+                        />
+                        <span>{t("Viewed")}</span>
+                    </label>
+                    {allowHunkActions && (
+                        <>
+                            <Btn
+                                size="xs"
+                                variant="ghost"
+                                onClick={() => actions.stageFile(file.path, file.staged)}
+                            >
+                                {t(file.staged ? "Unstage" : "Stage")}
+                            </Btn>
+                            <ConfirmButton
+                                size="xs"
+                                variant="ghost"
+                                label={t("Discard")}
+                                confirmLabel={t("Confirm discard?")}
+                                onConfirm={() => actions.discardFile(file.path)}
+                            />
+                        </>
+                    )}
+                    <CopyButton iconOnly text={file.path} ariaLabel={t("Copy file path")} />
+                </div>
+            </div>
+            {!isCollapsed && (
+                <DiffFileBody
+                    file={file}
+                    fileCmts={fileCmts}
+                    mode={mode}
+                    wrap={wrap}
+                    allowHunkActions={allowHunkActions}
+                    busy={busy}
+                    expandedFull={expandedFull}
+                    target={target}
+                    dragRef={dragRef}
+                    onExpandFull={handleExpandFull}
+                    onSelectTarget={actions.selectTarget}
+                    onStageHunk={actions.stageHunk}
+                    onDiscardHunk={actions.discardHunk}
+                    renderComment={renderComment}
+                    renderComposer={renderComposer}
+                />
+            )}
+        </div>
+    );
+});
 
 const INIT_EXTRAS: DiffExtrasState = {
     branches: [],
@@ -314,16 +580,47 @@ export const DiffPanel = memo(function DiffPanel({
         };
     }, [client, ex.prChecks, ex.prs, tgt, view.sec.prs, visible]);
 
-    const busy = async <T,>(tag: string, fn: () => Promise<T>, msg?: string) => {
-        pView({ busy: tag });
-        try {
-            return await runAction(fn, msg);
-        } finally {
-            setView((v) => (v.busy === tag ? { ...v, busy: undefined } : v));
-        }
+    const { status, files, comments } = diffUi;
+    const latestRef = useRef({
+        comments,
+        commentDraftByFile: diffUi.commentDraftByFile,
+        view,
+        tgt,
+    });
+    latestRef.current = {
+        comments,
+        commentDraftByFile: diffUi.commentDraftByFile,
+        view,
+        tgt,
     };
 
-    const { status, files, comments } = diffUi;
+    const commentsByFile = useMemo(() => {
+        const map = new Map<string, DiffComment[]>();
+        for (const c of comments) {
+            let list = map.get(c.filePath);
+            if (!list) {
+                list = [];
+                map.set(c.filePath, list);
+            }
+            list.push(c);
+        }
+        return map;
+    }, [comments]);
+
+    const patchHashes = useMemo(() => files.map((f) => computeFilePatchHash(f)), [files]);
+
+    const busy = useCallback(
+        async <T,>(tag: string, fn: () => Promise<T>, msg?: string) => {
+            pView({ busy: tag });
+            try {
+                return await runAction(fn, msg);
+            } finally {
+                setView((v) => (v.busy === tag ? { ...v, busy: undefined } : v));
+            }
+        },
+        [pView, runAction],
+    );
+
     const stagedCount = files.filter((f) => f.staged).length;
     const openComments = comments.filter((c) => !c.resolved);
     const conflictedPaths = useMemo(() => {
@@ -383,26 +680,43 @@ export const DiffPanel = memo(function DiffPanel({
         : -1;
     const nextNewerCp = selectedCpIdx > 0 ? ex.cps[selectedCpIdx - 1] : undefined;
 
-    const runRefresh = async (
-        tag: string,
-        fn: () => Promise<{ readonly ok?: boolean; readonly restored?: boolean }>,
-        msg?: string,
-    ) => {
-        const res = await busy(tag, fn, msg);
-        if (res?.ok || res?.restored) void refresh();
-    };
-    const stage = (paths?: readonly string[]) =>
-        runRefresh(
-            "st",
-            () => client.workspace.gitStage({ ...tgt, ...(paths ? { paths } : {}) }),
-            paths ? undefined : t("Staged all changes."),
-        );
-    const unstage = (paths?: readonly string[]) =>
-        runRefresh(
-            "st",
-            () => client.workspace.gitUnstage({ ...tgt, ...(paths ? { paths } : {}) }),
-            paths ? undefined : t("Unstaged all changes."),
-        );
+    const runRefresh = useCallback(
+        async (
+            tag: string,
+            fn: () => Promise<{ readonly ok?: boolean; readonly restored?: boolean }>,
+            msg?: string,
+        ) => {
+            const res = await busy(tag, fn, msg);
+            if (res?.ok || res?.restored) void refresh();
+        },
+        [busy, refresh],
+    );
+    const stage = useCallback(
+        (paths?: readonly string[]) =>
+            runRefresh(
+                "st",
+                () =>
+                    client.workspace.gitStage({
+                        ...latestRef.current.tgt,
+                        ...(paths ? { paths } : {}),
+                    }),
+                paths ? undefined : t("Staged all changes."),
+            ),
+        [client.workspace, runRefresh, t],
+    );
+    const unstage = useCallback(
+        (paths?: readonly string[]) =>
+            runRefresh(
+                "st",
+                () =>
+                    client.workspace.gitUnstage({
+                        ...latestRef.current.tgt,
+                        ...(paths ? { paths } : {}),
+                    }),
+                paths ? undefined : t("Unstaged all changes."),
+            ),
+        [client.workspace, runRefresh, t],
+    );
     const genMsg = async () => {
         const res = await busy("gen", () =>
             client.workspace.generateCommitMessage({ ...tgt, staged: stagedCount > 0 }),
@@ -446,68 +760,6 @@ export const DiffPanel = memo(function DiffPanel({
         }
     };
 
-    const toggleViewed = (file: GitDiffFile, fileKey: string, patchHash: string) => {
-        setView((v) => {
-            const currentlyViewed = v.viewed[file.path] === patchHash;
-            const nextViewed = { ...v.viewed };
-            if (currentlyViewed) delete nextViewed[file.path];
-            else nextViewed[file.path] = patchHash;
-            saveViewedMap(sessionId, nextViewed);
-            return {
-                ...v,
-                viewed: nextViewed,
-                collapsed: { ...v.collapsed, [fileKey]: !currentlyViewed },
-            };
-        });
-    };
-
-    const addComment = async (target: CommentTarget) => {
-        const body = (diffUi.commentDraftByFile[target.filePath] ?? "").trim();
-        if (!body) return;
-        const msg = view.sendToAgent ? t("Sent review comments to agent") : undefined;
-        const created = await busy(
-            "cmt",
-            () =>
-                client.review.addComment({
-                    sessionId,
-                    filePath: target.filePath,
-                    lineStart: target.lineStart,
-                    ...(target.lineEnd > target.lineStart ? { lineEnd: target.lineEnd } : {}),
-                    side: target.side,
-                    ...(target.excerpt ? { excerpt: target.excerpt } : {}),
-                    body,
-                    sendToAgent: view.sendToAgent,
-                }),
-            msg,
-        );
-        if (created) {
-            pDiff({
-                comments: [...comments, created],
-                commentDraftByFile: { ...diffUi.commentDraftByFile, [target.filePath]: "" },
-            });
-            pView({ target: undefined });
-        }
-    };
-    const saveEdit = async (commentId: string) => {
-        const body = view.editBody.trim();
-        const upd = body
-            ? await runAction(() => client.review.updateComment({ commentId, body }))
-            : undefined;
-        if (upd) {
-            pDiff({ comments: comments.map((c) => (c.id === commentId ? upd : c)) });
-            pView({ editId: undefined, editBody: "" });
-        }
-    };
-    const toggleResolve = async (c: DiffComment) => {
-        const upd = await runAction(() =>
-            client.review.updateComment({ commentId: c.id, resolved: !c.resolved }),
-        );
-        if (upd) pDiff({ comments: comments.map((x) => (x.id === c.id ? upd : x)) });
-    };
-    const delComment = async (commentId: string) => {
-        if ((await runAction(() => client.review.deleteComment({ commentId })))?.deleted)
-            pDiff({ comments: comments.filter((c) => c.id !== commentId) });
-    };
     const sendReview = async () => {
         if (!tid || !openComments.length) return;
         const prompt = formatReviewCommentsPrompt(openComments);
@@ -592,247 +844,188 @@ export const DiffPanel = memo(function DiffPanel({
         if (cp) pEx({ cpNote: "", cps: [cp, ...ex.cps] });
     };
 
-    const renderComment = (c: DiffComment) => (
-        <div key={c.id} className={s.commentBox}>
-            <div className={s.rowBetween}>
-                <div className={s.rowLeft}>
-                    <Tag variant="blue" mono>
-                        {t("Line {n}", { n: formatLineRangeLabel(c.lineStart, c.lineEnd) })}
-                    </Tag>
-                    {c.resolved && <Tag variant="emerald">{t("resolved")}</Tag>}
-                </div>
-                <div className={s.inlineActions}>
-                    <IconBtn label={t("Resolve")} onClick={() => void toggleResolve(c)}>
-                        <I.CheckIcon size={12} />
-                    </IconBtn>
-                    <IconBtn
-                        label={t("Edit comment")}
-                        onClick={() => pView({ editId: c.id, editBody: c.body })}
-                    >
-                        <I.PencilIcon size={11} />
-                    </IconBtn>
-                    <ConfirmButton
-                        iconOnly
-                        icon={<I.TrashIcon size={11} />}
-                        ariaLabel={t("Delete comment")}
-                        onConfirm={() => void delComment(c.id)}
-                    />
-                </div>
-            </div>
-            {c.excerpt && <pre className={s.commentExcerpt}>{c.excerpt}</pre>}
-            {view.editId === c.id ? (
-                <div className={s.colGap4}>
-                    <Textarea
-                        value={view.editBody}
-                        onChange={(e) => pView({ editBody: e.target.value })}
-                    />
-                    <div className={s.inlineActions}>
-                        <Btn
-                            size="xs"
-                            variant="ghost"
-                            onClick={() => pView({ editId: undefined, editBody: "" })}
-                        >
-                            {t("Cancel")}
-                        </Btn>
-                        <Btn size="xs" variant="primary" onClick={() => void saveEdit(c.id)}>
-                            {t("Save")}
-                        </Btn>
-                    </div>
-                </div>
-            ) : (
-                <div className={s.text115}>{c.body}</div>
-            )}
-        </div>
-    );
-
-    const renderComposer = (target: CommentTarget) => {
-        const draft = diffUi.commentDraftByFile[target.filePath] ?? "";
-        const setDraft = (val: string) =>
-            pDiff({
-                commentDraftByFile: { ...diffUi.commentDraftByFile, [target.filePath]: val },
-            });
-        const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                e.preventDefault();
-                void addComment(target);
-            } else if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                pView({ target: undefined });
-            }
-        };
-        return (
-            <div className={s.commentBox} data-testid="diff-comment-composer">
-                <div className={s.metaLine}>
-                    <span>{t("Review comment on")}</span>
-                    <span className={s.mono}>{target.filePath}</span>
-                    <Tag variant="blue" mono>
-                        {t("Line {n}", {
-                            n: formatLineRangeLabel(target.lineStart, target.lineEnd),
-                        })}
-                    </Tag>
-                    <span className={s.muted105}>{t("Shift+click or drag lines for range")}</span>
-                </div>
-                {target.excerpt && <pre className={s.commentExcerpt}>{target.excerpt}</pre>}
-                <Textarea
-                    autoFocus
-                    value={draft}
-                    placeholder={t("Write review feedback... (⌘Enter to send, Esc to cancel)")}
-                    onChange={(e) => setDraft(e.target.value)}
-                    onKeyDown={onKey}
-                />
-                <div className={s.commentFooter}>
-                    <Switch
-                        checked={view.sendToAgent}
-                        onChange={(sendToAgent) => pView({ sendToAgent })}
-                        label={t("Also send to agent")}
-                    />
-                    <div className={s.inlineActions}>
-                        <Btn size="xs" variant="ghost" onClick={() => pView({ target: undefined })}>
-                            {t("Cancel")}
-                        </Btn>
-                        <Btn
-                            size="xs"
-                            variant="primary"
-                            disabled={!draft.trim()}
-                            onClick={() => void addComment(target)}
-                        >
-                            {t("Submit")}
-                        </Btn>
-                    </div>
-                </div>
-            </div>
-        );
-    };
-
-    const selectTarget = useCallback(
-        (next: CommentTarget) =>
-            setView((v) =>
-                v.target?.filePath === next.filePath &&
-                v.target.side === next.side &&
-                v.target.lineStart === next.lineStart &&
-                v.target.lineEnd === next.lineEnd &&
-                v.target.anchorLine === next.anchorLine
-                    ? v
-                    : { ...v, target: next },
-            ),
-        [],
+    const fileActions = useMemo<DiffFileActions>(
+        () => ({
+            toggleCollapse: (fileKey, nextCollapsed) =>
+                setView((v) => ({ ...v, collapsed: { ...v.collapsed, [fileKey]: nextCollapsed } })),
+            toggleViewed: (filePath, fileKey, patchHash) =>
+                setView((v) => {
+                    const currentlyViewed = v.viewed[filePath] === patchHash;
+                    const nextViewed = { ...v.viewed };
+                    if (currentlyViewed) delete nextViewed[filePath];
+                    else nextViewed[filePath] = patchHash;
+                    saveViewedMap(sessionId, nextViewed);
+                    return {
+                        ...v,
+                        viewed: nextViewed,
+                        collapsed: { ...v.collapsed, [fileKey]: !currentlyViewed },
+                    };
+                }),
+            expandFull: (fileKey) =>
+                setView((v) => ({ ...v, expandedFull: { ...v.expandedFull, [fileKey]: true } })),
+            selectTarget: (next) =>
+                setView((v) =>
+                    v.target?.filePath === next.filePath &&
+                    v.target.side === next.side &&
+                    v.target.lineStart === next.lineStart &&
+                    v.target.lineEnd === next.lineEnd &&
+                    v.target.anchorLine === next.anchorLine
+                        ? v
+                        : { ...v, target: next },
+                ),
+            cancelTarget: () => pView({ target: undefined }),
+            stageFile: (path, staged) => void (staged ? unstage([path]) : stage([path])),
+            discardFile: (path) =>
+                void runRefresh(
+                    "dc",
+                    () => client.workspace.gitDiscard({ ...latestRef.current.tgt, paths: [path] }),
+                    t("Discarded changes."),
+                ),
+            stageHunk: (patch, isUnstage) =>
+                void runRefresh(
+                    "hk",
+                    () =>
+                        client.workspace.gitStageHunk({
+                            ...latestRef.current.tgt,
+                            patch,
+                            ...(isUnstage ? { unstage: true } : {}),
+                        }),
+                    t(isUnstage ? "Hunk unstaged." : "Hunk staged."),
+                ),
+            discardHunk: (patch) =>
+                void runRefresh(
+                    "hk",
+                    () => client.workspace.gitDiscardHunk({ ...latestRef.current.tgt, patch }),
+                    t("Hunk discarded."),
+                ),
+            toggleResolve: (c) =>
+                void runAction(() =>
+                    client.review.updateComment({ commentId: c.id, resolved: !c.resolved }),
+                ).then((upd) => {
+                    if (upd)
+                        pDiff({
+                            comments: latestRef.current.comments.map((x) =>
+                                x.id === c.id ? upd : x,
+                            ),
+                        });
+                }),
+            startEdit: (id, body) => pView({ editId: id, editBody: body }),
+            changeEditBody: (editBody) => pView({ editBody }),
+            cancelEdit: () => pView({ editId: undefined, editBody: "" }),
+            saveEdit: (commentId) => {
+                const body = latestRef.current.view.editBody.trim();
+                if (!body) return;
+                void runAction(() => client.review.updateComment({ commentId, body })).then(
+                    (upd) => {
+                        if (upd) {
+                            pDiff({
+                                comments: latestRef.current.comments.map((c) =>
+                                    c.id === commentId ? upd : c,
+                                ),
+                            });
+                            pView({ editId: undefined, editBody: "" });
+                        }
+                    },
+                );
+            },
+            deleteComment: (commentId) =>
+                void runAction(() => client.review.deleteComment({ commentId })).then((res) => {
+                    if (res?.deleted)
+                        pDiff({
+                            comments: latestRef.current.comments.filter((c) => c.id !== commentId),
+                        });
+                }),
+            changeDraft: (filePath, val) =>
+                pDiff({
+                    commentDraftByFile: {
+                        ...latestRef.current.commentDraftByFile,
+                        [filePath]: val,
+                    },
+                }),
+            changeSendToAgent: (sendToAgent) => pView({ sendToAgent }),
+            submitComment: (target) => {
+                const { commentDraftByFile, view: curView } = latestRef.current;
+                const body = (commentDraftByFile[target.filePath] ?? "").trim();
+                if (!body) return;
+                const msg = curView.sendToAgent ? t("Sent review comments to agent") : undefined;
+                void busy(
+                    "cmt",
+                    () =>
+                        client.review.addComment({
+                            sessionId,
+                            filePath: target.filePath,
+                            lineStart: target.lineStart,
+                            ...(target.lineEnd > target.lineStart
+                                ? { lineEnd: target.lineEnd }
+                                : {}),
+                            side: target.side,
+                            ...(target.excerpt ? { excerpt: target.excerpt } : {}),
+                            body,
+                            sendToAgent: curView.sendToAgent,
+                        }),
+                    msg,
+                ).then((created) => {
+                    if (created) {
+                        pDiff({
+                            comments: [...latestRef.current.comments, created],
+                            commentDraftByFile: {
+                                ...latestRef.current.commentDraftByFile,
+                                [target.filePath]: "",
+                            },
+                        });
+                        pView({ target: undefined });
+                    }
+                });
+            },
+        }),
+        [
+            busy,
+            client.review,
+            client.workspace,
+            pDiff,
+            pView,
+            runAction,
+            runRefresh,
+            sessionId,
+            stage,
+            t,
+            unstage,
+        ],
     );
 
     const renderFile = (file: GitDiffFile, fileIdx: number) => {
         const fileKey = `${file.path}:${file.staged ? "s" : "u"}`;
-        const patchHash = computeFilePatchHash(file);
+        const patchHash = patchHashes[fileIdx] ?? computeFilePatchHash(file);
         const isViewed = view.viewed[file.path] === patchHash;
-        const isCol = view.collapsed[fileKey] ?? (isViewed || (files.length > 3 && fileIdx > 0));
-        const fileCmts = comments.filter((c) => c.filePath === file.path);
-        const toggleCol = () => pView({ collapsed: { ...view.collapsed, [fileKey]: !isCol } });
-        const [statusCode, statusVariant] = DIFF_STATUS_BADGE[file.status] ?? ["M", "neutral"];
+        const isCollapsed =
+            view.collapsed[fileKey] ?? (isViewed || (files.length > 3 && fileIdx > 0));
+        const fileCmts = commentsByFile.get(file.path) ?? EMPTY_DIFF_COMMENTS;
+        const fileTarget = view.target?.filePath === file.path ? view.target : undefined;
+        const activeEditId =
+            view.editId && fileCmts.some((c) => c.id === view.editId) ? view.editId : undefined;
 
         return (
-            <div key={fileKey} className={s.diffCard}>
-                <div className={`${s.diffFileHeader}${isCol ? "" : ` ${s.diffFileHeaderOpen}`}`}>
-                    <button type="button" className={`${s.rowLeft} ${s.flex1}`} onClick={toggleCol}>
-                        {isCol ? <I.ChevronRightIcon size={12} /> : <I.ChevronDownIcon size={12} />}
-                        <Tag variant={statusVariant} mono>
-                            {statusCode}
-                        </Tag>
-                        <span className={s.diffFilePath} dir="ltr" title={file.path}>
-                            {file.path}
-                        </span>
-                    </button>
-                    <div className={s.inlineActions}>
-                        {file.conflicted && <Tag variant="rose">{t("Conflict")}</Tag>}
-                        {file.staged && <Tag variant="emerald">{t("Staged")}</Tag>}
-                        {fileCmts.length > 0 && isCol && (
-                            <Tag variant="blue">{fileCmts.length}</Tag>
-                        )}
-                        <span className={s.diffStatAdd}>+{file.additions}</span>
-                        <span className={s.diffStatDel}>-{file.deletions}</span>
-                        <label
-                            className={`${s.viewedToggle}${isViewed ? ` ${s.viewedToggleOn}` : ""}`}
-                            title={t("Mark file as viewed")}
-                        >
-                            <input
-                                type="checkbox"
-                                checked={isViewed}
-                                onChange={() => toggleViewed(file, fileKey, patchHash)}
-                            />
-                            <span>{t("Viewed")}</span>
-                        </label>
-                        {!view.baseRef && (
-                            <>
-                                <Btn
-                                    size="xs"
-                                    variant="ghost"
-                                    onClick={() =>
-                                        void (file.staged
-                                            ? unstage([file.path])
-                                            : stage([file.path]))
-                                    }
-                                >
-                                    {t(file.staged ? "Unstage" : "Stage")}
-                                </Btn>
-                                <ConfirmButton
-                                    size="xs"
-                                    variant="ghost"
-                                    label={t("Discard")}
-                                    confirmLabel={t("Confirm discard?")}
-                                    onConfirm={() =>
-                                        void runRefresh(
-                                            "dc",
-                                            () =>
-                                                client.workspace.gitDiscard({
-                                                    ...tgt,
-                                                    paths: [file.path],
-                                                }),
-                                            t("Discarded changes."),
-                                        )
-                                    }
-                                />
-                            </>
-                        )}
-                        <CopyButton iconOnly text={file.path} ariaLabel={t("Copy file path")} />
-                    </div>
-                </div>
-                {!isCol && (
-                    <DiffFileBody
-                        file={file}
-                        fileCmts={fileCmts}
-                        mode={view.mode}
-                        wrap={view.wrap}
-                        allowHunkActions={!view.baseRef}
-                        busy={view.busy}
-                        expandedFull={Boolean(view.expandedFull[fileKey])}
-                        target={view.target}
-                        dragRef={dragRef}
-                        onExpandFull={() =>
-                            pView({ expandedFull: { ...view.expandedFull, [fileKey]: true } })
-                        }
-                        onSelectTarget={selectTarget}
-                        onStageHunk={(patch, isUnstage) =>
-                            void runRefresh(
-                                "hk",
-                                () =>
-                                    client.workspace.gitStageHunk({
-                                        ...tgt,
-                                        patch,
-                                        ...(isUnstage ? { unstage: true } : {}),
-                                    }),
-                                t(isUnstage ? "Hunk unstaged." : "Hunk staged."),
-                            )
-                        }
-                        onDiscardHunk={(patch) =>
-                            void runRefresh(
-                                "hk",
-                                () => client.workspace.gitDiscardHunk({ ...tgt, patch }),
-                                t("Hunk discarded."),
-                            )
-                        }
-                        renderComment={renderComment}
-                        renderComposer={renderComposer}
-                    />
-                )}
-            </div>
+            <DiffFileCard
+                key={fileKey}
+                file={file}
+                fileKey={fileKey}
+                patchHash={patchHash}
+                fileCmts={fileCmts}
+                isViewed={isViewed}
+                isCollapsed={isCollapsed}
+                expandedFull={Boolean(view.expandedFull[fileKey])}
+                mode={view.mode}
+                wrap={view.wrap}
+                allowHunkActions={!view.baseRef}
+                busy={view.busy}
+                target={fileTarget}
+                commentDraft={fileTarget ? (diffUi.commentDraftByFile[file.path] ?? "") : ""}
+                sendToAgent={fileTarget ? view.sendToAgent : false}
+                editId={activeEditId}
+                editBody={activeEditId ? view.editBody : ""}
+                dragRef={dragRef}
+                actions={fileActions}
+            />
         );
     };
 

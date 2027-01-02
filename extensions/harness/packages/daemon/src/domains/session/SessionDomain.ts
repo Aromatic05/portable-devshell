@@ -81,6 +81,7 @@ export type { EraHandoffResult, SendMessageResult };
 
 const TRANSCRIPT_PREVIEW_MAX_CHARS = 8_000;
 const IDLE_NATIVE_SYNC_THROTTLE_MS = 3_000;
+const MAX_TRACKED_THREAD_STATE = 1024;
 
 function previewTranscriptItems(items: readonly StepItem[]): readonly StepItem[] {
     let changed = false;
@@ -650,7 +651,10 @@ export class SessionDomain {
     async deleteSession(sessionId: string): Promise<boolean> {
         const existing = this.s.getSession(sessionId);
         if (!existing) return false;
-        for (const t of this.s.listThreads(sessionId)) this.prewarm.invalidate(t.id);
+        for (const t of this.s.listThreads(sessionId)) {
+            this.prewarm.invalidate(t.id);
+            this.cleanupThreadState(t.id);
+        }
         await this.abortAndEvictSession(sessionId);
         // Capture worktree IDs BEFORE deleting session rows (ON DELETE SET NULL clears session_id)
         const capturedWorktreeIds = this.workspace
@@ -805,6 +809,7 @@ export class SessionDomain {
         }
         await this.abortThread(threadId).catch(() => {});
         this.prewarm.invalidate(threadId);
+        this.cleanupThreadState(threadId);
         await this.liveRegistry.evictThread(threadId, { force: true });
         return this.s.commitTx("thread.deleted", () => {
             const info = this.s.run("DELETE FROM threads WHERE id = ?", threadId);
@@ -841,6 +846,11 @@ export class SessionDomain {
         const nowMs = Date.now();
         const prev = this.idleNativeSyncAt.get(threadId) ?? 0;
         if (!opts?.force && nowMs - prev < IDLE_NATIVE_SYNC_THROTTLE_MS) return;
+        this.idleNativeSyncAt.delete(threadId);
+        if (this.idleNativeSyncAt.size >= MAX_TRACKED_THREAD_STATE) {
+            const oldest = this.idleNativeSyncAt.keys().next().value;
+            if (oldest !== undefined) this.idleNativeSyncAt.delete(oldest);
+        }
         this.idleNativeSyncAt.set(threadId, nowMs);
 
         const drv = this.providers.getDriverInstance(thread.driverInstanceId);
@@ -1106,10 +1116,20 @@ export class SessionDomain {
             threadId,
             compactObject({ beforeSeq: opts.beforeSeq, limit: opts.limit }),
         );
+        let turns: Turn[];
+        if (opts.beforeSeq !== undefined) {
+            const turnIds = new Set<string>();
+            for (const item of page.items) {
+                if (item.turnId) turnIds.add(item.turnId);
+            }
+            turns = turnIds.size > 0 ? this.s.listTurnsByIds(Array.from(turnIds)) : [];
+        } else {
+            turns = this.s.listTurns(threadId);
+        }
         return {
             threadId,
             items: previewTranscriptItems(page.items),
-            turns: this.s.listTurns(threadId),
+            turns,
             hasMore: page.hasMore,
             ...(page.oldestSeq !== undefined ? { oldestSeq: page.oldestSeq } : {}),
         };
@@ -1680,8 +1700,13 @@ export class SessionDomain {
             throw err;
         }
 
-        if (input.wakeParent === false || role === "automation")
+        if (input.wakeParent === false || role === "automation") {
+            if (this.wakeParentDisabled.size >= MAX_TRACKED_THREAD_STATE) {
+                const oldest = this.wakeParentDisabled.values().next().value;
+                if (oldest !== undefined) this.wakeParentDisabled.delete(oldest);
+            }
             this.wakeParentDisabled.add(created.id);
+        }
         const path = this.s.resolveThreadPath(created.id);
         const turn = input.prompt?.trim()
             ? (
@@ -1942,8 +1967,15 @@ export class SessionDomain {
     async close(): Promise<void> {
         this.prewarm.close();
         this.runner.clearAllTimers();
+        this.wakeParentDisabled.clear();
+        this.idleNativeSyncAt.clear();
         await this.liveRegistry.closeAll();
         this.unregisterTools?.();
+    }
+
+    private cleanupThreadState(threadId: string): void {
+        this.wakeParentDisabled.delete(threadId);
+        this.idleNativeSyncAt.delete(threadId);
     }
 
     /**

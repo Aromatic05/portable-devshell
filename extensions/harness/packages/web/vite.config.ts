@@ -75,7 +75,7 @@ export default async function createConfig() {
                             },
                             {
                                 name: "vendor-markdown",
-                                test: /node_modules[\\/](?:marked|marked-cjk-friendly|highlight\.js|diff|dompurify)[\\/]/,
+                                test: /node_modules[\\/](?:marked|marked-cjk-friendly|dompurify|highlight\.js[\\/]lib[\\/]core)/,
                                 priority: 15,
                             },
                             {

@@ -1,4 +1,8 @@
-import { selectActiveSession, selectActiveThread } from "@portable-devshell/harness-client-runtime";
+import {
+    selectActiveSession,
+    selectActiveThread,
+    selectSessionThreads,
+} from "@portable-devshell/harness-client-runtime";
 import {
     lazy,
     Suspense,
@@ -18,17 +22,18 @@ import {
 } from "../../context/HarnessContext.js";
 import { collectDriverModels, pickBestDefaultDriver } from "../../lib/format.js";
 import chatStyles from "../../styles/Chat.module.css";
-import inspectorStyles from "../../styles/Inspector.module.css";
 import shellStyles from "../../styles/Shell.module.css";
 import { MessageSquareIcon, SparklesIcon, UsersIcon } from "../ui/Icons.js";
 import { Btn, Monogram } from "../ui/Primitives.js";
 import { ChatHeader } from "./ChatHeader.js";
 import { Composer } from "./Composer.js";
-import { SessionDetailsCard } from "./SessionDetailsCard.js";
 import { ThreadPane } from "./ThreadPane.js";
 
 const EdgeTerminalTab = lazy(() =>
     import("../inspector/EdgeTerminalTab.js").then((m) => ({ default: m.EdgeTerminalTab })),
+);
+const SessionDetailsCard = lazy(() =>
+    import("./SessionDetailsCard.js").then((m) => ({ default: m.SessionDetailsCard })),
 );
 
 export interface ChatViewProps {
@@ -70,8 +75,8 @@ export function ChatView({
             const thr = selectActiveThread(s);
             const sheet = sess ? s.ui.sheetBySession[sess.id] : undefined;
             const sideChats = sess
-                ? Object.values(s.server.threads)
-                      .filter((th) => th.sessionId === sess.id && th.role === "sidechat")
+                ? selectSessionThreads(s, sess.id)
+                      .filter((th) => th.role === "sidechat")
                       .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
                 : [];
             return {
@@ -163,8 +168,8 @@ export function ChatView({
         (text: string) => {
             if (!session) return;
             client.openSheetPanel(session.id, "side-chat");
-            const existing = Object.values(client.store.getState().server.threads)
-                .filter((th) => th.sessionId === session.id && th.role === "sidechat")
+            const existing = selectSessionThreads(client.store.getState(), session.id)
+                .filter((th) => th.role === "sidechat")
                 .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
                 .at(-1);
             if (existing) {
@@ -302,13 +307,13 @@ export function ChatView({
             />
             {terminalMounted && (
                 <div
-                    className={inspectorStyles.terminalDrawer}
+                    className={chatStyles.terminalDrawer}
                     style={{ height: terminalHeight, ...(terminalOpen ? {} : { display: "none" }) }}
                     hidden={!terminalOpen}
                     data-testid="terminal-drawer"
                 >
                     <div
-                        className={inspectorStyles.terminalResizeHandle}
+                        className={chatStyles.terminalResizeHandle}
                         role="separator"
                         aria-orientation="horizontal"
                         aria-label={t("Resize terminal drawer")}
@@ -325,11 +330,13 @@ export function ChatView({
                 </div>
             )}
             {detailsOpen && (
-                <SessionDetailsCard
-                    sessionId={session.id}
-                    threadId={activeThreadId}
-                    onClose={() => client.setOverlay("none")}
-                />
+                <Suspense fallback={null}>
+                    <SessionDetailsCard
+                        sessionId={session.id}
+                        threadId={activeThreadId}
+                        onClose={() => client.setOverlay("none")}
+                    />
+                </Suspense>
             )}
         </div>
     );

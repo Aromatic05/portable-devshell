@@ -288,6 +288,8 @@ export class AutomationDomain {
         readonly resolve: (result: EventWaitResult) => void;
     }>();
     private readonly unsubscribeBus: () => void;
+    private eventTriggerCacheDirty = true;
+    private readonly eventTriggerSessions = new Set<string>();
     private closed = false;
 
     constructor(options: AutomationDomainOptions) {
@@ -309,6 +311,7 @@ export class AutomationDomain {
 
     start(): void {
         if (this.closed) return;
+        this.invalidateEventTriggerCache();
         this.stopSchedules();
         const rows = this.store
             .stmt(
@@ -398,6 +401,7 @@ export class AutomationDomain {
                 ...this.validateConfig(input.kind, rawCfg),
             }),
         );
+        this.invalidateEventTriggerCache();
         if (!this.closed && created.enabled) this.armTrigger(created);
         return created;
     }
@@ -442,6 +446,7 @@ export class AutomationDomain {
                 ...cfg,
             });
         });
+        this.invalidateEventTriggerCache();
         this.stopSchedules({ id });
         if (!this.closed && updated.enabled) this.armTrigger(updated);
         return updated;
@@ -450,7 +455,7 @@ export class AutomationDomain {
     deleteTrigger(id: string, expectedSessionId?: string): boolean {
         this.stopSchedules({ id });
         this.inFlightTriggers.delete(id);
-        return this.tx("trigger.deleted", () => {
+        const deleted = this.tx("trigger.deleted", () => {
             const del = this.store
                 .stmt(
                     "DELETE FROM triggers WHERE id = ? AND (? IS NULL OR session_id = ?) RETURNING session_id",
@@ -461,6 +466,8 @@ export class AutomationDomain {
                 ? { result: true, payload: { id, sessionId: del.session_id } }
                 : { result: false, payload: null, skipPublish: true };
         });
+        if (deleted) this.invalidateEventTriggerCache();
+        return deleted;
     }
 
     handleCallback(
@@ -664,26 +671,56 @@ export class AutomationDomain {
         }
     }
 
+    private invalidateEventTriggerCache(): void {
+        this.eventTriggerCacheDirty = true;
+    }
+
+    private ensureEventTriggerCache(): void {
+        if (!this.eventTriggerCacheDirty) return;
+        this.eventTriggerSessions.clear();
+        const rows = this.store
+            .stmt("SELECT DISTINCT session_id FROM triggers WHERE kind = 'event' AND enabled = 1")
+            .all() as { session_id: string }[];
+        for (const row of rows) this.eventTriggerSessions.add(row.session_id);
+        this.eventTriggerCacheDirty = false;
+    }
+
     private onBusEvent(event: ChangeEventEnvelope): void {
         if (this.closed) return;
         try {
+            if (event.kind === "project.deleted") {
+                this.invalidateEventTriggerCache();
+            }
+            const isSessionDeleted = event.kind === "session.deleted";
+            const hasWaits = this.activeWaits.size > 0;
+            if (!isSessionDeleted && !hasWaits) {
+                if (event.topic === "automation") return;
+                this.ensureEventTriggerCache();
+                if (this.eventTriggerSessions.size === 0) return;
+            }
+
             const anchors = extractEventAnchors(event, this.store);
-            for (const wait of Array.from(this.activeWaits)) {
-                if (wait.sessionId && anchors.sessionId !== wait.sessionId) continue;
-                if (wait.threadId && anchors.threadId !== wait.threadId) continue;
-                if (
-                    !wait.eventKinds.length ||
-                    wait.eventKinds.some((p) => matchesEventPattern(p, event))
-                ) {
-                    wait.resolve({ matched: true, timedOut: false, aborted: false, event });
+            if (hasWaits) {
+                for (const wait of Array.from(this.activeWaits)) {
+                    if (wait.sessionId && anchors.sessionId !== wait.sessionId) continue;
+                    if (wait.threadId && anchors.threadId !== wait.threadId) continue;
+                    if (
+                        !wait.eventKinds.length ||
+                        wait.eventKinds.some((p) => matchesEventPattern(p, event))
+                    ) {
+                        wait.resolve({ matched: true, timedOut: false, aborted: false, event });
+                    }
                 }
             }
-            if (event.kind === "session.deleted" && anchors.sessionId) {
+            if (isSessionDeleted && anchors.sessionId) {
+                this.invalidateEventTriggerCache();
                 this.stopSchedules({ sessionId: anchors.sessionId });
                 this.abortWaits(anchors.sessionId);
                 return;
             }
             if (event.topic === "automation" || !anchors.sessionId) return;
+            this.ensureEventTriggerCache();
+            if (!this.eventTriggerSessions.has(anchors.sessionId)) return;
             const rows = this.store
                 .stmt(
                     "SELECT * FROM triggers WHERE kind = 'event' AND enabled = 1 AND session_id = ?",
@@ -791,7 +828,10 @@ export class AutomationDomain {
             () => firedAt,
         );
         if (!fired) return undefined;
-        if (fired.once) this.stopSchedules({ id: fired.id });
+        if (fired.once) {
+            this.invalidateEventTriggerCache();
+            this.stopSchedules({ id: fired.id });
+        }
         if (this.dispatchPrompt) {
             const input = compactObject({
                 triggerId: fired.id,

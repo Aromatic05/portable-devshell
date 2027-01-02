@@ -22,6 +22,7 @@ import {
     type SkillInfo,
     type StepItem,
     type Thread,
+    type ThreadContextState,
     type ThreadTranscriptPage,
     type TransientFrame,
     type Turn,
@@ -67,6 +68,7 @@ export interface ServerSlice {
     readonly projects: Readonly<Record<string, Project>>;
     readonly sessions: Readonly<Record<string, Session>>;
     readonly threads: Readonly<Record<string, Thread>>;
+    readonly threadsBySession: Readonly<Record<string, readonly string[]>>;
     readonly inbox: Readonly<Record<string, SessionInboxState>>;
     readonly drivers: Readonly<Record<string, DriverInstanceConfig>>;
     readonly favoriteModels: readonly FavoriteModel[];
@@ -78,6 +80,7 @@ export interface ServerSlice {
     readonly itemsByThread: Readonly<Record<string, ThreadItemsWindow>>;
     readonly turnsByThread: Readonly<Record<string, readonly Turn[]>>;
     readonly streamingByThread: Readonly<Record<string, ThreadStreamingState>>;
+    readonly streamingUsageByThread: Readonly<Record<string, ThreadContextState>>;
     readonly subscribedThreadIds: readonly string[];
     readonly threadLruOrder: readonly string[];
 }
@@ -169,6 +172,7 @@ export interface UiSlice {
     readonly overlay: UiOverlay;
     readonly sheetBySession: Readonly<Record<string, WorkspaceSheetState>>;
     readonly workspaceBySession: Readonly<Record<string, SessionWorkspaceUiState>>;
+    readonly workspaceLruOrder: readonly string[];
     readonly hiddenModels: readonly string[];
     readonly findQueryByPane: Readonly<Record<string, string>>;
     readonly sidebar: {
@@ -282,6 +286,8 @@ export type ClientAction =
 export interface ClientStoreOptions {
     readonly maxCachedThreads?: number;
     readonly maxItemsPerThread?: number;
+    readonly maxTurnsPerThread?: number;
+    readonly maxCachedWorkspaces?: number;
     readonly defaultSheetWidthPx?: number;
 }
 
@@ -302,6 +308,18 @@ export const createDefaultSheetState = (widthPx = DEFAULT_SHEET_WIDTH_PX): Works
 
 const VALID_DECISIONS: ReadonlySet<PermissionDecision> = new Set(["allow", "deny", "ask"]);
 const TERMINAL_TURNS: ReadonlySet<Turn["state"]> = new Set(["completed", "failed", "aborted"]);
+const DEFAULT_MAX_TURNS_PER_THREAD = 500;
+const DEFAULT_MAX_CACHED_WORKSPACES = 12;
+const ITEM_IDS_CACHE = new WeakMap<readonly StepItem[], ReadonlySet<string>>();
+
+function getWindowItemIds(items: readonly StepItem[]): ReadonlySet<string> {
+    let ids = ITEM_IDS_CACHE.get(items);
+    if (!ids) {
+        ids = new Set(items.map((i) => i.id));
+        ITEM_IDS_CACHE.set(items, ids);
+    }
+    return ids;
+}
 
 const createInitialClientState = (): ClientState => ({
     server: {
@@ -310,6 +328,7 @@ const createInitialClientState = (): ClientState => ({
         projects: {},
         sessions: {},
         threads: {},
+        threadsBySession: {},
         inbox: {},
         drivers: {},
         favoriteModels: [],
@@ -321,6 +340,7 @@ const createInitialClientState = (): ClientState => ({
         itemsByThread: {},
         turnsByThread: {},
         streamingByThread: {},
+        streamingUsageByThread: {},
         subscribedThreadIds: [],
         threadLruOrder: [],
     },
@@ -331,6 +351,7 @@ const createInitialClientState = (): ClientState => ({
         overlay: "none",
         sheetBySession: {},
         workspaceBySession: {},
+        workspaceLruOrder: [],
         hiddenModels: [],
         findQueryByPane: {},
         sidebar: {
@@ -422,6 +443,129 @@ function mergeById<T extends { readonly id: string }>(
     return Array.from(byId.values()).sort(cmp);
 }
 
+function insertSortedItem(sorted: readonly StepItem[], item: StepItem): readonly StepItem[] {
+    const len = sorted.length;
+    if (len === 0 || cmpItems(sorted[len - 1]!, item) <= 0) {
+        return [...sorted, item];
+    }
+    let lo = 0;
+    let hi = len;
+    while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (cmpItems(sorted[mid]!, item) <= 0) lo = mid + 1;
+        else hi = mid;
+    }
+    const next = sorted.slice();
+    next.splice(lo, 0, item);
+    return next;
+}
+
+function upsertSingleItem(prev: readonly StepItem[], item: StepItem): readonly StepItem[] {
+    if (prev.length === 0) return [item];
+    let existingIdx = -1;
+    for (let i = prev.length - 1; i >= 0; i -= 1) {
+        if (prev[i]!.id === item.id) {
+            existingIdx = i;
+            break;
+        }
+    }
+    if (existingIdx !== -1) {
+        if (prev[existingIdx]!.seq === item.seq) {
+            const next = prev.slice();
+            next[existingIdx] = item;
+            return next;
+        }
+        const without = prev.slice(0, existingIdx).concat(prev.slice(existingIdx + 1));
+        return insertSortedItem(without, item);
+    }
+    return insertSortedItem(prev, item);
+}
+
+const boundTurns = (turns: readonly Turn[], maxTurns: number): readonly Turn[] =>
+    turns.length > maxTurns ? turns.slice(-maxTurns) : turns;
+
+function buildThreadsBySession(
+    threads: Readonly<Record<string, Thread>>,
+): Readonly<Record<string, readonly string[]>> {
+    const out: Record<string, string[]> = {};
+    for (const thread of Object.values(threads)) {
+        (out[thread.sessionId] ??= []).push(thread.id);
+    }
+    return out;
+}
+
+function addThreadToSessionIndex(
+    index: Readonly<Record<string, readonly string[]>>,
+    prevThreads: Readonly<Record<string, Thread>>,
+    thread: Thread,
+): Readonly<Record<string, readonly string[]>> {
+    const existing = prevThreads[thread.id];
+    if (existing && existing.sessionId === thread.sessionId) return index;
+    let next = index;
+    if (existing && existing.sessionId !== thread.sessionId) {
+        const prevList = next[existing.sessionId];
+        if (prevList) {
+            const filtered = prevList.filter((id) => id !== thread.id);
+            next =
+                filtered.length > 0
+                    ? { ...next, [existing.sessionId]: filtered }
+                    : omitKey(next, existing.sessionId);
+        }
+    }
+    const list = next[thread.sessionId];
+    if (list?.includes(thread.id)) return next;
+    return { ...next, [thread.sessionId]: list ? [...list, thread.id] : [thread.id] };
+}
+
+function removeThreadsFromSessionIndex(
+    index: Readonly<Record<string, readonly string[]>>,
+    prevThreads: Readonly<Record<string, Thread>>,
+    delThreads: ReadonlySet<string>,
+    delSessions: ReadonlySet<string>,
+): Readonly<Record<string, readonly string[]>> {
+    if (delThreads.size === 0 && delSessions.size === 0) return index;
+    let next = omitKeys(index, delSessions);
+    const touchedSessions = new Set<string>();
+    for (const tid of delThreads) {
+        const sid = prevThreads[tid]?.sessionId;
+        if (sid && !delSessions.has(sid) && sid in next) touchedSessions.add(sid);
+    }
+    for (const sid of touchedSessions) {
+        const filtered = next[sid]!.filter((id) => !delThreads.has(id));
+        next = filtered.length > 0 ? { ...next, [sid]: filtered } : omitKey(next, sid);
+    }
+    return next;
+}
+
+function boundWorkspaces(
+    workspaces: Readonly<Record<string, SessionWorkspaceUiState>>,
+    lruOrder: readonly string[],
+    maxCached: number,
+    activeSessionId?: string,
+): {
+    readonly workspaceBySession: Readonly<Record<string, SessionWorkspaceUiState>>;
+    readonly workspaceLruOrder: readonly string[];
+} {
+    let rem = Object.keys(workspaces).length;
+    if (rem <= maxCached) {
+        return { workspaceBySession: workspaces, workspaceLruOrder: lruOrder };
+    }
+    const evicted = new Set<string>();
+    for (const sid of lruOrder) {
+        if (rem <= maxCached) break;
+        if (sid !== activeSessionId && sid in workspaces) {
+            evicted.add(sid);
+            rem -= 1;
+        }
+    }
+    return evicted.size === 0
+        ? { workspaceBySession: workspaces, workspaceLruOrder: lruOrder }
+        : {
+              workspaceBySession: omitKeys(workspaces, evicted),
+              workspaceLruOrder: lruOrder.filter((sid) => !evicted.has(sid)),
+          };
+}
+
 function boundItemsWindow(
     items: readonly StepItem[],
     hasMore: boolean,
@@ -468,6 +612,7 @@ function evictUnsubscribed(server: ServerSlice, maxCached: number): ServerSlice 
               itemsByThread: omitKeys(server.itemsByThread, evicted),
               turnsByThread: omitKeys(server.turnsByThread, evicted),
               streamingByThread: omitKeys(server.streamingByThread, evicted),
+              streamingUsageByThread: omitKeys(server.streamingUsageByThread, evicted),
               threadLruOrder: server.threadLruOrder.filter((id) => !evicted.has(id)),
           };
 }
@@ -502,7 +647,7 @@ function upsertItem(
     if (!(item.threadId in server.threads)) return server;
     const prev = server.itemsByThread[item.threadId];
     const nextWin = boundItemsWindow(
-        mergeById(prev?.items ?? [], [item], cmpItems),
+        upsertSingleItem(prev?.items ?? [], item),
         prev?.hasMore ?? false,
         maxItems,
         true,
@@ -543,6 +688,7 @@ function pruneUi(
         optimisticByThread: filterRecord(ui.optimisticByThread, keepThread),
         sheetBySession: filterRecord(ui.sheetBySession, keepSession),
         workspaceBySession: filterRecord(ui.workspaceBySession, keepSession),
+        workspaceLruOrder: ui.workspaceLruOrder.filter(keepSession),
         requestedFileBySession: filterRecord(ui.requestedFileBySession, keepSession),
     };
 }
@@ -604,6 +750,12 @@ function pruneEntities(
             ...s,
             sessions: omitKeys(s.sessions, delSessions),
             threads: omitKeys(s.threads, delThreads),
+            threadsBySession: removeThreadsFromSessionIndex(
+                s.threadsBySession,
+                s.threads,
+                delThreads,
+                delSessions,
+            ),
             inbox: omitKeys(s.inbox, delSessions),
             pendingInteractions: filterRecord(
                 s.pendingInteractions,
@@ -612,6 +764,7 @@ function pruneEntities(
             itemsByThread: omitKeys(s.itemsByThread, delThreads),
             turnsByThread: omitKeys(s.turnsByThread, delThreads),
             streamingByThread: omitKeys(s.streamingByThread, delThreads),
+            streamingUsageByThread: omitKeys(s.streamingUsageByThread, delThreads),
             subscribedThreadIds: s.subscribedThreadIds.filter((id) => !delThreads.has(id)),
             threadLruOrder: s.threadLruOrder.filter((id) => !delThreads.has(id)),
         },
@@ -625,11 +778,11 @@ function pruneEntities(
 
 function deleteSessionsCascade(state: ClientState, delSessions: ReadonlySet<string>): ClientState {
     if (delSessions.size === 0) return state;
-    const delThreads = new Set(
-        Object.values(state.server.threads)
-            .filter((t) => delSessions.has(t.sessionId))
-            .map((t) => t.id),
-    );
+    const delThreads = new Set<string>();
+    for (const sid of delSessions) {
+        const tids = state.server.threadsBySession[sid];
+        if (tids) for (const tid of tids) delThreads.add(tid);
+    }
     return pruneEntities(state, delThreads, delSessions);
 }
 
@@ -654,6 +807,7 @@ function applyBootstrap(state: ClientState, snap: BootstrapSnapshot): ClientStat
             projects: indexById(snap.projects),
             sessions,
             threads,
+            threadsBySession: buildThreadsBySession(threads),
             inbox,
             drivers,
             favoriteModels: [...snap.favoriteModels],
@@ -667,6 +821,7 @@ function applyBootstrap(state: ClientState, snap: BootstrapSnapshot): ClientStat
             itemsByThread: filterRecord(state.server.itemsByThread, keepCached),
             turnsByThread: filterRecord(state.server.turnsByThread, keepCached),
             streamingByThread: {},
+            streamingUsageByThread: {},
             subscribedThreadIds,
             threadLruOrder: state.server.threadLruOrder.filter(keepCached),
         },
@@ -706,20 +861,26 @@ const isValidRule = (v: unknown): v is PermissionRule =>
 
 function upsertThreadsIfSession(
     threads: Readonly<Record<string, Thread>>,
+    threadsBySession: Readonly<Record<string, readonly string[]>>,
     sessions: Readonly<Record<string, Session>>,
     incoming: readonly unknown[],
-): Readonly<Record<string, Thread>> {
+): {
+    readonly threads: Readonly<Record<string, Thread>>;
+    readonly threadsBySession: Readonly<Record<string, readonly string[]>>;
+} {
     let next = threads;
+    let nextIndex = threadsBySession;
     for (const raw of incoming) {
         if (isThreadObj(raw) && raw.sessionId in sessions) {
+            nextIndex = addThreadToSessionIndex(nextIndex, next, raw);
             if (next === threads) next = { ...threads };
             (next as Record<string, Thread>)[raw.id] = raw;
         }
     }
-    return next;
+    return { threads: next, threadsBySession: nextIndex };
 }
 
-function applyEraHandoff(base: ClientState, payload: JsonValue): ClientState {
+function applyEraHandoff(base: ClientState, payload: JsonValue, maxTurns: number): ClientState {
     if (
         !isObj(payload) ||
         !isSessionObj(payload.session) ||
@@ -731,11 +892,15 @@ function applyEraHandoff(base: ClientState, payload: JsonValue): ClientState {
     const session = payload.session;
     const oldThr = payload.oldThread;
     const newThr = payload.newThread;
-    const threads: Record<string, Thread> = {
-        ...base.server.threads,
-        [oldThr.id]: oldThr,
-        [newThr.id]: newThr,
-    };
+    const sessions = upsertById(base.server.sessions, session);
+    const upserted = upsertThreadsIfSession(
+        base.server.threads,
+        base.server.threadsBySession,
+        sessions,
+        [oldThr, newThr],
+    );
+    const threads: Record<string, Thread> = { ...upserted.threads };
+    const threadsBySession = upserted.threadsBySession;
     for (const cid of readStrArr(payload, "reparentedThreadIds")) {
         if (threads[cid]) threads[cid] = { ...threads[cid]!, parentThreadId: newThr.id };
     }
@@ -751,7 +916,10 @@ function applyEraHandoff(base: ClientState, payload: JsonValue): ClientState {
             turnsByThread = {
                 ...turnsByThread,
                 [oldThr.id]: oldTurns.filter((t) => !rebound.has(t.id)),
-                [newThr.id]: mergeById(turnsByThread[newThr.id] ?? [], moved, cmpTurns),
+                [newThr.id]: boundTurns(
+                    mergeById(turnsByThread[newThr.id] ?? [], moved, cmpTurns),
+                    maxTurns,
+                ),
             };
         }
     }
@@ -776,10 +944,15 @@ function applyEraHandoff(base: ClientState, payload: JsonValue): ClientState {
     return {
         server: {
             ...base.server,
-            sessions: upsertById(base.server.sessions, session),
+            sessions,
             threads,
+            threadsBySession,
             turnsByThread,
             streamingByThread: omitKey(base.server.streamingByThread, oldThr.id),
+            streamingUsageByThread: omitKey(
+                omitKey(base.server.streamingUsageByThread, oldThr.id),
+                newThr.id,
+            ),
             subscribedThreadIds:
                 sub.includes(oldThr.id) && !sub.includes(newThr.id) ? [...sub, newThr.id] : sub,
         },
@@ -792,6 +965,7 @@ function applyChangeEvent(
     event: ChangeEventEnvelope,
     maxCached: number,
     maxItems: number,
+    maxTurns: number,
 ): ClientState {
     if (event.revision <= state.server.revision) return state;
     const base = patchServer(state, { revision: event.revision });
@@ -827,15 +1001,17 @@ function applyChangeEvent(
                 ...(obj && isObj(obj.thread) ? [obj.thread] : []),
                 ...(obj && Array.isArray(obj.threads) ? obj.threads : []),
             ];
+            const upserted = extras.length
+                ? upsertThreadsIfSession(s.threads, s.threadsBySession, sessions, extras)
+                : { threads: s.threads, threadsBySession: s.threadsBySession };
             return patchServer(base, {
                 sessions,
-                threads: extras.length
-                    ? upsertThreadsIfSession(s.threads, sessions, extras)
-                    : s.threads,
+                threads: upserted.threads,
+                threadsBySession: upserted.threadsBySession,
             });
         }
         case "session.era_handoff":
-            return applyEraHandoff(base, p);
+            return applyEraHandoff(base, p, maxTurns);
         case "session.deleted": {
             const sid = readStr(p, "sessionId", "id");
             return sid ? deleteSessionsCascade(base, new Set([sid])) : base;
@@ -851,38 +1027,61 @@ function applyChangeEvent(
             const incoming =
                 obj && Array.isArray(obj.threads) ? obj.threads : single ? [single] : [];
             let streamingByThread = s.streamingByThread;
+            let streamingUsageByThread = s.streamingUsageByThread;
             for (const raw of incoming) {
-                if (
-                    isThreadObj(raw) &&
-                    raw.status !== "running" &&
-                    streamingByThread[raw.id]?.pendingSteers?.length
-                ) {
-                    streamingByThread = pruneStreaming(
-                        streamingByThread,
-                        raw.id,
-                        () => false,
-                        () => false,
-                        true,
-                    );
+                if (isThreadObj(raw)) {
+                    if (raw.id in streamingUsageByThread) {
+                        const prevCtx = s.threads[raw.id]?.context;
+                        const nextCtx = raw.context;
+                        const ctxChanged =
+                            nextCtx?.inputTokens !== prevCtx?.inputTokens ||
+                            nextCtx?.window !== prevCtx?.window ||
+                            nextCtx?.cachedTokens !== prevCtx?.cachedTokens ||
+                            nextCtx?.cacheExpiresAt !== prevCtx?.cacheExpiresAt;
+                        if (raw.status !== "running" || ctxChanged) {
+                            streamingUsageByThread = omitKey(streamingUsageByThread, raw.id);
+                        }
+                    }
+                    if (
+                        raw.status !== "running" &&
+                        streamingByThread[raw.id]?.pendingSteers?.length
+                    ) {
+                        streamingByThread = pruneStreaming(
+                            streamingByThread,
+                            raw.id,
+                            () => false,
+                            () => false,
+                            true,
+                        );
+                    }
                 }
             }
+            const upserted = upsertThreadsIfSession(
+                s.threads,
+                s.threadsBySession,
+                sessions,
+                incoming,
+            );
             return patchServer(base, {
                 sessions,
-                threads: upsertThreadsIfSession(s.threads, sessions, incoming),
+                threads: upserted.threads,
+                threadsBySession: upserted.threadsBySession,
                 streamingByThread,
+                streamingUsageByThread,
             });
         }
         case "thread.cleared": {
             const thread = readEntity<Thread>(p, "thread");
             const tid = thread?.id ?? readStr(p, "threadId", "id");
             if (!tid) return base;
+            const validThread = thread && thread.sessionId in s.sessions ? thread : undefined;
             return {
                 server: {
                     ...s,
-                    threads:
-                        thread && thread.sessionId in s.sessions
-                            ? upsertById(s.threads, thread)
-                            : s.threads,
+                    threads: validThread ? upsertById(s.threads, validThread) : s.threads,
+                    threadsBySession: validThread
+                        ? addThreadToSessionIndex(s.threadsBySession, s.threads, validThread)
+                        : s.threadsBySession,
                     pendingInteractions: filterRecord(
                         s.pendingInteractions,
                         (_id, i) => i.threadId !== tid,
@@ -893,6 +1092,7 @@ function applyChangeEvent(
                     },
                     turnsByThread: { ...s.turnsByThread, [tid]: [] },
                     streamingByThread: omitKey(s.streamingByThread, tid),
+                    streamingUsageByThread: omitKey(s.streamingUsageByThread, tid),
                 },
                 ui: {
                     ...base.ui,
@@ -908,13 +1108,14 @@ function applyChangeEvent(
             const deletedTurnIds = new Set(readStrArr(p, "deletedTurnIds"));
             const win = s.itemsByThread[tid];
             const prevTurns = s.turnsByThread[tid];
+            const validThread = thread && thread.sessionId in s.sessions ? thread : undefined;
             return {
                 server: {
                     ...s,
-                    threads:
-                        thread && thread.sessionId in s.sessions
-                            ? upsertById(s.threads, thread)
-                            : s.threads,
+                    threads: validThread ? upsertById(s.threads, validThread) : s.threads,
+                    threadsBySession: validThread
+                        ? addThreadToSessionIndex(s.threadsBySession, s.threads, validThread)
+                        : s.threadsBySession,
                     pendingInteractions: filterRecord(
                         s.pendingInteractions,
                         (_id, i) => i.threadId !== tid,
@@ -941,6 +1142,7 @@ function applyChangeEvent(
                           }
                         : {}),
                     streamingByThread: omitKey(s.streamingByThread, tid),
+                    streamingUsageByThread: omitKey(s.streamingUsageByThread, tid),
                 },
                 ui: {
                     ...base.ui,
@@ -961,21 +1163,31 @@ function applyChangeEvent(
         case "turn.aborted": {
             let server = s;
             const thr = obj && isThreadObj(obj.thread) ? obj.thread : undefined;
-            if (thr && thr.sessionId in server.sessions)
-                server = { ...server, threads: upsertById(server.threads, thr) };
+            if (thr && thr.sessionId in server.sessions) {
+                server = {
+                    ...server,
+                    threadsBySession: addThreadToSessionIndex(
+                        server.threadsBySession,
+                        server.threads,
+                        thr,
+                    ),
+                    threads: upsertById(server.threads, thr),
+                    streamingUsageByThread: omitKey(server.streamingUsageByThread, thr.id),
+                };
+            }
             const turn = readEntity<Turn>(p, "turn");
             if (turn && turn.threadId in server.threads) {
+                const isTerminal = TERMINAL_TURNS.has(turn.state);
                 server = {
                     ...server,
                     turnsByThread: {
                         ...server.turnsByThread,
-                        [turn.threadId]: mergeById(
-                            server.turnsByThread[turn.threadId] ?? [],
-                            [turn],
-                            cmpTurns,
+                        [turn.threadId]: boundTurns(
+                            mergeById(server.turnsByThread[turn.threadId] ?? [], [turn], cmpTurns),
+                            maxTurns,
                         ),
                     },
-                    streamingByThread: TERMINAL_TURNS.has(turn.state)
+                    streamingByThread: isTerminal
                         ? pruneStreaming(
                               server.streamingByThread,
                               turn.threadId,
@@ -984,6 +1196,14 @@ function applyChangeEvent(
                               true,
                           )
                         : server.streamingByThread,
+                    ...(isTerminal
+                        ? {
+                              streamingUsageByThread: omitKey(
+                                  server.streamingUsageByThread,
+                                  turn.threadId,
+                              ),
+                          }
+                        : {}),
                 };
             }
             let ui = base.ui;
@@ -1230,10 +1450,8 @@ function applyTransientFrame(state: ClientState, frame: TransientFrame): ClientS
 
     switch (frame.kind) {
         case "item.delta": {
-            if (
-                state.server.itemsByThread[frame.threadId]?.items.some((i) => i.id === frame.itemId)
-            )
-                return state;
+            const win = state.server.itemsByThread[frame.threadId];
+            if (win && getWindowItemIds(win.items).has(frame.itemId)) return state;
             const prev = cur.items[frame.itemId];
             const seg = frame.segmentIndex ?? prev?.segmentIndex;
             const buf: StreamingItemBuffer = {
@@ -1269,20 +1487,23 @@ function applyTransientFrame(state: ClientState, frame: TransientFrame): ClientS
                 ),
             );
         case "usage.updated": {
-            const t = state.server.threads[frame.threadId]!;
-            const window = frame.usage.contextWindow ?? t.context?.window;
-            const cachedTokens = frame.usage.cachedTokens ?? t.context?.cachedTokens;
-            const cacheExpiresAt = frame.cacheExpiresAt ?? t.context?.cacheExpiresAt;
+            const baseCtx =
+                state.server.streamingUsageByThread[frame.threadId] ??
+                state.server.threads[frame.threadId]?.context;
+            const window = frame.usage.contextWindow ?? baseCtx?.window;
+            const cachedTokens = frame.usage.cachedTokens ?? baseCtx?.cachedTokens;
+            const cacheExpiresAt = frame.cacheExpiresAt ?? baseCtx?.cacheExpiresAt;
+            const nextCtx: ThreadContextState = {
+                inputTokens: frame.usage.inputTokens,
+                ...(window !== undefined ? { window } : {}),
+                ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+                ...(cacheExpiresAt !== undefined ? { cacheExpiresAt } : {}),
+            };
             return patchServer(state, {
-                threads: upsertById(state.server.threads, {
-                    ...t,
-                    context: {
-                        inputTokens: frame.usage.inputTokens,
-                        ...(window !== undefined ? { window } : {}),
-                        ...(cachedTokens !== undefined ? { cachedTokens } : {}),
-                        ...(cacheExpiresAt !== undefined ? { cacheExpiresAt } : {}),
-                    },
-                }),
+                streamingUsageByThread: {
+                    ...state.server.streamingUsageByThread,
+                    [frame.threadId]: nextCtx,
+                },
             });
         }
     }
@@ -1294,6 +1515,7 @@ function applyTranscriptPage(
     mode: TranscriptLoadMode,
     maxCached: number,
     maxItems: number,
+    maxTurns: number,
 ): ClientState {
     if (!(page.threadId in state.server.threads)) return state;
     const prevWin = state.server.itemsByThread[page.threadId];
@@ -1303,10 +1525,13 @@ function applyTranscriptPage(
         maxItems,
         mode !== "prepend",
     );
-    const nextTurns = mergeById(
-        mode === "replace" ? [] : (state.server.turnsByThread[page.threadId] ?? []),
-        page.turns,
-        cmpTurns,
+    const nextTurns = boundTurns(
+        mergeById(
+            mode === "replace" ? [] : (state.server.turnsByThread[page.threadId] ?? []),
+            page.turns,
+            cmpTurns,
+        ),
+        maxTurns,
     );
     const finalizedIds = new Set(nextWin.items.map((i) => i.id));
     const terminalTurns = new Set(
@@ -1379,6 +1604,7 @@ function reduceClientState(
                 action.event,
                 options.maxCachedThreads,
                 options.maxItemsPerThread,
+                options.maxTurnsPerThread,
             );
         case "server/transient":
             return applyTransientFrame(state, action.frame);
@@ -1389,6 +1615,7 @@ function reduceClientState(
                 action.mode ?? "replace",
                 options.maxCachedThreads,
                 options.maxItemsPerThread,
+                options.maxTurnsPerThread,
             );
         case "server/reset_streaming": {
             const next =
@@ -1397,9 +1624,18 @@ function reduceClientState(
                         ? s.streamingByThread
                         : {}
                     : omitKey(s.streamingByThread, action.threadId);
-            return next === s.streamingByThread
+            const nextUsage =
+                action.threadId === undefined
+                    ? Object.keys(s.streamingUsageByThread).length === 0
+                        ? s.streamingUsageByThread
+                        : {}
+                    : omitKey(s.streamingUsageByThread, action.threadId);
+            return next === s.streamingByThread && nextUsage === s.streamingUsageByThread
                 ? state
-                : patchServer(state, { streamingByThread: next });
+                : patchServer(state, {
+                      streamingByThread: next,
+                      streamingUsageByThread: nextUsage,
+                  });
         }
         case "server/subscribe_thread":
             return s.subscribedThreadIds.includes(action.threadId)
@@ -1423,12 +1659,20 @@ function reduceClientState(
                           options.maxCachedThreads,
                       ),
                   };
-        case "ui/set_route":
-            return u.route.view === action.route.view &&
+        case "ui/set_route": {
+            if (
+                u.route.view === action.route.view &&
                 u.route.sessionId === action.route.sessionId &&
                 u.route.threadId === action.route.threadId
-                ? state
-                : patchUi(state, { route: action.route });
+            ) {
+                return state;
+            }
+            const nextLru =
+                action.route.sessionId && action.route.sessionId in u.workspaceBySession
+                    ? touchLru(u.workspaceLruOrder, action.route.sessionId)
+                    : u.workspaceLruOrder;
+            return patchUi(state, { route: action.route, workspaceLruOrder: nextLru });
+        }
         case "ui/set_draft_text":
             return updateDraft(state, action.threadId, (d) =>
                 d.text === action.text && d.sendError === undefined
@@ -1555,9 +1799,13 @@ function reduceClientState(
                     ? { files: { ...(cur.files ?? EMPTY_SESSION_FILES_UI), ...action.patch.files } }
                     : {}),
             };
-            return patchUi(state, {
-                workspaceBySession: { ...u.workspaceBySession, [action.sessionId]: next },
-            });
+            const bounded = boundWorkspaces(
+                { ...u.workspaceBySession, [action.sessionId]: next },
+                touchLru(u.workspaceLruOrder, action.sessionId),
+                options.maxCachedWorkspaces,
+                u.route.sessionId ?? action.sessionId,
+            );
+            return patchUi(state, bounded);
         }
         case "ui/toggle_hidden_model":
             return patchUi(state, {
@@ -1624,6 +1872,14 @@ export class ClientStore {
         this.options = {
             maxCachedThreads: Math.max(1, options.maxCachedThreads ?? 24),
             maxItemsPerThread: Math.max(1, options.maxItemsPerThread ?? 500),
+            maxTurnsPerThread: Math.max(
+                1,
+                options.maxTurnsPerThread ?? DEFAULT_MAX_TURNS_PER_THREAD,
+            ),
+            maxCachedWorkspaces: Math.max(
+                1,
+                options.maxCachedWorkspaces ?? DEFAULT_MAX_CACHED_WORKSPACES,
+            ),
             defaultSheetWidthPx: Math.max(
                 240,
                 options.defaultSheetWidthPx ?? DEFAULT_SHEET_WIDTH_PX,

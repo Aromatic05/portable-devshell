@@ -26,9 +26,10 @@ import {
     parseJsonCol,
     type ScopeAnchors,
 } from "./DomainHelpers.js";
-import { SCHEMA_VERSION, V2_SCHEMA_SQL } from "./Schema.js";
+import { ITEMS_FTS_TRIGGERS_SQL, SCHEMA_VERSION, V2_SCHEMA_SQL } from "./Schema.js";
 
 const CJK_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
 
 export interface StoreOptions {
     readonly dbPath: string;
@@ -48,6 +49,7 @@ export interface SearchItemHit {
     readonly seq: number;
     readonly kind: string;
     readonly text: string;
+    readonly payloadJson: string;
     readonly createdAt: string;
 }
 
@@ -110,6 +112,8 @@ export class Store {
     private readonly txAfterCommit: (() => void)[][] = [];
     private txDepth = 0;
     private writeCount = 0;
+    private revision = 0;
+    private revisionDirty = false;
     private eventLogIdCache?: string;
 
     constructor(options: StoreOptions) {
@@ -118,11 +122,45 @@ export class Store {
             mkdirSync(dirname(options.dbPath), { recursive: true });
         }
         this.db = new DatabaseSync(options.dbPath);
+        const hadTrigram = Boolean(
+            this.db
+                .prepare(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'items_fts_trigram'",
+                )
+                .get(),
+        );
         this.db.exec(V2_SCHEMA_SQL);
         this.db.exec("DROP INDEX IF EXISTS idx_items_thread_seq");
+        this.ensureItemFtsTriggers(hadTrigram);
         this.ensureColumns();
         this.migrateLegacyAcpDriverKinds();
         this.initMeta();
+        this.pruneExpiredIdempotencyKeys();
+    }
+
+    private ensureItemFtsTriggers(hadTrigram: boolean): void {
+        const rows = this.db
+            .prepare(
+                "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name IN ('trg_items_ai', 'trg_items_ad', 'trg_items_au')",
+            )
+            .all() as { name: string; sql: string | null }[];
+        const byName = new Map(rows.map((r) => [r.name, r.sql ?? ""] as const));
+        const needsUpgrade =
+            !byName.get("trg_items_ai")?.includes("items_fts_trigram") ||
+            !byName.get("trg_items_ad")?.includes("items_fts_trigram") ||
+            !byName.get("trg_items_au")?.includes("items_fts_trigram") ||
+            !/AFTER\s+UPDATE\s+OF\s+text\s+ON\s+items/iu.test(byName.get("trg_items_au") ?? "");
+        if (needsUpgrade) {
+            this.db.exec(`
+DROP TRIGGER IF EXISTS trg_items_ai;
+DROP TRIGGER IF EXISTS trg_items_ad;
+DROP TRIGGER IF EXISTS trg_items_au;
+${ITEMS_FTS_TRIGGERS_SQL}
+`);
+        }
+        if (!hadTrigram && this.db.prepare("SELECT 1 FROM items LIMIT 1").get()) {
+            this.db.exec("INSERT INTO items_fts_trigram(items_fts_trigram) VALUES ('rebuild')");
+        }
     }
 
     private migrateLegacyAcpDriverKinds(): void {
@@ -251,6 +289,9 @@ CREATE INDEX IF NOT EXISTS idx_threads_session_created
     ON threads (session_id, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_threads_parent
     ON threads (parent_thread_id);
+CREATE INDEX IF NOT EXISTS idx_threads_projected_status
+    ON threads (backing_kind, status)
+    WHERE backing_kind = 'projected';
 `);
             }
             this.db
@@ -325,6 +366,18 @@ CREATE INDEX IF NOT EXISTS idx_threads_parent
         this.stmt("INSERT OR IGNORE INTO meta (key, value) VALUES ('event_log_id', ?)").run(
             randomUUID(),
         );
+        const revRow = this.stmt("SELECT value FROM meta WHERE key = 'revision'").get() as
+            { value: string } | undefined;
+        this.revision = revRow ? Number(revRow.value) : 0;
+        this.revisionDirty = false;
+    }
+
+    pruneExpiredIdempotencyKeys(maxAgeMs = IDEMPOTENCY_KEY_TTL_MS, nowMs = Date.now()): number {
+        const cutoff = new Date(nowMs - Math.max(0, maxAgeMs)).toISOString();
+        const info = this.stmt("DELETE FROM idempotency_keys WHERE created_at < ?").run(cutoff);
+        const deleted = Number(info.changes);
+        if (deleted > 0) this.noteWrite();
+        return deleted;
     }
 
     getEventLogId(): string {
@@ -367,14 +420,18 @@ CREATE INDEX IF NOT EXISTS idx_threads_parent
     }
 
     getRevision(): number {
-        const row = this.stmt("SELECT value FROM meta WHERE key = 'revision'").get() as
-            { value: string } | undefined;
-        return row ? Number(row.value) : 0;
+        return this.revision;
     }
 
     bumpRevision(): number {
-        const next = this.getRevision() + 1;
-        this.stmt("UPDATE meta SET value = ? WHERE key = 'revision'").run(String(next));
+        const next = this.revision + 1;
+        if (this.txDepth > 0) {
+            this.revision = next;
+            this.revisionDirty = true;
+        } else {
+            this.stmt("UPDATE meta SET value = ? WHERE key = 'revision'").run(String(next));
+            this.revision = next;
+        }
         this.noteWrite();
         return next;
     }
@@ -382,6 +439,8 @@ CREATE INDEX IF NOT EXISTS idx_threads_parent
     transaction<T>(fn: () => T): T {
         const depth = this.txDepth;
         const sp = `sp_${depth}`;
+        const savedRevision = this.revision;
+        const savedRevisionDirty = this.revisionDirty;
         if (depth === 0) {
             this.db.exec("BEGIN IMMEDIATE");
         } else {
@@ -394,6 +453,12 @@ CREATE INDEX IF NOT EXISTS idx_threads_parent
         try {
             result = fn();
             if (depth === 0) {
+                if (this.revisionDirty) {
+                    this.stmt("UPDATE meta SET value = ? WHERE key = 'revision'").run(
+                        String(this.revision),
+                    );
+                    this.revisionDirty = false;
+                }
                 this.db.exec("COMMIT");
                 committedCallbacks = this.txAfterCommit.pop();
             } else {
@@ -402,6 +467,8 @@ CREATE INDEX IF NOT EXISTS idx_threads_parent
                 this.txAfterCommit[this.txAfterCommit.length - 1]!.push(...merged);
             }
         } catch (error) {
+            this.revision = savedRevision;
+            this.revisionDirty = savedRevisionDirty;
             this.txAfterCommit.pop();
             try {
                 if (depth === 0) {
@@ -498,11 +565,23 @@ CREATE INDEX IF NOT EXISTS idx_threads_parent
         const tokens = sanitizeQueryTokens(query);
         if (tokens.length === 0) return [];
         const limit = clampLimit(opts.limit, 50, 200);
-        const useLike = tokens.some((tok) => CJK_RE.test(tok));
+        const hasCjk = tokens.some((tok) => CJK_RE.test(tok));
+        const trigramTokens = hasCjk ? tokens.filter((tok) => [...tok].length >= 3) : [];
+        const useTrigram = hasCjk && trigramTokens.length > 0;
+        const useLikeOnly = hasCjk && !useTrigram;
 
         const conditions: string[] = [];
         const params: (string | number)[] = [];
-        if (useLike) {
+        if (useTrigram) {
+            conditions.push("items_fts_trigram MATCH ?");
+            params.push(toFtsQuery(trigramTokens));
+            for (const tok of tokens) {
+                if ([...tok].length < 3) {
+                    conditions.push("i.text LIKE ? ESCAPE '\\'");
+                    params.push(`%${escapeLike(tok)}%`);
+                }
+            }
+        } else if (useLikeOnly) {
             for (const tok of tokens) {
                 conditions.push("i.text LIKE ? ESCAPE '\\'");
                 params.push(`%${escapeLike(tok)}%`);
@@ -525,24 +604,27 @@ CREATE INDEX IF NOT EXISTS idx_threads_parent
         }
         params.push(limit);
 
-        const fromClause = useLike
-            ? "FROM items i"
-            : "FROM items_fts JOIN items i ON i.rowid = items_fts.rowid";
+        const fromClause = useTrigram
+            ? "FROM items_fts_trigram JOIN items i ON i.rowid = items_fts_trigram.rowid"
+            : useLikeOnly
+              ? "FROM items i"
+              : "FROM items_fts JOIN items i ON i.rowid = items_fts.rowid";
         const projectJoin = opts.projectId ? "JOIN sessions s ON s.id = t.session_id" : "";
-        const sql = `SELECT i.id, i.thread_id, t.session_id, i.seq, i.kind, i.text, i.created_at
+        const sql = `SELECT i.id, i.thread_id, t.session_id, i.seq, i.kind, i.text, i.payload_json, i.created_at
             ${fromClause}
             JOIN threads t ON t.id = i.thread_id
             ${projectJoin}
             WHERE ${conditions.join(" AND ")}
             ORDER BY i.created_at DESC
             LIMIT ?`;
-        const rows = this.stmt(sql).all(...params) as {
+        const rows = this.db.prepare(sql).all(...params) as {
             id: string;
             thread_id: string;
             session_id: string;
             seq: number;
             kind: string;
             text: string;
+            payload_json: string;
             created_at: string;
         }[];
         return rows.map((r) => ({
@@ -552,6 +634,7 @@ CREATE INDEX IF NOT EXISTS idx_threads_parent
             seq: r.seq,
             kind: r.kind,
             text: r.text,
+            payloadJson: r.payload_json,
             createdAt: r.created_at,
         }));
     }
@@ -601,7 +684,7 @@ CREATE INDEX IF NOT EXISTS idx_threads_parent
                 WHERE (${tokenClauses.join(" AND ")})${extraWhere}
                 ORDER BY m.pinned DESC, m.updated_at DESC
                 LIMIT ?`;
-            rows = this.stmt(sql).all(...likeParams, ...scopeParams, limit) as Record<
+            rows = this.db.prepare(sql).all(...likeParams, ...scopeParams, limit) as Record<
                 string,
                 unknown
             >[];
@@ -623,10 +706,9 @@ CREATE INDEX IF NOT EXISTS idx_threads_parent
                 )${extraWhere}
                 ORDER BY m.pinned DESC, m.updated_at DESC
                 LIMIT ?`;
-            rows = this.stmt(sql).all(ftsExpr, ...metaParams, ...scopeParams, limit) as Record<
-                string,
-                unknown
-            >[];
+            rows = this.db
+                .prepare(sql)
+                .all(ftsExpr, ...metaParams, ...scopeParams, limit) as Record<string, unknown>[];
         }
         return rows.map(rowToMemoryEntry);
     }

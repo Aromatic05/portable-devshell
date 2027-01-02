@@ -76,8 +76,15 @@ const groupDotStatus = (items: readonly SessionListItem[]) =>
 
 function clusterSessions(items: readonly SessionListItem[]): readonly SessionCluster[] {
     const byGroup = new Map<string, SessionListItem[]>();
-    for (const it of items)
-        if (it.groupId) byGroup.set(it.groupId, [...(byGroup.get(it.groupId) ?? []), it]);
+    for (const it of items) {
+        if (!it.groupId) continue;
+        let list = byGroup.get(it.groupId);
+        if (!list) {
+            list = [];
+            byGroup.set(it.groupId, list);
+        }
+        list.push(it);
+    }
     const emitted = new Set<string>();
     const out: SessionCluster[] = [];
     for (const it of items) {
@@ -199,6 +206,7 @@ export const Sidebar = memo(function Sidebar({ onCollapse, onCloseMobile }: Side
         const groups: {
             readonly project: Project;
             readonly sessions: readonly SessionListItem[];
+            readonly clusters: readonly SessionCluster[];
         }[] = [];
         for (const g of groupedProjects) {
             const alive: SessionListItem[] = [];
@@ -211,7 +219,11 @@ export const Sidebar = memo(function Sidebar({ onCollapse, onCloseMobile }: Side
                 } else if (match(it, g.project, true)) alive.push(it);
             }
             if ((!query && filter === "all") || alive.length > 0)
-                groups.push({ project: g.project, sessions: alive });
+                groups.push({
+                    project: g.project,
+                    sessions: alive,
+                    clusters: clusterSessions(alive),
+                });
         }
         return { visibleGroups: groups, snoozedItems: snoozed, settledItems: settled };
     }, [groupedProjects, pendingDel, query, filter, drivers]);
@@ -532,9 +544,11 @@ export const Sidebar = memo(function Sidebar({ onCollapse, onCloseMobile }: Side
     const renderProject = ({
         project,
         sessions,
+        clusters,
     }: {
         readonly project: Project;
         readonly sessions: readonly SessionListItem[];
+        readonly clusters: readonly SessionCluster[];
     }) => {
         const collapsed = Boolean(collapsedProjects[project.id]);
         const name = project.isScratch ? t("Scratch") : project.name;
@@ -597,7 +611,7 @@ export const Sidebar = memo(function Sidebar({ onCollapse, onCloseMobile }: Side
                                 {t("No sessions yet")}
                             </div>
                         ) : (
-                            clusterSessions(sessions).map((cl) => {
+                            clusters.map((cl) => {
                                 if (cl.kind === "single") return renderCard(cl.item, project);
                                 const isCol = collapsedGroupSet.has(cl.groupId);
                                 return (

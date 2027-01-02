@@ -1,4 +1,4 @@
-import { selectTurnTps } from "@portable-devshell/harness-client-runtime";
+import { selectThreadContext, selectTurnTps } from "@portable-devshell/harness-client-runtime";
 import { useState } from "react";
 
 import {
@@ -47,28 +47,31 @@ export function SessionDetailsCard({ sessionId, threadId, onClose }: SessionDeta
     const { locale, t } = useI18n();
     const runAction = useRunAction();
 
-    const { session, thread, driver, turns, items, settings, quotas } = useHarnessSelector(
-        (s) => {
-            const th = s.server.threads[threadId];
-            return {
-                session: s.server.sessions[sessionId],
-                thread: th,
-                driver: th ? s.server.drivers[th.driverInstanceId] : undefined,
-                turns: s.server.turnsByThread[threadId],
-                items: s.server.itemsByThread[threadId]?.items,
-                settings: s.server.settings,
-                quotas: s.server.quotas,
-            };
-        },
-        (a, b) =>
-            a.session === b.session &&
-            a.thread === b.thread &&
-            a.driver === b.driver &&
-            a.turns === b.turns &&
-            a.items === b.items &&
-            a.settings === b.settings &&
-            a.quotas === b.quotas,
-    );
+    const { session, thread, threadContext, driver, turns, items, settings, quotas } =
+        useHarnessSelector(
+            (s) => {
+                const th = s.server.threads[threadId];
+                return {
+                    session: s.server.sessions[sessionId],
+                    thread: th,
+                    threadContext: selectThreadContext(s, threadId),
+                    driver: th ? s.server.drivers[th.driverInstanceId] : undefined,
+                    turns: s.server.turnsByThread[threadId],
+                    items: s.server.itemsByThread[threadId]?.items,
+                    settings: s.server.settings,
+                    quotas: s.server.quotas,
+                };
+            },
+            (a, b) =>
+                a.session === b.session &&
+                a.thread === b.thread &&
+                a.threadContext === b.threadContext &&
+                a.driver === b.driver &&
+                a.turns === b.turns &&
+                a.items === b.items &&
+                a.settings === b.settings &&
+                a.quotas === b.quotas,
+        );
 
     useEscapeGuard(true, onClose);
 
@@ -89,8 +92,8 @@ export function SessionDetailsCard({ sessionId, threadId, onClose }: SessionDeta
         (m) => m.id === (thread.model ?? driver?.defaultModel),
     );
     const modelLabel = Fmt.resolveFriendlyModelLabel(driver, thread.model, thread.driverKind);
-    const ctxWin = thread.context?.window ?? modelInfo?.contextWindow ?? 0;
-    const ctxTokens = thread.context?.inputTokens ?? 0;
+    const ctxWin = threadContext?.window ?? modelInfo?.contextWindow ?? 0;
+    const ctxTokens = threadContext?.inputTokens ?? 0;
     const ctxPct = ctxWin > 0 ? Fmt.clamp(Math.round((ctxTokens / ctxWin) * 100), 0, 100) : 0;
     const autoCompactPct = Fmt.clamp(settings.autoCompactThresholdPct, 10, 99);
     const ctxTone =
@@ -99,9 +102,9 @@ export function SessionDetailsCard({ sessionId, threadId, onClose }: SessionDeta
             : ctxWin > 0 && ctxPct >= Math.min(80, autoCompactPct)
               ? "warn"
               : "";
-    const cachedTok = thread.context?.cachedTokens ?? 0;
-    const cachePct = Fmt.computeCacheHitPct(thread.context?.inputTokens, cachedTok);
-    const cacheEta = Fmt.formatCacheCountdown(thread.context?.cacheExpiresAt, locale);
+    const cachedTok = threadContext?.cachedTokens ?? 0;
+    const cachePct = Fmt.computeCacheHitPct(threadContext?.inputTokens, cachedTok);
+    const cacheEta = Fmt.formatCacheCountdown(threadContext?.cacheExpiresAt, locale);
     const usageSum = Fmt.computeTokenUsageSummary(turnList);
     const lastTurn = [...turnList].reverse().find((tr) => tr.usage || tr.timing);
     const lastTps = Fmt.formatTps(selectTurnTps(lastTurn), lastTurn?.timing?.generationMs);

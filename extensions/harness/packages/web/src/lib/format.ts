@@ -17,8 +17,6 @@ import type {
     Turn,
 } from "@portable-devshell/harness-contracts";
 
-import { parsePatch } from "diff";
-
 import { getLocale, translate, type Locale } from "./i18n.js";
 
 const MAP: Record<string, Record<string, string>> = {
@@ -208,7 +206,6 @@ export function formatTimestamp(
         ...(fmt !== "locale" && { hour12: fmt === "12-hour" }),
     });
 }
-export const formatTimeShort = (iso?: string) => formatTimestamp(iso, "locale");
 
 export function formatCacheCountdown(iso?: string, loc = getLocale()): string | undefined {
     const ms = iso ? Date.parse(iso) - Date.now() : Number.NaN;
@@ -509,39 +506,64 @@ type SplitRow = {
 };
 type ToolDiffLine = { readonly kind: "add" | "del" | "context" | "hunk"; readonly content: string };
 
+const UNIFIED_HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u;
+
 export function parseUnifiedPatch(patch: string): ParsedDiffLine[] {
     if (!patch.trim()) return [];
+    const rawLines = patch.replace(/\r\n/gu, "\n").split("\n");
+    if (rawLines.at(-1) === "") rawLines.pop();
     const out: ParsedDiffLine[] = [];
     let hunkIdx = 0;
-    for (const file of parsePatch(patch)) {
-        for (const h of file.hunks) {
+    let inHunk = false;
+    let ol = 0;
+    let nl = 0;
+    let remOld = 0;
+    let remNew = 0;
+
+    for (const raw of rawLines) {
+        const hm = UNIFIED_HUNK_RE.exec(raw);
+        if (hm) {
+            ol = Number.parseInt(hm[1]!, 10);
+            remOld = hm[2] !== undefined ? Number.parseInt(hm[2], 10) : 1;
+            nl = Number.parseInt(hm[3]!, 10);
+            remNew = hm[4] !== undefined ? Number.parseInt(hm[4], 10) : 1;
+            inHunk = true;
             out.push({
                 kind: "hunk",
                 hunkIndex: hunkIdx++,
-                content: `@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`,
+                content: `@@ -${ol},${remOld} +${nl},${remNew} @@`,
             });
-            let ol = h.oldStart;
-            let nl = h.newStart;
-            for (const content of h.lines) {
-                if (content[0] === "\\") out.push({ kind: "meta", content });
-                else if (content[0] === "+") {
-                    const c = nl > 0 ? nl++ : out.length + 1;
-                    out.push({ kind: "add", newLine: c, commentLine: c, content });
-                } else if (content[0] === "-") {
-                    const c = ol > 0 ? ol++ : out.length + 1;
-                    out.push({ kind: "del", oldLine: c, commentLine: c, content });
-                } else {
-                    const oldLine = ol > 0 ? ol++ : undefined;
-                    const newLine = nl > 0 ? nl++ : undefined;
-                    out.push({
-                        kind: "context",
-                        ...(oldLine !== undefined && { oldLine }),
-                        ...(newLine !== undefined && { newLine }),
-                        commentLine: newLine ?? oldLine ?? out.length + 1,
-                        content,
-                    });
-                }
-            }
+            continue;
+        }
+        if (!inHunk) continue;
+        if (raw[0] === "\\") {
+            out.push({ kind: "meta", content: raw });
+            continue;
+        }
+        if (remOld <= 0 && remNew <= 0) {
+            inHunk = false;
+            continue;
+        }
+        if (raw[0] === "+") {
+            const c = nl > 0 ? nl++ : out.length + 1;
+            remNew -= 1;
+            out.push({ kind: "add", newLine: c, commentLine: c, content: raw });
+        } else if (raw[0] === "-") {
+            const c = ol > 0 ? ol++ : out.length + 1;
+            remOld -= 1;
+            out.push({ kind: "del", oldLine: c, commentLine: c, content: raw });
+        } else {
+            const oldLine = ol > 0 ? ol++ : undefined;
+            const newLine = nl > 0 ? nl++ : undefined;
+            remOld -= 1;
+            remNew -= 1;
+            out.push({
+                kind: "context",
+                ...(oldLine !== undefined && { oldLine }),
+                ...(newLine !== undefined && { newLine }),
+                commentLine: newLine ?? oldLine ?? out.length + 1,
+                content: raw.length > 0 ? raw : " ",
+            });
         }
     }
     return out;

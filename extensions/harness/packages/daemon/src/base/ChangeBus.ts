@@ -29,9 +29,13 @@ export type ReadSinceResult =
           readonly eventLogId?: string;
       };
 
+const noop = (): void => {};
+
 export class ChangeBus {
     private readonly capacity: number;
-    private readonly buffer: ChangeEventEnvelope[] = [];
+    private readonly ring: (ChangeEventEnvelope | undefined)[];
+    private ringHead = 0;
+    private ringCount = 0;
     private readonly eventLogId?: string;
     private latestRevision: number;
     private readonly changeListeners = new Set<ChangeListener>();
@@ -40,6 +44,7 @@ export class ChangeBus {
 
     constructor(options: ChangeBusOptions = {}) {
         this.capacity = Math.max(16, options.capacity ?? 4096);
+        this.ring = new Array<ChangeEventEnvelope | undefined>(this.capacity);
         this.latestRevision = options.initialRevision ?? 0;
         this.eventLogId = options.eventLogId;
     }
@@ -73,9 +78,12 @@ export class ChangeBus {
             ts,
         };
         this.latestRevision = revision;
-        this.buffer.push(envelope);
-        if (this.buffer.length > this.capacity) {
-            this.buffer.splice(0, this.buffer.length - this.capacity);
+        if (this.ringCount < this.capacity) {
+            this.ring[(this.ringHead + this.ringCount) % this.capacity] = envelope;
+            this.ringCount += 1;
+        } else {
+            this.ring[this.ringHead] = envelope;
+            this.ringHead = (this.ringHead + 1) % this.capacity;
         }
         this.dispatchAsync(envelope);
         return envelope;
@@ -122,7 +130,8 @@ export class ChangeBus {
 
     readSince(lastRevision: number, clientEventLogId?: string): ReadSinceResult {
         const logId = this.eventLogId ? { eventLogId: this.eventLogId } : {};
-        const earliest = this.buffer[0]?.revision ?? this.latestRevision;
+        const earliest =
+            this.ringCount > 0 ? this.ring[this.ringHead]!.revision : this.latestRevision;
         const gap = (): ReadSinceResult => ({
             gap: true,
             code: STREAM_GAP_CODE,
@@ -139,29 +148,59 @@ export class ChangeBus {
         if (lastRevision === this.latestRevision) {
             return { gap: false, events: [], latestRevision: this.latestRevision, ...logId };
         }
-        if (this.buffer.length === 0 || lastRevision < earliest - 1) return gap();
+        if (this.ringCount === 0 || lastRevision < earliest - 1) return gap();
+
+        // O(1) direct index when revisions are contiguous, O(log N) binary search fallback otherwise.
+        let start = lastRevision - earliest + 1;
+        if (
+            start < 0 ||
+            start >= this.ringCount ||
+            this.ringAt(start).revision !== lastRevision + 1
+        ) {
+            let lo = 0;
+            let hi = this.ringCount;
+            while (lo < hi) {
+                const mid = (lo + hi) >>> 1;
+                if (this.ringAt(mid).revision <= lastRevision) lo = mid + 1;
+                else hi = mid;
+            }
+            start = lo;
+        }
+        const count = this.ringCount - start;
+        const events = new Array<ChangeEventEnvelope>(count);
+        for (let i = 0; i < count; i += 1) {
+            events[i] = this.ringAt(start + i);
+        }
         return {
             gap: false,
-            events: this.buffer.filter((e) => e.revision > lastRevision),
+            events,
             latestRevision: this.latestRevision,
             ...logId,
         };
     }
 
+    private ringAt(offset: number): ChangeEventEnvelope {
+        return this.ring[(this.ringHead + offset) % this.capacity]!;
+    }
+
     private dispatchAsync(envelope: ChangeEventEnvelope): void {
-        const all = Array.from(this.changeListeners);
-        const scoped = Array.from(this.topicListeners.get(envelope.topic) ?? []);
-        if (all.length === 0 && scoped.length === 0) return;
+        const topicSet = this.topicListeners.get(envelope.topic);
+        if (this.changeListeners.size === 0 && (!topicSet || topicSet.size === 0)) return;
+        const groups: ChangeListener[][] = [];
+        if (this.changeListeners.size > 0) groups.push(Array.from(this.changeListeners));
+        if (topicSet && topicSet.size > 0) groups.push(Array.from(topicSet));
         queueMicrotask(() => {
-            for (const listener of all) {
-                Promise.resolve()
-                    .then(() => listener(envelope))
-                    .catch(() => {});
-            }
-            for (const listener of scoped) {
-                Promise.resolve()
-                    .then(() => listener(envelope))
-                    .catch(() => {});
+            for (const listeners of groups) {
+                for (const listener of listeners) {
+                    try {
+                        const r = listener(envelope);
+                        if (r && typeof (r as Promise<unknown>).catch === "function") {
+                            (r as Promise<unknown>).catch(noop);
+                        }
+                    } catch {
+                        // Isolate subscriber errors
+                    }
+                }
             }
         });
     }

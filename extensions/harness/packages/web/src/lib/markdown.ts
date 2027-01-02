@@ -1,11 +1,125 @@
 import DOMPurify from "dompurify";
-import hljs from "highlight.js/lib/common";
+import type { LanguageFn } from "highlight.js";
+import hljs from "highlight.js/lib/core";
 import { Marked, type TokenizerAndRendererExtension } from "marked";
 import markedCjkFriendly from "marked-cjk-friendly";
 
 import type { ResolvedTheme } from "./theme.js";
 
 type KatexModule = typeof import("katex").default;
+
+const HLJS_LOADERS: Readonly<Record<string, () => Promise<{ readonly default: LanguageFn }>>> = {
+    bash: () => import("highlight.js/lib/languages/bash"),
+    c: () => import("highlight.js/lib/languages/c"),
+    cpp: () => import("highlight.js/lib/languages/cpp"),
+    csharp: () => import("highlight.js/lib/languages/csharp"),
+    css: () => import("highlight.js/lib/languages/css"),
+    diff: () => import("highlight.js/lib/languages/diff"),
+    dockerfile: () => import("highlight.js/lib/languages/dockerfile"),
+    go: () => import("highlight.js/lib/languages/go"),
+    graphql: () => import("highlight.js/lib/languages/graphql"),
+    ini: () => import("highlight.js/lib/languages/ini"),
+    java: () => import("highlight.js/lib/languages/java"),
+    javascript: () => import("highlight.js/lib/languages/javascript"),
+    json: () => import("highlight.js/lib/languages/json"),
+    kotlin: () => import("highlight.js/lib/languages/kotlin"),
+    less: () => import("highlight.js/lib/languages/less"),
+    lua: () => import("highlight.js/lib/languages/lua"),
+    makefile: () => import("highlight.js/lib/languages/makefile"),
+    markdown: () => import("highlight.js/lib/languages/markdown"),
+    nginx: () => import("highlight.js/lib/languages/nginx"),
+    php: () => import("highlight.js/lib/languages/php"),
+    plaintext: () => import("highlight.js/lib/languages/plaintext"),
+    protobuf: () => import("highlight.js/lib/languages/protobuf"),
+    python: () => import("highlight.js/lib/languages/python"),
+    ruby: () => import("highlight.js/lib/languages/ruby"),
+    rust: () => import("highlight.js/lib/languages/rust"),
+    scss: () => import("highlight.js/lib/languages/scss"),
+    shell: () => import("highlight.js/lib/languages/shell"),
+    sql: () => import("highlight.js/lib/languages/sql"),
+    swift: () => import("highlight.js/lib/languages/swift"),
+    typescript: () => import("highlight.js/lib/languages/typescript"),
+    xml: () => import("highlight.js/lib/languages/xml"),
+    yaml: () => import("highlight.js/lib/languages/yaml"),
+};
+
+const HLJS_ALIASES: Readonly<Record<string, string>> = {
+    ts: "typescript",
+    tsx: "typescript",
+    js: "javascript",
+    jsx: "javascript",
+    mjs: "javascript",
+    cjs: "javascript",
+    py: "python",
+    sh: "bash",
+    zsh: "bash",
+    yml: "yaml",
+    html: "xml",
+    htm: "xml",
+    svg: "xml",
+    toml: "ini",
+    md: "markdown",
+    mdx: "markdown",
+    txt: "plaintext",
+    text: "plaintext",
+    rs: "rust",
+    cs: "csharp",
+    rb: "ruby",
+    kt: "kotlin",
+    "c++": "cpp",
+    cc: "cpp",
+    cxx: "cpp",
+    h: "c",
+    hpp: "cpp",
+    docker: "dockerfile",
+    gql: "graphql",
+    patch: "diff",
+    proto: "protobuf",
+    make: "makefile",
+    mk: "makefile",
+};
+
+let hljsVersion = 0;
+const hljsLoading = new Set<string>();
+const hljsListeners = new Set<() => void>();
+
+export const getHljsVersion = (): number => hljsVersion;
+export const subscribeHljs = (fn: () => void): (() => void) => {
+    hljsListeners.add(fn);
+    return () => {
+        hljsListeners.delete(fn);
+    };
+};
+
+function resolveHljsLang(lang?: string): string {
+    const clean = lang?.trim().toLowerCase() ?? "";
+    return clean ? (Object.hasOwn(HLJS_ALIASES, clean) ? HLJS_ALIASES[clean]! : clean) : "";
+}
+
+export function isHljsLanguagePending(lang?: string): boolean {
+    const canonical = resolveHljsLang(lang);
+    return Boolean(
+        canonical && Object.hasOwn(HLJS_LOADERS, canonical) && !hljs.getLanguage(canonical),
+    );
+}
+
+function requestHljsLanguage(canonical: string): void {
+    if (hljsLoading.has(canonical) || hljs.getLanguage(canonical)) return;
+    if (!Object.hasOwn(HLJS_LOADERS, canonical)) return;
+    const loader = HLJS_LOADERS[canonical]!;
+    hljsLoading.add(canonical);
+    void loader()
+        .then((mod) => {
+            hljs.registerLanguage(canonical, mod.default);
+            hljsCache.clear();
+            markdownCache.clear();
+            hljsVersion += 1;
+            for (const fn of hljsListeners) fn();
+        })
+        .catch(() => {
+            hljsLoading.delete(canonical);
+        });
+}
 
 let lastMermaidTheme: ResolvedTheme | undefined;
 let mermaidSeq = 0;
@@ -137,19 +251,24 @@ function cacheSet<V>(cache: Map<string, V>, key: string, val: V): void {
 }
 
 export function highlightCodeHtml(code: string, lang?: string): string {
-    const clean = lang?.trim().toLowerCase() ?? "";
+    const canonical = resolveHljsLang(lang);
+    if (!canonical) return escapeHtml(code);
+    if (!hljs.getLanguage(canonical)) {
+        if (Object.hasOwn(HLJS_LOADERS, canonical)) {
+            activeHasPendingHighlight = true;
+            requestHljsLanguage(canonical);
+        }
+        return escapeHtml(code);
+    }
     const cacheable = code.length <= CACHE_MAX_SOURCE_CHARS;
-    const key = cacheable ? `${clean}\0${code}` : "";
+    const key = cacheable ? `${canonical}\0${code}` : "";
     if (cacheable) {
         const hit = cacheGet(hljsCache, key);
         if (hit !== undefined) return hit;
     }
     let out: string;
     try {
-        out =
-            clean && hljs.getLanguage(clean)
-                ? hljs.highlight(code, { language: clean, ignoreIllegals: true }).value
-                : escapeHtml(code);
+        out = hljs.highlight(code, { language: canonical, ignoreIllegals: true }).value;
     } catch {
         out = escapeHtml(code);
     }
@@ -235,12 +354,14 @@ const MATH_EXTS: readonly TokenizerAndRendererExtension[] = [
 export interface RenderedMarkdownResult {
     readonly html: string;
     readonly hasMath: boolean;
+    readonly hasPendingHighlight: boolean;
     readonly mermaidBlocks: readonly { readonly id: string; readonly source: string }[];
 }
 
 let activeMermaidBlocks: { readonly id: string; readonly source: string }[] = [];
 let activeMathSlots: MathSlotEntry[] = [];
 let activeCopyLabel = "Copy";
+let activeHasPendingHighlight = false;
 
 const SHARED_MARKED = new Marked(markedCjkFriendly());
 SHARED_MARKED.setOptions({ gfm: true, breaks: true });
@@ -294,18 +415,23 @@ export function renderMarkdownToHtml(source: string, copyLabel = "Copy"): Render
     const prevMathSlots = activeMathSlots;
     const prevCopyLabel = activeCopyLabel;
     const prevMathNonce = activeMathNonce;
+    const prevPendingHighlight = activeHasPendingHighlight;
     activeMermaidBlocks = mermaidBlocks;
     activeMathSlots = mathSlots;
     activeCopyLabel = copyLabel;
     activeMathNonce = ++mathNonceSeq;
+    activeHasPendingHighlight = false;
     let html: string;
+    let hasPendingHighlight = false;
     try {
         html = sanitizeHtml(SHARED_MARKED.parse(source, { async: false }), false);
+        hasPendingHighlight = activeHasPendingHighlight;
     } finally {
         activeMermaidBlocks = prevBlocks;
         activeMathSlots = prevMathSlots;
         activeCopyLabel = prevCopyLabel;
         activeMathNonce = prevMathNonce;
+        activeHasPendingHighlight = prevPendingHighlight;
     }
     for (const slot of mathSlots) {
         html = html.replace(slot.marker, () => renderKatexSafe(slot.tex, slot.displayMode));
@@ -313,8 +439,9 @@ export function renderMarkdownToHtml(source: string, copyLabel = "Copy"): Render
     const result: RenderedMarkdownResult = {
         html,
         hasMath: mathSlots.length > 0,
+        hasPendingHighlight,
         mermaidBlocks,
     };
-    if (cacheable) cacheSet(markdownCache, cacheKey, result);
+    if (cacheable && !hasPendingHighlight) cacheSet(markdownCache, cacheKey, result);
     return result;
 }

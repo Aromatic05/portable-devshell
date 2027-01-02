@@ -8,6 +8,7 @@ import {
     selectPendingInteractionsForSession,
     selectSessionSubagents,
     selectSessionTimeline,
+    selectThreadContext,
     selectThreadDraft,
     selectThreadPath,
     selectThreadTimeline,
@@ -22,7 +23,13 @@ import {
     type TimelineBlock,
     type VisibleModelEntry,
 } from "@portable-devshell/harness-client-runtime";
-import type { Interaction, Project, StepItem, Thread } from "@portable-devshell/harness-contracts";
+import type {
+    Interaction,
+    Project,
+    StepItem,
+    Thread,
+    ThreadContextState,
+} from "@portable-devshell/harness-contracts";
 import { Box, Text, useInput, useStdout } from "ink";
 import React, {
     useEffect,
@@ -127,9 +134,9 @@ function sliceWindow<T>(items: readonly T[], active: number, maxRows: number) {
     return { start, slice: items.slice(start, start + maxRows) };
 }
 
-function contextBar(thread: Thread | undefined): string {
-    const input = thread?.context?.inputTokens ?? 0;
-    const win = thread?.context?.window;
+function contextBar(ctx: ThreadContextState | undefined): string {
+    const input = ctx?.inputTokens ?? 0;
+    const win = ctx?.window;
     if (!win || win <= 0) return input > 0 ? `ctx ${fmtTok(input)}` : "ctx --";
     const pct = Math.max(0, Math.min(100, Math.round((input / win) * 100)));
     const fill = Math.round((pct / 100) * 8);
@@ -958,7 +965,7 @@ export const TerminalScreen: React.FC<TerminalScreenProps> = ({ client, onQuit }
                             : ""}
                     </Text>
                     <Text dimColor>
-                        {contextBar(activeThread)}
+                        {contextBar(selectThreadContext(state, activeThread?.id))}
                         {tps !== undefined ? ` · ${tps.toFixed(1)} tok/s` : ""}
                         {offset > 0 ? ` · ↑${offset}` : ""}
                     </Text>

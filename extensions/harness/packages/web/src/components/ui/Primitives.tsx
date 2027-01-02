@@ -494,7 +494,6 @@ export function CopyButton(p: CopyP) {
         </Btn>
     );
 }
-export const CopyBtn = CopyButton;
 
 export function SearchBox(
     p: Cls & {
@@ -606,9 +605,6 @@ export function Field(p: FieldP) {
         </div>
     );
 }
-export const FieldRow = ({ inline, ...rest }: Omit<FieldP, "row"> & { inline?: boolean }) => (
-    <Field row={inline} {...rest} />
-);
 export function SectionCard(
     p: Cls & {
         title?: R.ReactNode;

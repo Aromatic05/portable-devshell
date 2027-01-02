@@ -9,6 +9,7 @@ import {
     type RpcMethodName,
     type RpcNamespace,
     type SearchQueryResult,
+    type TransientFrame,
     type Turn,
 } from "@portable-devshell/harness-contracts";
 
@@ -93,6 +94,12 @@ export class HarnessClient {
         string,
         { readonly threadId: string; readonly controller: AbortController }
     >();
+    private readonly pendingDeltas = new Map<
+        string,
+        Extract<TransientFrame, { readonly kind: "item.delta" }>
+    >();
+    private flushRafId: number | undefined;
+    private flushTimerId: ReturnType<typeof setTimeout> | undefined;
     private localAttSeq = 0;
     private optimisticSeq = 0;
 
@@ -108,6 +115,9 @@ export class HarnessClient {
             ...(fetchImpl ? { fetchImpl } : {}),
             callbacks: {
                 onConnectionState: (state, error) => {
+                    if (state === "reconnecting" || state === "disconnected") {
+                        this.flushPendingDeltas();
+                    }
                     this.store.dispatch({
                         type: "server/connection_state",
                         state,
@@ -117,22 +127,96 @@ export class HarnessClient {
                         this.store.dispatch({ type: "server/reset_streaming" });
                 },
                 onBootstrap: (snapshot) => {
+                    this.flushPendingDeltas();
                     this.store.dispatch({ type: "server/bootstrap", snapshot });
                     for (const tid of this.store.getState().server.subscribedThreadIds) {
                         void this.loadThreadTranscript(tid).catch(() => {});
                     }
                 },
-                onEvent: (event) => this.store.dispatch({ type: "server/event", event }),
-                onTransient: (frame) => this.store.dispatch({ type: "server/transient", frame }),
+                onEvent: (event) => {
+                    this.flushPendingDeltas();
+                    this.store.dispatch({ type: "server/event", event });
+                },
+                onTransient: (frame) => {
+                    if (frame.kind === "item.delta") {
+                        this.enqueueDeltaFrame(frame);
+                        return;
+                    }
+                    this.flushPendingDeltas();
+                    this.store.dispatch({ type: "server/transient", frame });
+                },
             },
         });
     }
 
+    private cancelScheduledDeltaFlush(): void {
+        if (this.flushRafId !== undefined) {
+            if (typeof globalThis.cancelAnimationFrame === "function") {
+                globalThis.cancelAnimationFrame(this.flushRafId);
+            }
+            this.flushRafId = undefined;
+        }
+        if (this.flushTimerId !== undefined) {
+            clearTimeout(this.flushTimerId);
+            this.flushTimerId = undefined;
+        }
+    }
+
+    private enqueueDeltaFrame(
+        frame: Extract<TransientFrame, { readonly kind: "item.delta" }>,
+    ): void {
+        const key = `${frame.threadId}\0${frame.itemId}`;
+        const prev = this.pendingDeltas.get(key);
+        if (prev) {
+            if (prev.turnId !== frame.turnId || prev.itemKind !== frame.itemKind) {
+                this.flushPendingDeltas();
+                this.pendingDeltas.set(key, frame);
+            } else {
+                const segmentIndex = frame.segmentIndex ?? prev.segmentIndex;
+                this.pendingDeltas.set(key, {
+                    ...prev,
+                    ...frame,
+                    delta: prev.delta + frame.delta,
+                    ...(segmentIndex !== undefined ? { segmentIndex } : {}),
+                });
+            }
+        } else {
+            this.pendingDeltas.set(key, frame);
+        }
+        if (this.flushRafId === undefined && this.flushTimerId === undefined) {
+            if (typeof globalThis.requestAnimationFrame === "function") {
+                this.flushRafId = globalThis.requestAnimationFrame(() => {
+                    this.flushRafId = undefined;
+                    this.flushPendingDeltas();
+                });
+            } else {
+                this.flushTimerId = setTimeout(() => {
+                    this.flushTimerId = undefined;
+                    this.flushPendingDeltas();
+                }, 32);
+            }
+        }
+    }
+
+    readonly flushPendingDeltas = (): void => {
+        this.cancelScheduledDeltaFlush();
+        if (this.pendingDeltas.size === 0) return;
+        const batch = Array.from(this.pendingDeltas.values());
+        this.pendingDeltas.clear();
+        for (const frame of batch) {
+            this.store.dispatch({ type: "server/transient", frame });
+        }
+    };
+
     readonly connect = (): void => this.transport.connect();
-    readonly disconnect = (reason?: string): void => this.transport.disconnect(reason);
+    readonly disconnect = (reason?: string): void => {
+        this.flushPendingDeltas();
+        this.transport.disconnect(reason);
+    };
     readonly syncNow = (opts?: { readonly forceBootstrap?: boolean }): Promise<void> =>
         this.transport.syncNow(opts);
     readonly dispose = (): void => {
+        this.flushPendingDeltas();
         for (const { controller } of this.uploadCtrls.values()) controller.abort();
         this.uploadCtrls.clear();
         this.transport.dispose();

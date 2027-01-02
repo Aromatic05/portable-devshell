@@ -36,7 +36,7 @@ import {
 } from "./WorkerProcess.js";
 
 const DEFAULT_SESSION_CLOSE_TIMEOUT_MS = 3_000;
-const MAX_POOLED_SESSIONS = 16;
+const MAX_POOLED_SESSIONS = 32;
 
 export interface DevShellPoolOptions {
     readonly controlUrl?: string;
@@ -74,6 +74,7 @@ interface ActiveToolSession {
     readonly transport: DS.ToolTransport;
     readonly autoContext: DS.AutoContextSession;
     readonly taskHandles: DS.AgentTaskHandleRegistry;
+    inFlightCalls: number;
 }
 
 export class DevShellPool {
@@ -89,6 +90,7 @@ export class DevShellPool {
 
     #endpoint?: DS.Endpoint;
     #connectPromise?: Promise<DS.Endpoint>;
+    readonly #resolvedLocalInstances = new Map<string, string>();
     #closed = false;
     #connectCount = 0;
     #sessionOpenCount = 0;
@@ -178,92 +180,105 @@ export class DevShellPool {
         signal?.throwIfAborted();
         return await this.#wrapControlCall(`invoking "${toolName}"`, async () => {
             const session = await this.#ensureToolSession(target, signal);
-            const projectedTools = this.#projectTools(session, target);
-            const normalized =
-                toolName === BRIDGE_INSTANCE_LIST_TOOL ? toolName : fromBridgeToolName(toolName);
-            const matched = projectedTools.find(
-                (tool) => tool.name === toolName || tool.devshellName === normalized,
-            );
-            if (!matched) throw new ToolUnavailableError(toolName);
-            if (matched.name === BRIDGE_INSTANCE_LIST_TOOL) {
-                return await this.#handleInstanceListTool(session.instance, target, signal);
-            }
+            session.inFlightCalls += 1;
+            try {
+                const projectedTools = this.#projectTools(session, target);
+                const normalized =
+                    toolName === BRIDGE_INSTANCE_LIST_TOOL
+                        ? toolName
+                        : fromBridgeToolName(toolName);
+                const matched = projectedTools.find(
+                    (tool) => tool.name === toolName || tool.devshellName === normalized,
+                );
+                if (!matched) throw new ToolUnavailableError(toolName);
+                if (matched.name === BRIDGE_INSTANCE_LIST_TOOL) {
+                    return await this.#handleInstanceListTool(session.instance, target, signal);
+                }
 
-            const allowedInstances = resolveEffectiveAllowedInstances(session.instance, target);
-            const taskHandles =
-                target.taskHandles === false
-                    ? undefined
-                    : (target.taskHandleRegistry ?? session.taskHandles);
-            const mergedInput = injectExplicitInstance(input, options.instance);
-            const { prepared, explicitCursor } = prepareProjectedToolInput(
-                matched.devshellName,
-                mergedInput,
-                {
-                    defaultInstance: session.instance,
-                    ...(taskHandles ? { taskHandles } : {}),
-                },
-            );
-            const extracted = DS.extractAutoSessionTarget(
-                matched.devshellName,
-                prepared,
-                session.instance,
-            );
-            assertInstanceAllowed(
-                extracted.isRemote ? extracted.targetInstance : undefined,
-                session.instance,
-                allowedInstances,
-                matched.supportsRemote,
-            );
+                const allowedInstances = resolveEffectiveAllowedInstances(session.instance, target);
+                const taskHandles =
+                    target.taskHandles === false
+                        ? undefined
+                        : (target.taskHandleRegistry ?? session.taskHandles);
+                const mergedInput = injectExplicitInstance(input, options.instance);
+                const { prepared, explicitCursor } = prepareProjectedToolInput(
+                    matched.devshellName,
+                    mergedInput,
+                    {
+                        defaultInstance: session.instance,
+                        ...(taskHandles ? { taskHandles } : {}),
+                    },
+                );
+                const extracted = DS.extractAutoSessionTarget(
+                    matched.devshellName,
+                    prepared,
+                    session.instance,
+                );
+                assertInstanceAllowed(
+                    extracted.isRemote ? extracted.targetInstance : undefined,
+                    session.instance,
+                    allowedInstances,
+                    matched.supportsRemote,
+                );
 
-            if (extracted.isRemote) {
-                await this.#ensureInstanceReady(session.endpoint, extracted.targetInstance, signal);
-            }
-
-            const rawResult = await session.autoContext.execute(
-                matched.devshellName,
-                prepared,
-                async (invocation) => {
-                    const effectiveWorkspace = invocation.isRemote
-                        ? (presetRemoteWorkspace(target, invocation.instance) ??
-                          invocation.workspace)
-                        : invocation.workspace;
-                    const transport =
-                        invocation.instance === session.instance
-                            ? session.transport
-                            : DS.createToolTransport(session.endpoint, invocation.instance);
-                    return await transport.callStreaming(
-                        matched.devshellName,
-                        invocation.payload,
-                        effectiveWorkspace,
-                        {
-                            ...(invocation.ctxId
-                                ? { ctxId: invocation.ctxId, source: "mcp" as const }
-                                : {}),
-                            ...(invocation.isRemote ? { autoRemote: true } : {}),
-                            ...(options.operationId ? { operationId: options.operationId } : {}),
-                            ...(signal ? { signal } : {}),
-                            ...(options.onProgress
-                                ? {
-                                      onProgress: (progress) =>
-                                          options.onProgress?.(
-                                              typeof progress === "string"
-                                                  ? progress
-                                                  : JSON.stringify(progress),
-                                          ),
-                                  }
-                                : {}),
-                        },
+                if (extracted.isRemote) {
+                    await this.#ensureInstanceReady(
+                        session.endpoint,
+                        extracted.targetInstance,
+                        signal,
                     );
-                },
-                signal,
-            );
+                }
 
-            return formatProjectedToolResult(matched.devshellName, rawResult, {
-                defaultInstance: session.instance,
-                ...(extracted.isRemote ? { instance: extracted.targetInstance } : {}),
-                ...(taskHandles ? { taskHandles } : {}),
-                updateCursor: !explicitCursor,
-            });
+                const rawResult = await session.autoContext.execute(
+                    matched.devshellName,
+                    prepared,
+                    async (invocation) => {
+                        const effectiveWorkspace = invocation.isRemote
+                            ? (presetRemoteWorkspace(target, invocation.instance) ??
+                              invocation.workspace)
+                            : invocation.workspace;
+                        const transport =
+                            invocation.instance === session.instance
+                                ? session.transport
+                                : DS.createToolTransport(session.endpoint, invocation.instance);
+                        return await transport.callStreaming(
+                            matched.devshellName,
+                            invocation.payload,
+                            effectiveWorkspace,
+                            {
+                                ...(invocation.ctxId
+                                    ? { ctxId: invocation.ctxId, source: "mcp" as const }
+                                    : {}),
+                                ...(invocation.isRemote ? { autoRemote: true } : {}),
+                                ...(options.operationId
+                                    ? { operationId: options.operationId }
+                                    : {}),
+                                ...(signal ? { signal } : {}),
+                                ...(options.onProgress
+                                    ? {
+                                          onProgress: (progress) =>
+                                              options.onProgress?.(
+                                                  typeof progress === "string"
+                                                      ? progress
+                                                      : JSON.stringify(progress),
+                                              ),
+                                      }
+                                    : {}),
+                            },
+                        );
+                    },
+                    signal,
+                );
+
+                return formatProjectedToolResult(matched.devshellName, rawResult, {
+                    defaultInstance: session.instance,
+                    ...(extracted.isRemote ? { instance: extracted.targetInstance } : {}),
+                    ...(taskHandles ? { taskHandles } : {}),
+                    updateCursor: !explicitCursor,
+                });
+            } finally {
+                session.inFlightCalls -= 1;
+            }
         });
     }
 
@@ -405,6 +420,7 @@ export class DevShellPool {
         this.#sessionsByKey.clear();
         this.#primaryEndpointInstances.clear();
         this.#readyInstances.clear();
+        this.#resolvedLocalInstances.clear();
         await Promise.allSettled(
             active.map(async (session) => {
                 await waitWithTimeout(
@@ -535,6 +551,7 @@ export class DevShellPool {
     #handleDisconnect(): void {
         const endpoint = this.#endpoint;
         this.#endpoint = undefined;
+        this.#resolvedLocalInstances.clear();
         this.#primaryEndpointInstances.clear();
         for (const [key, session] of this.#sessionsByKey.entries()) {
             if (!session.ownsEndpoint || session.endpoint === endpoint) {
@@ -608,6 +625,11 @@ export class DevShellPool {
         return { instances, configView };
     }
 
+    #touchSession(session: ActiveToolSession): void {
+        this.#sessionsByKey.delete(session.key);
+        this.#sessionsByKey.set(session.key, session);
+    }
+
     async #ensureToolSession(
         target: DevShellTarget,
         signal?: AbortSignal,
@@ -620,14 +642,18 @@ export class DevShellPool {
             { instances: readonly DS.InstanceListEntry[]; configView?: DS.ConfigView } | undefined;
 
         if (!instanceName || this.isLocalInstance(instanceName)) {
-            const directHit = instanceName
-                ? this.#sessionsByKey.get(`${instanceName}\0${target.workspace}`)
+            const aliasKey = instanceName ?? "";
+            const candidateName = this.#resolvedLocalInstances.get(aliasKey) ?? instanceName;
+            const directHit = candidateName
+                ? this.#sessionsByKey.get(`${candidateName}\0${target.workspace}`)
                 : undefined;
             if (directHit && directHit.endpoint.connected) {
+                this.#touchSession(directHit);
                 return directHit;
             }
             prefetched = await this.#fetchControlCatalog(primaryEndpoint, signal);
             instanceName = this.#resolveInstanceName(instanceName, prefetched);
+            if (instanceName) this.#resolvedLocalInstances.set(aliasKey, instanceName);
         }
 
         const sessionKey = `${instanceName}\0${target.workspace}`;
@@ -637,9 +663,7 @@ export class DevShellPool {
             signal?.throwIfAborted();
             const existing = this.#sessionsByKey.get(sessionKey);
             if (existing && existing.endpoint.connected) {
-                // Refresh LRU order
-                this.#sessionsByKey.delete(sessionKey);
-                this.#sessionsByKey.set(sessionKey, existing);
+                this.#touchSession(existing);
                 return existing;
             }
 
@@ -734,13 +758,15 @@ export class DevShellPool {
                 transport,
                 autoContext,
                 taskHandles: new DS.AgentTaskHandleRegistry(),
+                inFlightCalls: 0,
             };
             this.#sessionsByKey.set(sessionKey, nextSession);
             this.#sessionOpenCount += 1;
             if (this.#sessionsByKey.size > MAX_POOLED_SESSIONS) {
-                const oldest = this.#sessionsByKey.values().next().value;
-                if (oldest && oldest !== nextSession) {
-                    void this.#closeToolSession(oldest).catch(() => undefined);
+                for (const candidate of this.#sessionsByKey.values()) {
+                    if (candidate === nextSession || candidate.inFlightCalls > 0) continue;
+                    void this.#closeToolSession(candidate).catch(() => undefined);
+                    if (this.#sessionsByKey.size <= MAX_POOLED_SESSIONS) break;
                 }
             }
             return nextSession;
