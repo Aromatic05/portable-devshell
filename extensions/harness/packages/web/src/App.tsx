@@ -23,6 +23,9 @@ import {
 import { clamp } from "./lib/format.js";
 import shellStyles from "./styles/Shell.module.css";
 
+const BotConfigModal = lazy(() =>
+    import("./components/bots/BotConfigModal.js").then((m) => ({ default: m.BotConfigModal })),
+);
 const BotsView = lazy(() =>
     import("./components/bots/BotsView.js").then((m) => ({ default: m.BotsView })),
 );
@@ -131,30 +134,33 @@ function HarnessToasts() {
 
 function AppShell() {
     const { client, endpoint, openSettings, openNewThread } = useHarnessClient();
-    const { route, overlay, activeSessionId, activeSheet, chatWidth } = useHarnessSelector(
-        (s) => {
-            const activeSession = selectActiveSession(s);
-            const sheet = activeSession ? selectSessionSheet(s, activeSession.id) : undefined;
-            return {
-                route: s.ui.route,
-                overlay: s.ui.overlay,
-                activeSessionId: activeSession?.id,
-                activeSheet: sheet,
-                chatWidth: s.server.settings.chatWidth ?? "comfortable",
-            };
-        },
-        (a, b) =>
-            a.route.view === b.route.view &&
-            a.route.sessionId === b.route.sessionId &&
-            a.route.threadId === b.route.threadId &&
-            a.overlay === b.overlay &&
-            a.activeSessionId === b.activeSessionId &&
-            a.chatWidth === b.chatWidth &&
-            a.activeSheet?.open === b.activeSheet?.open &&
-            a.activeSheet?.activeTab === b.activeSheet?.activeTab &&
-            a.activeSheet?.wide === b.activeSheet?.wide &&
-            a.activeSheet?.widthPx === b.activeSheet?.widthPx,
-    );
+    const { route, overlay, botsIntent, activeSessionId, activeSheet, chatWidth } =
+        useHarnessSelector(
+            (s) => {
+                const activeSession = selectActiveSession(s);
+                const sheet = activeSession ? selectSessionSheet(s, activeSession.id) : undefined;
+                return {
+                    route: s.ui.route,
+                    overlay: s.ui.overlay,
+                    botsIntent: s.ui.botsIntent,
+                    activeSessionId: activeSession?.id,
+                    activeSheet: sheet,
+                    chatWidth: s.server.settings.chatWidth ?? "comfortable",
+                };
+            },
+            (a, b) =>
+                a.route.view === b.route.view &&
+                a.route.sessionId === b.route.sessionId &&
+                a.route.threadId === b.route.threadId &&
+                a.overlay === b.overlay &&
+                a.botsIntent === b.botsIntent &&
+                a.activeSessionId === b.activeSessionId &&
+                a.chatWidth === b.chatWidth &&
+                a.activeSheet?.open === b.activeSheet?.open &&
+                a.activeSheet?.activeTab === b.activeSheet?.activeTab &&
+                a.activeSheet?.wide === b.activeSheet?.wide &&
+                a.activeSheet?.widthPx === b.activeSheet?.widthPx,
+        );
     const { t } = useI18n();
     const [shell, setShell] = useState<ShellUiState>(createInitialShellState);
 
@@ -224,7 +230,59 @@ function AppShell() {
         return unsub;
     }, [client]);
 
-    // Sync browser URL cleanly via replaceState whenever route changes (preserving ?token= if present)
+    // Sync browser URL and support browser Back/Forward cleanly between /bots, /fleet, and chats
+    const isPopstateRef = useRef(false);
+    useEffect(() => {
+        if (typeof window === "undefined") return undefined;
+        const onPopState = () => {
+            const want = parseBrowserRoute(endpoint.basePath);
+            const s = client.store.getState();
+            let nextRoute: {
+                readonly view: "bots" | "fleet" | "chat";
+                readonly sessionId?: string;
+                readonly threadId?: string;
+            } = { view: "chat" };
+            if (want.view === "bots") {
+                nextRoute = { view: "bots" };
+            } else if (want.view === "fleet") {
+                nextRoute = { view: "fleet" };
+            } else {
+                const refId = want.threadId ?? want.sessionId;
+                if (refId) {
+                    const byThread = s.server.threads[refId];
+                    const bySess =
+                        s.server.sessions[want.sessionId ?? refId] ??
+                        (byThread ? s.server.sessions[byThread.sessionId] : undefined);
+                    if (bySess) {
+                        const tid =
+                            (want.threadId && s.server.threads[want.threadId]?.id) ??
+                            byThread?.id ??
+                            bySess.activeThreadId;
+                        nextRoute = {
+                            view: "chat",
+                            sessionId: bySess.id,
+                            ...(tid ? { threadId: tid } : {}),
+                        };
+                    }
+                }
+            }
+            const curRoute = s.ui.route;
+            const changed =
+                curRoute.view !== nextRoute.view ||
+                curRoute.sessionId !== nextRoute.sessionId ||
+                curRoute.threadId !== nextRoute.threadId;
+            if (changed) {
+                isPopstateRef.current = true;
+                client.navigate(nextRoute);
+            } else {
+                prevUrlRef.current = `${window.location.pathname}${window.location.search}`;
+            }
+        };
+        window.addEventListener("popstate", onPopState);
+        return () => window.removeEventListener("popstate", onPopState);
+    }, [client, endpoint.basePath]);
+
+    const prevUrlRef = useRef<string | null>(null);
     useEffect(() => {
         if (typeof window === "undefined" || !didAutoSelectRef.current) return;
         const basePath = endpoint.basePath;
@@ -254,7 +312,19 @@ function AppShell() {
         const search = qs.toString();
         const nextUrl = search ? `${pathname}?${search}` : pathname;
         const cur = `${window.location.pathname}${window.location.search}`;
-        if (cur !== nextUrl) window.history.replaceState(null, "", nextUrl);
+        if (isPopstateRef.current) {
+            isPopstateRef.current = false;
+            prevUrlRef.current = cur;
+            return;
+        }
+        if (cur !== nextUrl) {
+            if (prevUrlRef.current === null) {
+                window.history.replaceState(null, "", nextUrl);
+            } else {
+                window.history.pushState(null, "", nextUrl);
+            }
+        }
+        prevUrlRef.current = nextUrl;
     }, [client, endpoint.basePath, endpoint.token, route.view, route.sessionId, route.threadId]);
 
     // Global keyboard shortcuts (IME & defaultPrevented safe)
@@ -522,6 +592,12 @@ function AppShell() {
 
             <Suspense fallback={null}>
                 {overlay === "settings" && <SettingsModal onClose={closeOverlay} />}
+                {botsIntent && (
+                    <BotConfigModal
+                        intent={botsIntent}
+                        onClose={() => client.setBotsIntent(undefined)}
+                    />
+                )}
                 {overlay === "palette" && <CommandPalette onClose={closeOverlay} />}
                 {overlay === "shortcuts" && <ShortcutsModal onClose={closeOverlay} />}
                 {overlay === "new_thread" && <NewThreadModal onClose={closeOverlay} />}

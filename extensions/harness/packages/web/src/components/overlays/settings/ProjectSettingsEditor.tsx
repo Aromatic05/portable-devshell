@@ -14,7 +14,7 @@ import {
     useI18n,
     useRunAction,
 } from "../../../context/HarnessContext.js";
-import type { InstanceInfo } from "../../../lib/format.js";
+import { collectDriverModels, type InstanceInfo } from "../../../lib/format.js";
 import styles from "../../../styles/Overlays.module.css";
 import { ArrowLeftIcon } from "../../ui/Icons.js";
 import {
@@ -82,26 +82,31 @@ export function ProjectSettingsEditor({
     readonly instances: readonly InstanceInfo[];
 }) {
     const { client } = useHarnessClient();
-    const { projectsMap, driversMap, permissionRules } = useHarnessSelector(
-        (st) => ({
-            projectsMap: st.server.projects,
-            driversMap: st.server.drivers,
-            permissionRules: st.server.permissionRules,
-        }),
-        shallowEqual,
-    );
+    const { projectsMap, driversMap, permissionRules, defaultDriverInstanceId } =
+        useHarnessSelector(
+            (st) => ({
+                projectsMap: st.server.projects,
+                driversMap: st.server.drivers,
+                permissionRules: st.server.permissionRules,
+                defaultDriverInstanceId: st.server.settings.defaultDriverInstanceId,
+            }),
+            shallowEqual,
+        );
     const { t } = useI18n();
     const run = useRunAction();
 
     const [editingInstructions, setEditingInstructions] = useState(false);
 
     const projects = useMemo(
-        () => Object.values(projectsMap).sort((a, b) => a.name.localeCompare(b.name)),
+        () =>
+            Object.values(projectsMap)
+                .filter((p) => !p.isScratch)
+                .sort((a, b) => a.name.localeCompare(b.name)),
         [projectsMap],
     );
     const project = (projectId ? projectsMap[projectId] : undefined) ?? projects[0];
     const pid = project?.id ?? "";
-    const drivers = useMemo(() => Object.values(driversMap), [driversMap]);
+    const drivers = useMemo(() => Object.values(driversMap).filter((d) => d.enabled), [driversMap]);
     const rules = useMemo(
         () =>
             Object.values(permissionRules).filter(
@@ -154,6 +159,28 @@ export function ProjectSettingsEditor({
     const wtVal = ui.worktreeDraft ?? Boolean(project.worktreePolicy?.enabledByDefault);
     const baseRefVal = ui.baseRefDraft ?? project.worktreePolicy?.baseRef ?? "";
     const instrVal = ui.instructionsDraft ?? project.instructions ?? "";
+
+    const effectiveDriver =
+        (driverVal ? driversMap[driverVal] : undefined) ??
+        (defaultDriverInstanceId ? driversMap[defaultDriverInstanceId] : undefined) ??
+        drivers[0];
+    const modelChoices = collectDriverModels(effectiveDriver);
+    const modelOptions = [
+        { value: "", label: t("Inherit (Global Default)") },
+        ...modelChoices.map((m) => ({ value: m.id, label: m.name?.trim() || m.id })),
+        ...(modelVal && !modelChoices.some((m) => m.id === modelVal)
+            ? [{ value: modelVal, label: modelVal }]
+            : []),
+    ];
+    const generalDirty =
+        ui.nameDraft !== undefined ||
+        ui.driverIdDraft !== undefined ||
+        ui.modelDraft !== undefined ||
+        ui.execModeDraft !== undefined ||
+        ui.approvalDraft !== undefined ||
+        ui.effortDraft !== undefined ||
+        ui.worktreeDraft !== undefined ||
+        ui.baseRefDraft !== undefined;
 
     const decisionOpts = [
         { value: "allow" as const, label: t("Allow") },
@@ -209,83 +236,146 @@ export function ProjectSettingsEditor({
     return (
         <div className="h-col" style={{ gap: 12 }}>
             {ui.subTab === "general" && (
-                <SectionCard
-                    title={t("Project Settings — {name}", { name: project.name })}
-                    subtitle={`${project.instance} · ${project.path}`}
-                    actions={
-                        <Btn size="xs" variant="primary" onClick={saveGeneral}>
-                            {t("Save Project Settings")}
-                        </Btn>
-                    }
-                >
-                    <div className={styles.settingsGrid2}>
-                        <Field label={t("Project Name")}>
-                            <Input
-                                value={nameVal}
-                                onChange={(e) => setUi({ nameDraft: e.target.value })}
-                            />
-                        </Field>
-                        <Field label={t("Default Driver")}>
-                            <SelectMenu
-                                value={driverVal}
-                                ariaLabel={t("Default Driver")}
-                                options={[
-                                    { value: "", label: t("Inherit (Global Default)") },
-                                    ...drivers.map((d) => ({ value: d.id, label: d.name })),
-                                ]}
-                                onChange={(driverIdDraft) => setUi({ driverIdDraft })}
-                            />
-                        </Field>
-                        <Field label={t("Default Model")}>
-                            <Input
-                                value={modelVal}
-                                onChange={(e) => setUi({ modelDraft: e.target.value })}
-                            />
-                        </Field>
-                        <Field label={t("Default Execution Mode")}>
-                            <SelectMenu
-                                value={execVal}
-                                ariaLabel={t("Default Execution Mode")}
-                                options={[
-                                    { value: "", label: t("Inherit (Global Default)") },
-                                    { value: "local-hybrid", label: t("Hybrid") },
-                                    { value: "devshell-strict", label: t("Full DevShell") },
-                                    { value: "local-only", label: t("No DevShell") },
-                                ]}
-                                onChange={(execModeDraft) => setUi({ execModeDraft })}
-                            />
-                        </Field>
-                        <Field label={t("Default Approval Profile")}>
-                            <SelectMenu
-                                value={approvalVal}
-                                ariaLabel={t("Default Approval Profile")}
-                                options={[
-                                    { value: "", label: t("Inherit (Global Default)") },
-                                    { value: "plan", label: t("Plan") },
-                                    { value: "ask", label: t("Supervised") },
-                                    { value: "workspace-auto", label: t("Workspace Auto") },
-                                    { value: "auto", label: t("Full Access") },
-                                ]}
-                                onChange={(approvalDraft) => setUi({ approvalDraft })}
-                            />
-                        </Field>
-                        <Field label={t("Base Branch / Ref")}>
-                            <Input
-                                value={baseRefVal}
-                                placeholder="main"
-                                onChange={(e) => setUi({ baseRefDraft: e.target.value })}
-                            />
-                        </Field>
-                    </div>
-                    <Switch
-                        checked={wtVal}
-                        label={t("Default new sessions to isolated Git worktrees")}
-                        description={t(
-                            "Automatically create a dedicated worktree branch per session.",
+                <>
+                    <SectionCard
+                        title={t("Basic & Default Model")}
+                        subtitle={`${project.instance} · ${project.path}`}
+                        actions={
+                            <div className={styles.row} style={{ gap: 8 }}>
+                                {generalDirty && <Tag variant="amber">{t("Unsaved changes")}</Tag>}
+                                <Btn
+                                    size="xs"
+                                    variant="primary"
+                                    disabled={!generalDirty}
+                                    onClick={saveGeneral}
+                                >
+                                    {t("Save Project Settings")}
+                                </Btn>
+                            </div>
+                        }
+                    >
+                        <div className={styles.settingsGrid2}>
+                            <Field label={t("Project Name")}>
+                                <Input
+                                    value={nameVal}
+                                    onChange={(e) => setUi({ nameDraft: e.target.value })}
+                                />
+                            </Field>
+                            <Field
+                                label={t("Default Driver")}
+                                hint={t("New sessions in this project use this agent driver.")}
+                            >
+                                <SelectMenu
+                                    value={driverVal}
+                                    ariaLabel={t("Default Driver")}
+                                    options={[
+                                        { value: "", label: t("Inherit (Global Default)") },
+                                        ...drivers.map((d) => ({ value: d.id, label: d.name })),
+                                    ]}
+                                    onChange={(driverIdDraft) => {
+                                        const nextDrv = driverIdDraft
+                                            ? driversMap[driverIdDraft]
+                                            : undefined;
+                                        const nextModels = collectDriverModels(nextDrv);
+                                        const keepModel =
+                                            !modelVal || nextModels.some((m) => m.id === modelVal);
+                                        setUi({
+                                            driverIdDraft,
+                                            ...(!keepModel ? { modelDraft: "" } : {}),
+                                        });
+                                    }}
+                                />
+                            </Field>
+                            <Field
+                                label={t("Default Model")}
+                                hint={t("Choose from models provided by the selected driver.")}
+                            >
+                                <SelectMenu
+                                    value={modelVal}
+                                    ariaLabel={t("Default Model")}
+                                    options={modelOptions}
+                                    onChange={(modelDraft) => setUi({ modelDraft })}
+                                />
+                            </Field>
+                            <Field
+                                label={t("Default Approval Policy")}
+                                hint={t(
+                                    "Controls when the agent asks before editing or running commands.",
+                                )}
+                            >
+                                <SelectMenu
+                                    value={approvalVal}
+                                    ariaLabel={t("Default Approval Policy")}
+                                    options={[
+                                        { value: "", label: t("Inherit (Global Default)") },
+                                        {
+                                            value: "workspace-auto",
+                                            label: t("Workspace Auto (Recommended)"),
+                                        },
+                                        { value: "ask", label: t("Ask before actions") },
+                                        { value: "plan", label: t("Plan only (Read-only)") },
+                                        { value: "auto", label: t("Full Access") },
+                                    ]}
+                                    onChange={(approvalDraft) => setUi({ approvalDraft })}
+                                />
+                            </Field>
+                        </div>
+                    </SectionCard>
+
+                    <SectionCard
+                        title={t("Execution & Git Isolation (Optional)")}
+                        subtitle={t(
+                            "Leave at default unless this project needs strict sandbox or branch isolation.",
                         )}
-                        onChange={(worktreeDraft) => setUi({ worktreeDraft })}
-                    />
-                </SectionCard>
+                    >
+                        <div className={styles.settingsGrid2}>
+                            <Field
+                                label={t("Tool Execution Mode")}
+                                hint={t(
+                                    "Hybrid uses local + DevShell; Strict routes all tools through DevShell.",
+                                )}
+                            >
+                                <SelectMenu
+                                    value={execVal}
+                                    ariaLabel={t("Tool Execution Mode")}
+                                    options={[
+                                        { value: "", label: t("Inherit (Global Default)") },
+                                        { value: "local-hybrid", label: t("Hybrid (Default)") },
+                                        {
+                                            value: "devshell-strict",
+                                            label: t("Strict DevShell Sandbox"),
+                                        },
+                                        {
+                                            value: "local-only",
+                                            label: t("Local Only (No DevShell)"),
+                                        },
+                                    ]}
+                                    onChange={(execModeDraft) => setUi({ execModeDraft })}
+                                />
+                            </Field>
+                            {wtVal && (
+                                <Field
+                                    label={t("Base Branch / Ref")}
+                                    hint={t("Branch used when creating new session worktrees.")}
+                                >
+                                    <Input
+                                        value={baseRefVal}
+                                        placeholder="main"
+                                        onChange={(e) => setUi({ baseRefDraft: e.target.value })}
+                                    />
+                                </Field>
+                            )}
+                        </div>
+                        <Switch
+                            checked={wtVal}
+                            label={t("Default new sessions to isolated Git worktrees")}
+                            description={t(
+                                "Automatically create a dedicated worktree branch per session.",
+                            )}
+                            onChange={(worktreeDraft) => setUi({ worktreeDraft })}
+                        />
+                    </SectionCard>
+                </>
             )}
 
             {ui.subTab === "instructions" &&
@@ -430,7 +520,59 @@ export function ProjectSettingsEditor({
             )}
 
             {ui.subTab === "permissions" && (
-                <SectionCard title={t("Permission Rules ({count})", { count: rules.length })}>
+                <SectionCard
+                    title={t("Permission Rules ({count})", { count: rules.length })}
+                    subtitle={t(
+                        "Pre-approve or block specific tools for this project. Leave empty to use the default approval policy.",
+                    )}
+                >
+                    <div className={styles.row} style={{ flexWrap: "wrap", gap: 6 }}>
+                        <span className={styles.muted} style={{ fontSize: 12 }}>
+                            {t("Quick fill:")}
+                        </span>
+                        <Btn
+                            size="xs"
+                            variant="ghost"
+                            onClick={() =>
+                                setUi({
+                                    ruleDecision: "allow",
+                                    ruleTool: "ds_bash_run",
+                                    rulePattern: "pnpm test*",
+                                    ruleNote: t("Allow running tests"),
+                                })
+                            }
+                        >
+                            {t("+ Allow pnpm test")}
+                        </Btn>
+                        <Btn
+                            size="xs"
+                            variant="ghost"
+                            onClick={() =>
+                                setUi({
+                                    ruleDecision: "allow",
+                                    ruleTool: "ds_file_read",
+                                    rulePattern: "",
+                                    ruleNote: t("Allow reading files"),
+                                })
+                            }
+                        >
+                            {t("+ Allow file read")}
+                        </Btn>
+                        <Btn
+                            size="xs"
+                            variant="ghost"
+                            onClick={() =>
+                                setUi({
+                                    ruleDecision: "deny",
+                                    ruleTool: "ds_bash_*",
+                                    rulePattern: "",
+                                    ruleNote: t("Block shell commands"),
+                                })
+                            }
+                        >
+                            {t("+ Block shell")}
+                        </Btn>
+                    </div>
                     <div className={styles.settingsGrid2}>
                         <Field label={t("Action")}>
                             <SelectMenu
@@ -440,23 +582,30 @@ export function ProjectSettingsEditor({
                                 onChange={(ruleDecision) => setUi({ ruleDecision })}
                             />
                         </Field>
-                        <Field label={t("Tool Name")}>
+                        <Field
+                            label={t("Tool Name")}
+                            hint={t("Supports wildcards like ds_bash_* or *.")}
+                        >
                             <Input
                                 value={ui.ruleTool}
-                                placeholder="bash_run"
+                                placeholder="ds_bash_run"
                                 onChange={(e) => setUi({ ruleTool: e.target.value })}
                             />
                         </Field>
-                        <Field label={t("Pattern (optional)")}>
+                        <Field
+                            label={t("Command Pattern (optional)")}
+                            hint={t("Only match commands matching this glob, e.g. pnpm test*.")}
+                        >
                             <Input
                                 value={ui.rulePattern}
-                                placeholder="npm test*"
+                                placeholder="pnpm test*"
                                 onChange={(e) => setUi({ rulePattern: e.target.value })}
                             />
                         </Field>
-                        <Field label={t("Description / Label (optional)")}>
+                        <Field label={t("Note (optional)")}>
                             <Input
                                 value={ui.ruleNote}
+                                placeholder={t("Why this rule exists")}
                                 onChange={(e) => setUi({ ruleNote: e.target.value })}
                             />
                         </Field>

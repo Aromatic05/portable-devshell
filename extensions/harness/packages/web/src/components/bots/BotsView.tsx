@@ -1,95 +1,26 @@
-import { resolveHttpUrl } from "@portable-devshell/harness-client-runtime";
 import type {
-    ApprovalProfile,
+    BotPairingChallenge,
     BotPlatform,
+    BotProfile,
     BotRecord,
-    BotTestResult,
     ChannelBinding,
     JsonObject,
     SessionPersona,
     TriggerRecord,
 } from "@portable-devshell/harness-contracts";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import {
-    useHarnessClient,
+    useHarness,
     useHarnessSelector,
     useI18n,
     useRunAction,
 } from "../../context/HarnessContext.js";
-import type { EndpointConfig } from "../../lib/endpoint.js";
-import {
-    collectDriverModels,
-    formatApprovalProfileLabel,
-    resolveFriendlyModelLabel,
-} from "../../lib/format.js";
+import { resolveFriendlyModelLabel } from "../../lib/format.js";
 import shell from "../../styles/Shell.module.css";
-import {
-    ArrowLeftIcon,
-    ChevronRightIcon,
-    MessageSquareIcon,
-    PanelLeftIcon,
-    PlusIcon,
-    TrashIcon,
-} from "../ui/Icons.js";
-import {
-    Btn,
-    ConfirmButton,
-    CopyButton,
-    Dot,
-    Field,
-    IconBtn,
-    Input,
-    SelectMenu,
-    Switch,
-    Tag,
-    Textarea,
-    type SelectMenuOption,
-} from "../ui/Primitives.js";
-
-type DetailTarget =
-    | { readonly kind: "session"; readonly id: string | null }
-    | { readonly kind: "channel"; readonly id: string | null };
-
-interface SessionDraft {
-    readonly name: string;
-    readonly projectId: string;
-    readonly driverId: string;
-    readonly model: string;
-    readonly approval: ApprovalProfile;
-    readonly prompt: string;
-}
-
-interface ChannelDraft {
-    readonly name: string;
-    readonly platform: BotPlatform;
-    readonly token: string;
-    readonly apiBaseUrl: string;
-    readonly outboundUrl: string;
-    readonly secret: string;
-    readonly sessionId: string;
-    readonly enabled: boolean;
-}
-
-const EMPTY_SESSION_DRAFT: SessionDraft = {
-    name: "",
-    projectId: "",
-    driverId: "",
-    model: "",
-    approval: "auto",
-    prompt: "",
-};
-
-const EMPTY_CHANNEL_DRAFT: ChannelDraft = {
-    name: "",
-    platform: "telegram",
-    token: "",
-    apiBaseUrl: "",
-    outboundUrl: "",
-    secret: "",
-    sessionId: "",
-    enabled: true,
-};
+import { ChevronRightIcon, PanelLeftIcon, PlusIcon, SettingsIcon } from "../ui/Icons.js";
+import { Btn, Dot, IconBtn, Switch, Tag } from "../ui/Primitives.js";
+import { BotProfilesPanel } from "./BotOpsPanels.js";
 
 function cfgStr(cfg: JsonObject | undefined, ...keys: string[]): string {
     for (const k of keys) {
@@ -99,38 +30,28 @@ function cfgStr(cfg: JsonObject | undefined, ...keys: string[]): string {
     return "";
 }
 
-function buildWebhookUrl(endpoint: EndpointConfig, id: string): string {
-    return resolveHttpUrl(
-        endpoint.baseUrl,
-        `/api/webhooks/${encodeURIComponent(id)}`,
-        endpoint.basePath,
-    );
-}
-
 function botDotStatus(bot: BotRecord): string {
     if (!bot.enabled) return "idle";
-    if (bot.status === "error" || bot.lastError) return "error";
-    if (bot.status === "unconfigured") return "warn";
-    return "ok";
+    if (bot.status === "error" || bot.lastError) return "failed";
+    if (bot.status === "unconfigured") return "waiting";
+    return "completed";
 }
 
 function platformLabel(platform: BotPlatform): string {
-    return platform === "telegram" ? "Telegram" : "Webhook";
-}
-
-function boundSessionIdOf(bot: BotRecord, bindings: readonly ChannelBinding[]): string {
-    return (
-        cfgStr(bot.config, "sessionId", "defaultSessionId") ||
-        bindings.find((b) => b.botId === bot.id)?.sessionId ||
-        ""
-    );
+    if (platform === "telegram") return "Telegram";
+    if (platform === "matrix") return "Matrix";
+    if (platform === "onebot") return "OneBot v11";
+    return "Webhook";
 }
 
 export function BotsView({
     sidebarOpen,
     onToggleSidebar,
 }: { readonly sidebarOpen?: boolean; readonly onToggleSidebar?: () => void } = {}) {
-    const { client, endpoint } = useHarnessClient();
+    const { client } = useHarness();
+    const { t } = useI18n();
+    const run = useRunAction();
+
     const slice = useHarnessSelector(
         (st) => ({
             activeTab: st.ui.botsTab,
@@ -138,37 +59,24 @@ export function BotsView({
             drivers: st.server.drivers,
             sessions: st.server.sessions,
             threads: st.server.threads,
+            channelRevision: st.server.channelRevision,
         }),
         (a, b) =>
             a.activeTab === b.activeTab &&
             a.projects === b.projects &&
             a.drivers === b.drivers &&
             a.sessions === b.sessions &&
-            a.threads === b.threads,
+            a.threads === b.threads &&
+            a.channelRevision === b.channelRevision,
     );
-    const { t } = useI18n();
-    const run = useRunAction();
 
     const [bots, setBots] = useState<readonly BotRecord[]>([]);
     const [bindings, setBindings] = useState<readonly ChannelBinding[]>([]);
+    const [profiles, setProfiles] = useState<readonly BotProfile[]>([]);
+    const [allPairings, setAllPairings] = useState<readonly BotPairingChallenge[]>([]);
     const [triggers, setTriggers] = useState<readonly TriggerRecord[]>([]);
     const [personas, setPersonas] = useState<Record<string, SessionPersona>>({});
-    const [detail, setDetail] = useState<DetailTarget | null>(null);
-    const [sessDraft, setSessDraft] = useState<SessionDraft>(EMPTY_SESSION_DRAFT);
-    const [chanDraft, setChanDraft] = useState<ChannelDraft>(EMPTY_CHANNEL_DRAFT);
-    const [testResult, setTestResult] = useState<BotTestResult | null>(null);
-    const [testing, setTesting] = useState(false);
-    const [savedNotice, setSavedNotice] = useState(false);
 
-    const activeTab = slice.activeTab;
-    const projects = useMemo(
-        () => Object.values(slice.projects).filter((p) => !p.isScratch),
-        [slice.projects],
-    );
-    const drivers = useMemo(
-        () => Object.values(slice.drivers).filter((d) => d.enabled),
-        [slice.drivers],
-    );
     const aliveSessions = useMemo(
         () =>
             Object.values(slice.sessions)
@@ -177,45 +85,57 @@ export function BotsView({
         [slice.sessions],
     );
     const sessionIdsKey = useMemo(
-        () => Object.keys(slice.sessions).sort().join(","),
-        [slice.sessions],
+        () =>
+            aliveSessions
+                .map((s) => s.id)
+                .sort()
+                .join(","),
+        [aliveSessions],
     );
 
-    const reloadChannelState = async () => {
-        const [nextBots, nextBindings] = await Promise.all([
-            client.channels.listBots().catch(() => [] as BotRecord[]),
-            client.channels.listBindings().catch(() => [] as ChannelBinding[]),
-        ]);
+    const reloadChannelState = useCallback(async () => {
+        const [nextBots, nextBindings, nextPairings, nextProfiles, nextTriggers] =
+            await Promise.all([
+                client.channels.listBots().catch(() => [] as BotRecord[]),
+                client.channels.listBindings().catch(() => [] as ChannelBinding[]),
+                client.channels.listPairings({}).catch(() => [] as BotPairingChallenge[]),
+                client.channels.listProfiles().catch(() => [] as BotProfile[]),
+                client.automation.listTriggers().catch(() => [] as TriggerRecord[]),
+            ]);
         setBots(nextBots);
         setBindings(nextBindings);
-    };
+        setAllPairings(nextPairings);
+        setProfiles(nextProfiles);
+        setTriggers(nextTriggers);
+    }, [client]);
 
     useEffect(() => {
         let alive = true;
         const sids = sessionIdsKey ? sessionIdsKey.split(",") : [];
         void Promise.all([
-            client.channels.listBots().catch(() => [] as BotRecord[]),
-            client.channels.listBindings().catch(() => [] as ChannelBinding[]),
-            client.automation.listTriggers().catch(() => [] as TriggerRecord[]),
+            reloadChannelState(),
             Promise.all(
-                sids.slice(0, 40).map(async (sessionId) => {
+                sids.slice(0, 100).map(async (sessionId) => {
                     const p = await client.channels.getPersona({ sessionId }).catch(() => null);
                     return p ? ([sessionId, p] as const) : undefined;
                 }),
             ),
-        ]).then(([nextBots, nextBindings, nextTriggers, personaEntries]) => {
+        ]).then(([, personaEntries]) => {
             if (!alive) return;
             const nextPersonas: Record<string, SessionPersona> = {};
             for (const entry of personaEntries) if (entry) nextPersonas[entry[0]] = entry[1];
-            setBots(nextBots);
-            setBindings(nextBindings);
-            setTriggers(nextTriggers);
             setPersonas(nextPersonas);
         });
         return () => {
             alive = false;
         };
-    }, [client, sessionIdsKey]);
+    }, [client, sessionIdsKey, reloadChannelState]);
+
+    useEffect(() => {
+        if (slice.channelRevision > 0) void reloadChannelState();
+    }, [slice.channelRevision, reloadChannelState]);
+
+    const botById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
 
     const botSessions = useMemo(() => {
         const linked = new Set<string>();
@@ -225,213 +145,21 @@ export function BotsView({
             const sid = cfgStr(bot.config, "sessionId", "defaultSessionId");
             if (sid) linked.add(sid);
         }
-        return aliveSessions.filter((s) => Boolean(personas[s.id] || linked.has(s.id)));
+        return aliveSessions.filter((s) =>
+            Boolean(personas[s.id] || s.memoryScopeId?.startsWith("session:") || linked.has(s.id)),
+        );
     }, [aliveSessions, personas, bindings, triggers, bots]);
 
     const openChat = (sessionId: string) => {
         const sess = slice.sessions[sessionId];
         if (!sess) return;
+        if (sess.activeThreadId) {
+            void client.loadThreadTranscript(sess.activeThreadId).catch(() => {});
+        }
         client.navigate({
             view: "chat",
             sessionId: sess.id,
             ...(sess.activeThreadId ? { threadId: sess.activeThreadId } : {}),
-        });
-    };
-
-    const switchTab = (tab: "bots" | "channels") => {
-        client.setBotsTab(tab);
-        setDetail(null);
-        setTestResult(null);
-        setSavedNotice(false);
-    };
-
-    const openNewSession = () => {
-        setSessDraft({
-            ...EMPTY_SESSION_DRAFT,
-            driverId: drivers[0]?.id ?? "",
-        });
-        setSavedNotice(false);
-        setDetail({ kind: "session", id: null });
-    };
-
-    const openEditSession = (sessionId: string) => {
-        const sess = slice.sessions[sessionId];
-        if (!sess) return;
-        const proj = slice.projects[sess.projectId];
-        const thread = sess.activeThreadId ? slice.threads[sess.activeThreadId] : undefined;
-        const persona = personas[sessionId];
-        const approval =
-            thread?.backing.kind === "owned" ? (thread.backing.approvalProfile ?? "auto") : "auto";
-        setSessDraft({
-            name: sess.title,
-            projectId: proj?.isScratch ? "" : sess.projectId,
-            driverId: thread?.driverInstanceId ?? "",
-            model: thread?.model ?? "",
-            approval,
-            prompt: persona?.systemPrompt ?? "",
-        });
-        setSavedNotice(false);
-        setDetail({ kind: "session", id: sessionId });
-    };
-
-    const openNewChannel = () => {
-        setChanDraft(EMPTY_CHANNEL_DRAFT);
-        setTestResult(null);
-        setSavedNotice(false);
-        setDetail({ kind: "channel", id: null });
-    };
-
-    const openEditChannel = (bot: BotRecord) => {
-        setChanDraft({
-            name: bot.name,
-            platform: bot.platform,
-            token: "",
-            apiBaseUrl: cfgStr(bot.config, "apiBaseUrl", "apiRoot"),
-            outboundUrl: cfgStr(bot.config, "url", "webhookUrl", "outboundUrl"),
-            secret: "",
-            sessionId: boundSessionIdOf(bot, bindings),
-            enabled: bot.enabled,
-        });
-        setTestResult(null);
-        setSavedNotice(false);
-        setDetail({ kind: "channel", id: bot.id });
-    };
-
-    const saveSession = () => {
-        const name = sessDraft.name.trim();
-        if (!name) return;
-        void run(async () => {
-            if (!detail || detail.kind !== "session") return;
-            if (detail.id === null) {
-                const projectId = sessDraft.projectId || (await client.projects.openScratch()).id;
-                const { session } = await client.sessions.create({
-                    projectId,
-                    title: name,
-                    ...(sessDraft.driverId ? { driverInstanceId: sessDraft.driverId } : {}),
-                    ...(sessDraft.model ? { model: sessDraft.model } : {}),
-                    approvalProfile: sessDraft.approval,
-                });
-                const persona = await client.channels.setPersona({
-                    sessionId: session.id,
-                    name,
-                    ...(sessDraft.prompt.trim() ? { systemPrompt: sessDraft.prompt.trim() } : {}),
-                });
-                setPersonas((prev) => ({ ...prev, [session.id]: persona }));
-                setDetail({ kind: "session", id: session.id });
-                setSavedNotice(true);
-                return;
-            }
-            const sess = slice.sessions[detail.id];
-            if (!sess) return;
-            const proj = slice.projects[sess.projectId];
-            const thread = sess.activeThreadId ? slice.threads[sess.activeThreadId] : undefined;
-            if (name !== sess.title) {
-                await client.sessions.update({ sessionId: sess.id, title: name });
-            }
-            const curProjectId = proj?.isScratch ? "" : sess.projectId;
-            if (sessDraft.projectId !== curProjectId) {
-                const nextProjectId =
-                    sessDraft.projectId || (await client.projects.openScratch()).id;
-                await client.sessions.moveProject({ sessionId: sess.id, projectId: nextProjectId });
-            }
-            if (sessDraft.driverId && sessDraft.driverId !== thread?.driverInstanceId) {
-                await client.sessions.switchDriver({
-                    sessionId: sess.id,
-                    targetDriverInstanceId: sessDraft.driverId,
-                    ...(sessDraft.model ? { targetModel: sessDraft.model } : {}),
-                });
-            }
-            const curApproval =
-                thread?.backing.kind === "owned" ? thread.backing.approvalProfile : undefined;
-            if (
-                thread &&
-                (sessDraft.model !== (thread.model ?? "") || sessDraft.approval !== curApproval)
-            ) {
-                await client.threads.setConfig({
-                    threadId: thread.id,
-                    ...(sessDraft.model ? { model: sessDraft.model } : {}),
-                    approvalProfile: sessDraft.approval,
-                });
-            }
-            const persona = await client.channels.setPersona({
-                sessionId: sess.id,
-                name,
-                systemPrompt: sessDraft.prompt.trim(),
-            });
-            setPersonas((prev) => ({ ...prev, [sess.id]: persona }));
-            setSavedNotice(true);
-        });
-    };
-
-    const deleteSession = (sessionId: string) => {
-        void run(async () => {
-            await client.sessions.delete({ sessionId });
-            setDetail(null);
-            await reloadChannelState();
-        });
-    };
-
-    const buildChannelConfig = (draft: ChannelDraft): JsonObject => {
-        const cfg: Record<string, string> = {};
-        if (draft.platform === "telegram") {
-            if (draft.token.trim()) cfg.botTokenRef = draft.token.trim();
-            if (draft.apiBaseUrl.trim()) cfg.apiBaseUrl = draft.apiBaseUrl.trim();
-        } else {
-            if (draft.outboundUrl.trim()) cfg.url = draft.outboundUrl.trim();
-            if (draft.secret.trim()) cfg.secretRef = draft.secret.trim();
-        }
-        if (draft.sessionId) cfg.sessionId = draft.sessionId;
-        return cfg;
-    };
-
-    const saveChannel = () => {
-        const name = chanDraft.name.trim();
-        if (!name || !detail || detail.kind !== "channel") return;
-        void run(async () => {
-            const config = buildChannelConfig(chanDraft);
-            if (detail.id === null) {
-                const created = await client.channels.createBot({
-                    name,
-                    platform: chanDraft.platform,
-                    enabled: chanDraft.enabled,
-                    config,
-                });
-                await reloadChannelState();
-                setDetail({ kind: "channel", id: created.id });
-                setChanDraft((prev) => ({ ...prev, token: "", secret: "" }));
-                setSavedNotice(true);
-                return;
-            }
-            await client.channels.updateBot({
-                botId: detail.id,
-                name,
-                enabled: chanDraft.enabled,
-                config,
-            });
-            if (!chanDraft.sessionId) {
-                const stale = bindings.filter((b) => b.botId === detail.id);
-                await Promise.all(
-                    stale.map((b) => client.channels.deleteBinding({ bindingId: b.id })),
-                );
-            }
-            await reloadChannelState();
-            setChanDraft((prev) => ({ ...prev, token: "", secret: "" }));
-            setSavedNotice(true);
-        });
-    };
-
-    const unbindChannel = (botId: string) => {
-        void run(async () => {
-            const nextDraft = { ...chanDraft, sessionId: "" };
-            setChanDraft(nextDraft);
-            await client.channels.updateBot({
-                botId,
-                config: buildChannelConfig(nextDraft),
-            });
-            const stale = bindings.filter((b) => b.botId === botId);
-            await Promise.all(stale.map((b) => client.channels.deleteBinding({ bindingId: b.id })));
-            await reloadChannelState();
-            setSavedNotice(true);
         });
     };
 
@@ -441,79 +169,6 @@ export function BotsView({
             await reloadChannelState();
         });
     };
-
-    const deleteChannel = (botId: string) => {
-        void run(async () => {
-            await client.channels.deleteBot({ botId });
-            setDetail(null);
-            await reloadChannelState();
-        });
-    };
-
-    const testChannel = (botId: string) => {
-        setTesting(true);
-        setTestResult(null);
-        void run(async () => {
-            try {
-                const res = await client.channels.testBot({ botId });
-                setTestResult(res);
-                await reloadChannelState();
-            } finally {
-                setTesting(false);
-            }
-        });
-    };
-
-    const selectedDriver = useMemo(
-        () => drivers.find((d) => d.id === sessDraft.driverId),
-        [drivers, sessDraft.driverId],
-    );
-    const modelOptions = useMemo<SelectMenuOption<string>[]>(() => {
-        const list = collectDriverModels(selectedDriver);
-        return [
-            { value: "", label: t("Driver default") },
-            ...list.map((m) => ({ value: m.id, label: m.name?.trim() || m.id })),
-        ];
-    }, [selectedDriver, t]);
-    const projectOptions = useMemo<SelectMenuOption<string>[]>(
-        () => [
-            { value: "", label: t("Auto (Scratch)") },
-            ...projects.map((p) => ({ value: p.id, label: p.name })),
-        ],
-        [projects, t],
-    );
-    const driverOptions = useMemo<SelectMenuOption<string>[]>(
-        () => drivers.map((d) => ({ value: d.id, label: d.name })),
-        [drivers],
-    );
-    const approvalOptions = useMemo<SelectMenuOption<ApprovalProfile>[]>(
-        () => [
-            { value: "auto", label: t("Full Access (default)") },
-            { value: "workspace-auto", label: formatApprovalProfileLabel("workspace-auto") },
-            { value: "ask", label: formatApprovalProfileLabel("ask") },
-            { value: "plan", label: formatApprovalProfileLabel("plan") },
-        ],
-        [t],
-    );
-    const sessionOptions = useMemo<SelectMenuOption<string>[]>(
-        () => [
-            { value: "", label: t("Not bound") },
-            ...aliveSessions.map((s) => {
-                const p = slice.projects[s.projectId];
-                const suffix = p ? (p.isScratch ? "Scratch" : p.name) : "";
-                return {
-                    value: s.id,
-                    label: suffix ? `${s.title} (${suffix})` : s.title,
-                };
-            }),
-        ],
-        [aliveSessions, slice.projects, t],
-    );
-
-    const editingChannel =
-        detail?.kind === "channel" && detail.id ? bots.find((b) => b.id === detail.id) : undefined;
-    const editingSession =
-        detail?.kind === "session" && detail.id ? slice.sessions[detail.id] : undefined;
 
     return (
         <div className={shell.botsView} data-testid="bots-view">
@@ -531,16 +186,17 @@ export function BotsView({
                             [
                                 ["bots", "Bot Sessions", botSessions.length],
                                 ["channels", "Channels", bots.length],
+                                ["profiles", "Persona Profiles", profiles.length],
                             ] as const
                         ).map(([tid, lbl, cnt]) => (
                             <button
                                 key={tid}
                                 type="button"
                                 role="tab"
-                                aria-selected={activeTab === tid}
-                                data-testid={`bots-tab-${tid === "bots" ? "sessions" : "channels"}`}
-                                className={`${shell.botsTab}${activeTab === tid ? ` ${shell.botsTabActive}` : ""}`}
-                                onClick={() => switchTab(tid)}
+                                aria-selected={slice.activeTab === tid}
+                                data-testid={`bots-tab-${tid === "bots" ? "sessions" : tid}`}
+                                className={`${shell.botsTab}${slice.activeTab === tid ? ` ${shell.botsTabActive}` : ""}`}
+                                onClick={() => client.setBotsTab(tid)}
                             >
                                 <span>{t(lbl)}</span>
                                 <span className={shell.botsTabCount}>{cnt}</span>
@@ -548,33 +204,56 @@ export function BotsView({
                         ))}
                     </div>
                 </div>
-                <div className={shell.botsHeaderActions}>
+                {slice.activeTab !== "profiles" && (
                     <Btn
                         variant="primary"
+                        size="sm"
                         icon={<PlusIcon size={13} />}
-                        onClick={activeTab === "bots" ? openNewSession : openNewChannel}
+                        onClick={() =>
+                            client.setBotsIntent({
+                                kind: slice.activeTab === "bots" ? "session" : "channel",
+                                id: null,
+                            })
+                        }
                     >
-                        {t(activeTab === "bots" ? "New Session" : "New Channel")}
+                        {t(slice.activeTab === "bots" ? "New Session" : "New Channel")}
                     </Btn>
-                </div>
+                )}
             </header>
 
-            <div className={shell.botsBody}>
-                <div className={shell.botsPane}>
-                    {detail === null && activeTab === "bots" && (
+            <div className={shell.botsScroll}>
+                <div className={shell.botsInner}>
+                    {/* Clicking any Bot Session row opens its live Chat directly; Settings opens as a wide modal */}
+                    {slice.activeTab === "bots" && (
                         <>
+                            <div className={shell.botsSectionIntro}>
+                                <div>
+                                    <h2 className={shell.botsSectionHeading}>
+                                        {t("Bot Sessions")}
+                                    </h2>
+                                    <p className={shell.botsSectionSub}>
+                                        {t(
+                                            "Click any session to open its conversation, or use Settings to manage persona, memory, capabilities, and bound channels.",
+                                        )}
+                                    </p>
+                                </div>
+                            </div>
                             {botSessions.length === 0 ? (
                                 <div className={shell.botsEmpty}>
-                                    <p className={shell.botsEmptyTitle}>{t("No sessions yet")}</p>
+                                    <p className={shell.botsEmptyTitle}>
+                                        {t("No Bot Sessions yet")}
+                                    </p>
                                     <p className={shell.botsEmptyDesc}>
                                         {t(
-                                            "Create a bot session to run autonomous tasks or bind it to a messaging channel.",
+                                            "Create a bot session with its own dedicated memory, model, persona, and tool boundaries.",
                                         )}
                                     </p>
                                     <Btn
                                         variant="primary"
                                         icon={<PlusIcon size={13} />}
-                                        onClick={openNewSession}
+                                        onClick={() =>
+                                            client.setBotsIntent({ kind: "session", id: null })
+                                        }
                                     >
                                         {t("New Session")}
                                     </Btn>
@@ -589,16 +268,13 @@ export function BotsView({
                                         const drv = thread?.driverInstanceId
                                             ? slice.drivers[thread.driverInstanceId]
                                             : undefined;
-                                        const approval =
-                                            thread?.backing.kind === "owned"
-                                                ? thread.backing.approvalProfile
-                                                : undefined;
-                                        const boundChan = bots.find(
-                                            (b) => boundSessionIdOf(b, bindings) === s.id,
+                                        const sessBindings = bindings.filter(
+                                            (b) => b.sessionId === s.id,
                                         );
+                                        const tp = personas[s.id]?.policy?.toolProfile;
                                         const wsLabel = proj?.isScratch
-                                            ? "Scratch"
-                                            : (proj?.name ?? "Scratch");
+                                            ? t("Session isolated")
+                                            : (proj?.name ?? t("Session isolated"));
                                         const modelLabel = resolveFriendlyModelLabel(
                                             drv,
                                             thread?.model,
@@ -610,29 +286,45 @@ export function BotsView({
                                                 role="button"
                                                 tabIndex={0}
                                                 className={shell.botsFlatRow}
-                                                onClick={() => openEditSession(s.id)}
+                                                onClick={() => openChat(s.id)}
                                                 onKeyDown={(e) => {
                                                     if (e.key === "Enter" || e.key === " ") {
                                                         e.preventDefault();
-                                                        openEditSession(s.id);
+                                                        openChat(s.id);
                                                     }
                                                 }}
                                             >
                                                 <div className={shell.botsFlatMain}>
-                                                    <span className={shell.botsFlatTitle}>
-                                                        {s.title}
-                                                    </span>
+                                                    <div className={shell.botsFlatTitleRow}>
+                                                        <span className={shell.botsFlatTitle}>
+                                                            {s.title}
+                                                        </span>
+                                                        {tp && (
+                                                            <Tag
+                                                                variant={
+                                                                    tp === "none"
+                                                                        ? "emerald"
+                                                                        : tp === "readonly"
+                                                                          ? "blue"
+                                                                          : tp === "workspace"
+                                                                            ? "amber"
+                                                                            : "rose"
+                                                                }
+                                                            >
+                                                                {t(
+                                                                    tp === "none"
+                                                                        ? "Chat only (0 tools)"
+                                                                        : tp === "readonly"
+                                                                          ? "Read-only tools"
+                                                                          : tp === "workspace"
+                                                                            ? "Workspace tools"
+                                                                            : "Full tools",
+                                                                )}
+                                                            </Tag>
+                                                        )}
+                                                    </div>
                                                     <span className={shell.botsFlatMeta}>
-                                                        {[
-                                                            wsLabel,
-                                                            drv?.name,
-                                                            modelLabel,
-                                                            approval
-                                                                ? formatApprovalProfileLabel(
-                                                                      approval,
-                                                                  )
-                                                                : undefined,
-                                                        ]
+                                                        {[wsLabel, drv?.name, modelLabel]
                                                             .filter(Boolean)
                                                             .join(" · ")}
                                                     </span>
@@ -641,18 +333,30 @@ export function BotsView({
                                                     className={shell.botsFlatRight}
                                                     onClick={(e) => e.stopPropagation()}
                                                 >
-                                                    {boundChan && (
-                                                        <Tag variant="blue">
-                                                            {`${platformLabel(boundChan.platform)} · ${boundChan.name}`}
-                                                        </Tag>
+                                                    {sessBindings.slice(0, 2).map((b) => {
+                                                        const bot = botById.get(b.botId);
+                                                        return (
+                                                            <Tag key={b.id} variant="blue">
+                                                                {`${bot ? platformLabel(bot.platform) : b.botId} · ${b.label || b.externalChatId}`}
+                                                            </Tag>
+                                                        );
+                                                    })}
+                                                    {sessBindings.length > 2 && (
+                                                        <Tag>{`+${sessBindings.length - 2}`}</Tag>
                                                     )}
                                                     <Btn
                                                         variant="ghost"
                                                         size="xs"
-                                                        icon={<MessageSquareIcon size={12} />}
-                                                        onClick={() => openChat(s.id)}
+                                                        icon={<SettingsIcon size={12} />}
+                                                        onClick={() =>
+                                                            client.setBotsIntent({
+                                                                kind: "session",
+                                                                id: s.id,
+                                                                subTab: "overview",
+                                                            })
+                                                        }
                                                     >
-                                                        {t("Open Chat")}
+                                                        {t("Settings")}
                                                     </Btn>
                                                     <ChevronRightIcon
                                                         size={14}
@@ -667,8 +371,19 @@ export function BotsView({
                         </>
                     )}
 
-                    {detail === null && activeTab === "channels" && (
+                    {/* Clicking any Channel row opens its wide Multi-Tab Settings Modal */}
+                    {slice.activeTab === "channels" && (
                         <>
+                            <div className={shell.botsSectionIntro}>
+                                <div>
+                                    <h2 className={shell.botsSectionHeading}>{t("Channels")}</h2>
+                                    <p className={shell.botsSectionSub}>
+                                        {t(
+                                            "Manage platform connections, group/friend routing, access control, rate limits, and token quotas.",
+                                        )}
+                                    </p>
+                                </div>
+                            </div>
                             {bots.length === 0 ? (
                                 <div className={shell.botsEmpty}>
                                     <p className={shell.botsEmptyTitle}>
@@ -676,13 +391,15 @@ export function BotsView({
                                     </p>
                                     <p className={shell.botsEmptyDesc}>
                                         {t(
-                                            "Connect Telegram or an HTTP webhook to route external messages into a bot session.",
+                                            "Connect Telegram, Matrix (with E2EE), OneBot v11 (QQ), or an HTTP webhook to route messages to your sessions.",
                                         )}
                                     </p>
                                     <Btn
                                         variant="primary"
                                         icon={<PlusIcon size={13} />}
-                                        onClick={openNewChannel}
+                                        onClick={() =>
+                                            client.setBotsIntent({ kind: "channel", id: null })
+                                        }
                                     >
                                         {t("New Channel")}
                                     </Btn>
@@ -690,19 +407,42 @@ export function BotsView({
                             ) : (
                                 <div className={shell.botsFlatList}>
                                     {bots.map((bot) => {
-                                        const sid = boundSessionIdOf(bot, bindings);
-                                        const boundSess = sid ? slice.sessions[sid] : undefined;
+                                        const bList = bindings.filter((b) => b.botId === bot.id);
+                                        const pendingCount = allPairings.filter(
+                                            (p) => p.botId === bot.id,
+                                        ).length;
+                                        const targetNames = Array.from(
+                                            new Set(
+                                                bList
+                                                    .map((b) => slice.sessions[b.sessionId]?.title)
+                                                    .filter((x): x is string => Boolean(x)),
+                                            ),
+                                        );
+                                        const routeSummary =
+                                            bList.length > 0
+                                                ? `${t("{n} bindings", { n: bList.length })} → ${targetNames.slice(0, 2).join(", ")}${targetNames.length > 2 ? ` +${targetNames.length - 2}` : ""}`
+                                                : t("Not connected to any chat yet");
                                         return (
                                             <div
                                                 key={bot.id}
                                                 role="button"
                                                 tabIndex={0}
                                                 className={shell.botsFlatRow}
-                                                onClick={() => openEditChannel(bot)}
+                                                onClick={() =>
+                                                    client.setBotsIntent({
+                                                        kind: "channel",
+                                                        id: bot.id,
+                                                        subTab: "chats",
+                                                    })
+                                                }
                                                 onKeyDown={(e) => {
                                                     if (e.key === "Enter" || e.key === " ") {
                                                         e.preventDefault();
-                                                        openEditChannel(bot);
+                                                        client.setBotsIntent({
+                                                            kind: "channel",
+                                                            id: bot.id,
+                                                            subTab: "chats",
+                                                        });
                                                     }
                                                 }}
                                             >
@@ -713,11 +453,16 @@ export function BotsView({
                                                             {bot.name}
                                                         </span>
                                                         <Tag>{platformLabel(bot.platform)}</Tag>
+                                                        {pendingCount > 0 && (
+                                                            <Tag variant="amber">
+                                                                {t("{n} pending", {
+                                                                    n: pendingCount,
+                                                                })}
+                                                            </Tag>
+                                                        )}
                                                     </div>
                                                     <span className={shell.botsFlatMeta}>
-                                                        {boundSess
-                                                            ? `→ ${boundSess.title}`
-                                                            : t("Not bound")}
+                                                        {routeSummary}
                                                         {bot.lastError ? ` · ${bot.lastError}` : ""}
                                                     </span>
                                                 </div>
@@ -732,6 +477,20 @@ export function BotsView({
                                                             toggleChannelEnabled(bot, v)
                                                         }
                                                     />
+                                                    <Btn
+                                                        variant="ghost"
+                                                        size="xs"
+                                                        icon={<SettingsIcon size={12} />}
+                                                        onClick={() =>
+                                                            client.setBotsIntent({
+                                                                kind: "channel",
+                                                                id: bot.id,
+                                                                subTab: "chats",
+                                                            })
+                                                        }
+                                                    >
+                                                        {t("Settings")}
+                                                    </Btn>
                                                     <ChevronRightIcon
                                                         size={14}
                                                         className={shell.botsChevron}
@@ -745,470 +504,8 @@ export function BotsView({
                         </>
                     )}
 
-                    {detail?.kind === "session" && (
-                        <div className={shell.botsDetail}>
-                            <div className={shell.botsDetailBar}>
-                                <Btn
-                                    variant="ghost"
-                                    size="xs"
-                                    icon={<ArrowLeftIcon size={13} />}
-                                    onClick={() => setDetail(null)}
-                                >
-                                    {t("Back to list")}
-                                </Btn>
-                                <span className={shell.botsDetailTitle}>
-                                    {editingSession ? editingSession.title : t("New Session")}
-                                </span>
-                                <div className={shell.botsFlatRight}>
-                                    {editingSession && (
-                                        <Btn
-                                            variant="secondary"
-                                            size="xs"
-                                            icon={<MessageSquareIcon size={12} />}
-                                            onClick={() => openChat(editingSession.id)}
-                                        >
-                                            {t("Open Chat")}
-                                        </Btn>
-                                    )}
-                                </div>
-                            </div>
-
-                            <div className={shell.botsFormGrid}>
-                                <Field
-                                    label={t("Name")}
-                                    hint={t("Display name shown in the Bots list and sidebar.")}
-                                >
-                                    <Input
-                                        value={sessDraft.name}
-                                        placeholder={t("Release Monitor Bot")}
-                                        onChange={(e) => {
-                                            setSavedNotice(false);
-                                            setSessDraft((p) => ({ ...p, name: e.target.value }));
-                                        }}
-                                    />
-                                </Field>
-                                <Field
-                                    label={t("Workspace")}
-                                    hint={t(
-                                        "Project directory for this session. Scratch uses an isolated temporary workspace.",
-                                    )}
-                                >
-                                    <SelectMenu
-                                        value={sessDraft.projectId}
-                                        options={projectOptions}
-                                        onChange={(v) => {
-                                            setSavedNotice(false);
-                                            setSessDraft((p) => ({ ...p, projectId: v }));
-                                        }}
-                                    />
-                                </Field>
-                                <Field
-                                    label={t("Driver")}
-                                    hint={t("Agent provider used to execute turns.")}
-                                >
-                                    <SelectMenu
-                                        value={sessDraft.driverId}
-                                        options={driverOptions}
-                                        onChange={(v) => {
-                                            setSavedNotice(false);
-                                            setSessDraft((p) => ({
-                                                ...p,
-                                                driverId: v,
-                                                model: "",
-                                            }));
-                                        }}
-                                    />
-                                </Field>
-                                <Field
-                                    label={t("Default Model")}
-                                    hint={t("Leave as default to inherit the provider's model.")}
-                                >
-                                    <SelectMenu
-                                        value={sessDraft.model}
-                                        options={modelOptions}
-                                        onChange={(v) => {
-                                            setSavedNotice(false);
-                                            setSessDraft((p) => ({ ...p, model: v }));
-                                        }}
-                                    />
-                                </Field>
-                                <Field
-                                    label={t("Permission Profile")}
-                                    hint={t(
-                                        "Controls whether tool calls run automatically or pause for approval.",
-                                    )}
-                                >
-                                    <SelectMenu
-                                        value={sessDraft.approval}
-                                        options={approvalOptions}
-                                        onChange={(v) => {
-                                            setSavedNotice(false);
-                                            setSessDraft((p) => ({ ...p, approval: v }));
-                                        }}
-                                    />
-                                </Field>
-                            </div>
-
-                            <div className={shell.botsDetailSection}>
-                                <Field
-                                    label={t("Prompt (optional)")}
-                                    hint={t(
-                                        "Optional system prompt or persona injected on every turn of this bot session.",
-                                    )}
-                                >
-                                    <Textarea
-                                        className={shell.botsPromptEditor}
-                                        value={sessDraft.prompt}
-                                        placeholder={t(
-                                            "You are an autonomous assistant monitoring repository health...",
-                                        )}
-                                        onChange={(e) => {
-                                            setSavedNotice(false);
-                                            setSessDraft((p) => ({ ...p, prompt: e.target.value }));
-                                        }}
-                                    />
-                                </Field>
-                                <span className={`${shell.botsFlatMeta} h-mono`}>
-                                    {t("{chars} chars · ~{tokens} tokens", {
-                                        chars: sessDraft.prompt.length,
-                                        tokens: Math.ceil(sessDraft.prompt.length / 4),
-                                    })}
-                                </span>
-                            </div>
-
-                            {editingSession && (
-                                <div className={shell.botsDetailSection}>
-                                    <span className={shell.botsSectionLabel}>
-                                        {t("Bound Channel")}
-                                    </span>
-                                    {(() => {
-                                        const boundChan = bots.find(
-                                            (b) =>
-                                                boundSessionIdOf(b, bindings) === editingSession.id,
-                                        );
-                                        if (!boundChan) {
-                                            return (
-                                                <span className={shell.botsFlatMeta}>
-                                                    {t("Not bound")}
-                                                </span>
-                                            );
-                                        }
-                                        return (
-                                            <div className={shell.botsInlineRow}>
-                                                <Dot status={botDotStatus(boundChan)} />
-                                                <span>{boundChan.name}</span>
-                                                <Tag>{platformLabel(boundChan.platform)}</Tag>
-                                                <Btn
-                                                    variant="ghost"
-                                                    size="xs"
-                                                    onClick={() => {
-                                                        client.setBotsTab("channels");
-                                                        openEditChannel(boundChan);
-                                                    }}
-                                                >
-                                                    {t("Configure")}
-                                                </Btn>
-                                            </div>
-                                        );
-                                    })()}
-                                </div>
-                            )}
-
-                            <div className={shell.botsDetailFooter}>
-                                <div className={shell.botsInlineRow}>
-                                    <Btn
-                                        variant="primary"
-                                        disabled={!sessDraft.name.trim()}
-                                        onClick={saveSession}
-                                    >
-                                        {t(editingSession ? "Save" : "Create")}
-                                    </Btn>
-                                    {savedNotice && (
-                                        <span className={shell.botsSaved}>{t("Saved")}</span>
-                                    )}
-                                </div>
-                                {editingSession && (
-                                    <ConfirmButton
-                                        variant="danger"
-                                        size="xs"
-                                        icon={<TrashIcon size={12} />}
-                                        label={t("Delete Session")}
-                                        onConfirm={() => deleteSession(editingSession.id)}
-                                    />
-                                )}
-                            </div>
-                        </div>
-                    )}
-
-                    {detail?.kind === "channel" && (
-                        <div className={shell.botsDetail}>
-                            <div className={shell.botsDetailBar}>
-                                <Btn
-                                    variant="ghost"
-                                    size="xs"
-                                    icon={<ArrowLeftIcon size={13} />}
-                                    onClick={() => setDetail(null)}
-                                >
-                                    {t("Back to list")}
-                                </Btn>
-                                <span className={shell.botsDetailTitle}>
-                                    {editingChannel ? editingChannel.name : t("New Channel")}
-                                </span>
-                                <div className={shell.botsFlatRight}>
-                                    <Switch
-                                        checked={chanDraft.enabled}
-                                        label={t("Enable channel")}
-                                        onChange={(v) => {
-                                            setSavedNotice(false);
-                                            setChanDraft((p) => ({ ...p, enabled: v }));
-                                        }}
-                                    />
-                                </div>
-                            </div>
-
-                            <div className={shell.botsFormGrid}>
-                                <Field
-                                    label={t("Name")}
-                                    hint={t("Display name for this messaging channel.")}
-                                >
-                                    <Input
-                                        value={chanDraft.name}
-                                        placeholder="Telegram Bot"
-                                        onChange={(e) => {
-                                            setSavedNotice(false);
-                                            setChanDraft((p) => ({ ...p, name: e.target.value }));
-                                        }}
-                                    />
-                                </Field>
-                                <Field
-                                    label={t("Platform")}
-                                    hint={t(
-                                        "Transport protocol used to send and receive messages.",
-                                    )}
-                                >
-                                    <SelectMenu
-                                        value={chanDraft.platform}
-                                        disabled={Boolean(editingChannel)}
-                                        options={[
-                                            { value: "telegram", label: "Telegram" },
-                                            { value: "webhook", label: "HTTP Webhook" },
-                                        ]}
-                                        onChange={(v) => {
-                                            setSavedNotice(false);
-                                            setChanDraft((p) => ({ ...p, platform: v }));
-                                        }}
-                                    />
-                                </Field>
-
-                                {chanDraft.platform === "telegram" ? (
-                                    <>
-                                        <Field
-                                            label="Bot Token"
-                                            hint={t(
-                                                "Token issued by @BotFather. Leave blank when editing to keep the current token.",
-                                            )}
-                                        >
-                                            <Input
-                                                type="password"
-                                                dir="ltr"
-                                                value={chanDraft.token}
-                                                placeholder={
-                                                    editingChannel
-                                                        ? t("Leave blank to keep current")
-                                                        : "123456:ABC..."
-                                                }
-                                                onChange={(e) => {
-                                                    setSavedNotice(false);
-                                                    setChanDraft((p) => ({
-                                                        ...p,
-                                                        token: e.target.value,
-                                                    }));
-                                                }}
-                                            />
-                                        </Field>
-                                        <Field
-                                            label="API Base URL"
-                                            hint={t(
-                                                "Optional custom Telegram Bot API endpoint. Leave blank for the official API.",
-                                            )}
-                                        >
-                                            <Input
-                                                dir="ltr"
-                                                value={chanDraft.apiBaseUrl}
-                                                placeholder="https://api.telegram.org"
-                                                onChange={(e) => {
-                                                    setSavedNotice(false);
-                                                    setChanDraft((p) => ({
-                                                        ...p,
-                                                        apiBaseUrl: e.target.value,
-                                                    }));
-                                                }}
-                                            />
-                                        </Field>
-                                    </>
-                                ) : (
-                                    <>
-                                        <Field
-                                            label={t("Outbound Webhook URL")}
-                                            hint={t(
-                                                "Endpoint receiving outgoing bot replies via HTTP POST.",
-                                            )}
-                                        >
-                                            <Input
-                                                dir="ltr"
-                                                value={chanDraft.outboundUrl}
-                                                placeholder="https://..."
-                                                onChange={(e) => {
-                                                    setSavedNotice(false);
-                                                    setChanDraft((p) => ({
-                                                        ...p,
-                                                        outboundUrl: e.target.value,
-                                                    }));
-                                                }}
-                                            />
-                                        </Field>
-                                        <Field
-                                            label={t("Shared Secret (env var or value)")}
-                                            hint={t(
-                                                "Used to sign and verify webhook requests. Supports $ENV_VAR or a literal value.",
-                                            )}
-                                        >
-                                            <Input
-                                                type="password"
-                                                dir="ltr"
-                                                value={chanDraft.secret}
-                                                placeholder={
-                                                    editingChannel
-                                                        ? t("Leave blank to keep current")
-                                                        : ""
-                                                }
-                                                onChange={(e) => {
-                                                    setSavedNotice(false);
-                                                    setChanDraft((p) => ({
-                                                        ...p,
-                                                        secret: e.target.value,
-                                                    }));
-                                                }}
-                                            />
-                                        </Field>
-                                    </>
-                                )}
-                            </div>
-
-                            {editingChannel && editingChannel.platform === "webhook" && (
-                                <div className={shell.botsInlineRow}>
-                                    <span className={shell.botsSectionLabel}>
-                                        {t("Inbound Webhook URL")}
-                                    </span>
-                                    <code className={shell.botsMonoUrl} dir="ltr">
-                                        {buildWebhookUrl(endpoint, editingChannel.id)}
-                                    </code>
-                                    <CopyButton
-                                        text={buildWebhookUrl(endpoint, editingChannel.id)}
-                                        label={t("Copy URL")}
-                                    />
-                                </div>
-                            )}
-
-                            <div className={shell.botsDetailSection}>
-                                <span className={shell.botsSectionLabel}>{t("Bound Session")}</span>
-                                <span className={shell.botsFlatMeta}>
-                                    {t(
-                                        "Incoming messages from this channel are routed to the selected bot session.",
-                                    )}
-                                </span>
-                                <div className={shell.botsBindRow}>
-                                    <div className={shell.botsBindSelect}>
-                                        <SelectMenu
-                                            value={chanDraft.sessionId}
-                                            options={sessionOptions}
-                                            onChange={(v) => {
-                                                setSavedNotice(false);
-                                                setChanDraft((p) => ({ ...p, sessionId: v }));
-                                            }}
-                                        />
-                                    </div>
-                                    {editingChannel && chanDraft.sessionId && (
-                                        <>
-                                            <Btn
-                                                variant="ghost"
-                                                size="xs"
-                                                icon={<MessageSquareIcon size={12} />}
-                                                onClick={() => openChat(chanDraft.sessionId)}
-                                            >
-                                                {t("Open Chat")}
-                                            </Btn>
-                                            <Btn
-                                                variant="secondary"
-                                                size="xs"
-                                                onClick={() => unbindChannel(editingChannel.id)}
-                                            >
-                                                {t("Unbind")}
-                                            </Btn>
-                                        </>
-                                    )}
-                                </div>
-                            </div>
-
-                            {editingChannel && (
-                                <div className={shell.botsDetailSection}>
-                                    <div className={shell.botsInlineRow}>
-                                        <Dot status={botDotStatus(editingChannel)} />
-                                        <span className={shell.botsFlatMeta}>
-                                            {`IN ${editingChannel.messagesIn ?? 0} · OUT ${editingChannel.messagesOut ?? 0}`}
-                                        </span>
-                                        <Btn
-                                            variant="secondary"
-                                            size="xs"
-                                            disabled={testing}
-                                            onClick={() => testChannel(editingChannel.id)}
-                                        >
-                                            {t(testing ? "Testing..." : "Test Connection")}
-                                        </Btn>
-                                    </div>
-                                    {testResult && (
-                                        <div
-                                            className={
-                                                testResult.ok
-                                                    ? shell.botsTestOk
-                                                    : shell.botsTestFail
-                                            }
-                                        >
-                                            {testResult.detail}
-                                        </div>
-                                    )}
-                                    {!testResult && editingChannel.lastError && (
-                                        <div className={shell.botsTestFail}>
-                                            {editingChannel.lastError}
-                                        </div>
-                                    )}
-                                </div>
-                            )}
-
-                            <div className={shell.botsDetailFooter}>
-                                <div className={shell.botsInlineRow}>
-                                    <Btn
-                                        variant="primary"
-                                        disabled={!chanDraft.name.trim()}
-                                        onClick={saveChannel}
-                                    >
-                                        {t(editingChannel ? "Save" : "Create")}
-                                    </Btn>
-                                    {savedNotice && (
-                                        <span className={shell.botsSaved}>{t("Saved")}</span>
-                                    )}
-                                </div>
-                                {editingChannel && (
-                                    <ConfirmButton
-                                        variant="danger"
-                                        size="xs"
-                                        icon={<TrashIcon size={12} />}
-                                        label={t("Delete Channel")}
-                                        onConfirm={() => deleteChannel(editingChannel.id)}
-                                    />
-                                )}
-                            </div>
-                        </div>
+                    {slice.activeTab === "profiles" && (
+                        <BotProfilesPanel profiles={profiles} onReload={reloadChannelState} />
                     )}
                 </div>
             </div>

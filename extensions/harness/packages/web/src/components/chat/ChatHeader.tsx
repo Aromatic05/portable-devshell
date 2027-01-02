@@ -5,7 +5,7 @@ import {
     selectThreadPath,
 } from "@portable-devshell/harness-client-runtime";
 import type { ConnectionState } from "@portable-devshell/harness-client-runtime";
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import {
     shallowEqual,
@@ -18,8 +18,11 @@ import chatStyles from "../../styles/Chat.module.css";
 import shellStyles from "../../styles/Shell.module.css";
 import { InboxPopover } from "../sidebar/InboxPopover.js";
 import {
+    ArrowLeftIcon,
+    BotIcon,
     ChevronLeftIcon,
     CommandIcon,
+    FolderIcon,
     LayersIcon,
     ListDetailsIcon,
     MoreVerticalIcon,
@@ -86,6 +89,7 @@ export function ChatHeader({
     const {
         sessId,
         sessionTitle,
+        sessionMemoryScopeId,
         sessionActiveThreadId,
         thrId,
         threadStatus,
@@ -93,7 +97,9 @@ export function ChatHeader({
         workspacePath,
         projectId,
         projectName,
+        projectIsScratch,
         projectInstance,
+        channelRevision,
         sheetOpen,
         sheetActiveTab,
         diffCount,
@@ -115,6 +121,7 @@ export function ChatHeader({
         return {
             sessId: sess?.id,
             sessionTitle: sess?.title ?? "",
+            sessionMemoryScopeId: sess?.memoryScopeId,
             sessionActiveThreadId: sess?.activeThreadId,
             thrId: thr?.id,
             threadStatus: thr?.status,
@@ -124,7 +131,9 @@ export function ChatHeader({
             workspacePath: thr?.workspaceOverride?.path ?? proj?.path ?? "",
             projectId: proj?.id,
             projectName: proj?.name,
+            projectIsScratch: Boolean(proj?.isScratch),
             projectInstance: proj?.instance,
+            channelRevision: state.server.channelRevision,
             sheetOpen: Boolean(sheet?.open),
             sheetActiveTab: sheet?.activeTab,
             diffCount: ws?.diff.files.length ?? 0,
@@ -145,24 +154,38 @@ export function ChatHeader({
     const runAction = useRunAction();
     const mobileDetailsRef = useRef<HTMLDetailsElement | null>(null);
     const mobileMoreBtnRef = useRef<HTMLElement | null>(null);
+    const settingsDetailsRef = useRef<HTMLDetailsElement | null>(null);
 
     const closeMobileMenu = () => {
         if (mobileDetailsRef.current) mobileDetailsRef.current.open = false;
     };
+    const closeSettingsMenu = () => {
+        if (settingsDetailsRef.current) settingsDetailsRef.current.open = false;
+    };
 
     useEffect(() => {
         closeMobileMenu();
+        closeSettingsMenu();
     }, [sessionId, threadId]);
 
     useEffect(() => {
         const onDown = (e: MouseEvent) => {
+            const target = e.target as Node | null;
             const det = mobileDetailsRef.current;
-            if (det?.open && !det.contains(e.target as Node | null)) det.open = false;
+            if (det?.open && !det.contains(target)) det.open = false;
+            const sDet = settingsDetailsRef.current;
+            if (sDet?.open && !sDet.contains(target)) sDet.open = false;
         };
         const onKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape" && mobileDetailsRef.current?.open) {
-                e.preventDefault();
-                mobileDetailsRef.current.open = false;
+            if (e.key === "Escape") {
+                if (mobileDetailsRef.current?.open) {
+                    e.preventDefault();
+                    mobileDetailsRef.current.open = false;
+                }
+                if (settingsDetailsRef.current?.open) {
+                    e.preventDefault();
+                    settingsDetailsRef.current.open = false;
+                }
             }
         };
         window.addEventListener("mousedown", onDown);
@@ -208,6 +231,26 @@ export function ChatHeader({
             fallbackAnchorRef={mobileMoreBtnRef}
         />
     );
+
+    const [botBindingCount, setBotBindingCount] = useState(0);
+    useEffect(() => {
+        if (!sessId) {
+            setBotBindingCount(0);
+            return;
+        }
+        let alive = true;
+        void client.channels
+            .listBindings({ sessionId: sessId })
+            .then((list) => {
+                if (alive) setBotBindingCount(list.filter((b) => b.enabled).length);
+            })
+            .catch(() => {
+                if (alive) setBotBindingCount(0);
+            });
+        return () => {
+            alive = false;
+        };
+    }, [client, sessId, channelRevision]);
 
     // Launchpad header (no active session) — ALWAYS shows right-side WorkspaceSheet toggle!
     if (!sessId || !thrId) {
@@ -282,7 +325,24 @@ export function ChatHeader({
         else client.openSheetPanel(sessId, sheetActiveTab ?? "diff");
     };
     const openProjSettings = () => {
-        if (projectId) openSettings("general", projectId);
+        if (projectId && !projectIsScratch) openSettings("projects", projectId);
+    };
+
+    const isBotSession = Boolean(sessionMemoryScopeId || botBindingCount > 0);
+    const openBotSessionSettings = () => {
+        if (!sessId) return;
+        client.setBotsIntent({ kind: "session", id: sessId, subTab: "overview" });
+    };
+    const backToTopLevel = () => {
+        if (isBotSession) {
+            client.navigate({ view: "bots" });
+            return;
+        }
+        if (!sidebarOpen) {
+            onToggleSidebar();
+            return;
+        }
+        client.navigate({ view: "chat" });
     };
 
     const mobileStatusLabel =
@@ -335,20 +395,31 @@ export function ChatHeader({
         <header className={shellStyles.topbar}>
             <div className={shellStyles.topbarLeft}>
                 {sidebarBtns}
-                {projectId ? (
-                    <button
-                        type="button"
-                        className={shellStyles.topbarProjectBtn}
-                        title={t("Open Project Settings for {name}", { name: projName })}
-                        onClick={openProjSettings}
-                    >
-                        <Monogram name={projName} seed={projectId || projName} />
-                        <span className={shellStyles.topbarProjectName}>{projName}</span>
-                    </button>
-                ) : (
-                    <span className={shellStyles.topbarProjectSolo}>
-                        <Monogram name={projName} />
+                <button
+                    type="button"
+                    className={shellStyles.topbarProjectBtn}
+                    data-testid="topbar-breadcrumb-home"
+                    title={isBotSession ? t("Back to Bots") : t("Back to top")}
+                    onClick={backToTopLevel}
+                >
+                    <ArrowLeftIcon size={13} />
+                    <span className={shellStyles.topbarProjectName}>
+                        {isBotSession ? t("Bots") : t("Home")}
                     </span>
+                </button>
+                {projectId && !projectIsScratch && (
+                    <>
+                        <span className={shellStyles.topbarSep} aria-hidden="true">
+                            /
+                        </span>
+                        <span
+                            className={shellStyles.topbarProjectSolo}
+                            title={workspacePath || projName}
+                        >
+                            <Monogram name={projName} seed={projectId || projName} />
+                            <span className={shellStyles.topbarProjectName}>{projName}</span>
+                        </span>
+                    </>
                 )}
 
                 <div className={shellStyles.topbarTitleGroup} title={workspacePath || sessionTitle}>
@@ -359,24 +430,12 @@ export function ChatHeader({
                         <span className={shellStyles.topbarThreadTitle} dir="auto">
                             {sessionTitle}
                         </span>
-                        {projectId ? (
-                            <button
-                                type="button"
-                                className={shellStyles.topbarMobileSub}
-                                data-testid="topbar-mobile-sub"
-                                title={t("Open Project Settings for {name}", { name: projName })}
-                                onClick={openProjSettings}
-                            >
-                                {mobileSubInner}
-                            </button>
-                        ) : (
-                            <span
-                                className={shellStyles.topbarMobileSub}
-                                data-testid="topbar-mobile-sub"
-                            >
-                                {mobileSubInner}
-                            </span>
-                        )}
+                        <span
+                            className={shellStyles.topbarMobileSub}
+                            data-testid="topbar-mobile-sub"
+                        >
+                            {mobileSubInner}
+                        </span>
                     </div>
                 </div>
 
@@ -404,6 +463,92 @@ export function ChatHeader({
             </div>
 
             <div className={shellStyles.topbarRight}>
+                <details
+                    ref={settingsDetailsRef}
+                    className={shellStyles.topbarDesktopAction}
+                    style={{ position: "relative" }}
+                >
+                    <summary
+                        className="h-btn h-btn-ghost h-btn-xs"
+                        style={{
+                            listStyle: "none",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 5,
+                            cursor: "pointer",
+                        }}
+                        data-testid="topbar-settings-menu-btn"
+                        aria-label={t("Settings")}
+                        title={t("Settings")}
+                    >
+                        <SettingsIcon size={14} />
+                        <span>{t("Settings")}</span>
+                    </summary>
+                    <div
+                        role="menu"
+                        aria-label={t("Settings")}
+                        data-testid="topbar-settings-menu"
+                        className={`h-popover ${shellStyles.topbarMobileMenu}`}
+                        style={{
+                            position: "absolute",
+                            top: "calc(100% + 6px)",
+                            right: 0,
+                            minWidth: 196,
+                        }}
+                    >
+                        {isBotSession && (
+                            <button
+                                type="button"
+                                role="menuitem"
+                                className={shellStyles.topbarMobileMenuItem}
+                                onClick={() => {
+                                    closeSettingsMenu();
+                                    openBotSessionSettings();
+                                }}
+                            >
+                                <BotIcon size={14} />
+                                <span className={shellStyles.topbarMobileMenuLabel}>
+                                    {t("Bot Session Settings")}
+                                </span>
+                                {botBindingCount > 0 && (
+                                    <span className={shellStyles.topbarMobileMenuBadge}>
+                                        {botBindingCount}
+                                    </span>
+                                )}
+                            </button>
+                        )}
+                        {projectId && !projectIsScratch && (
+                            <button
+                                type="button"
+                                role="menuitem"
+                                className={shellStyles.topbarMobileMenuItem}
+                                onClick={() => {
+                                    closeSettingsMenu();
+                                    openProjSettings();
+                                }}
+                            >
+                                <FolderIcon size={14} />
+                                <span className={shellStyles.topbarMobileMenuLabel}>
+                                    {t("Project Settings")}
+                                </span>
+                            </button>
+                        )}
+                        <button
+                            type="button"
+                            role="menuitem"
+                            className={shellStyles.topbarMobileMenuItem}
+                            onClick={() => {
+                                closeSettingsMenu();
+                                openSettings("general");
+                            }}
+                        >
+                            <SettingsIcon size={14} />
+                            <span className={shellStyles.topbarMobileMenuLabel}>
+                                {t("Global Settings")}
+                            </span>
+                        </button>
+                    </div>
+                </details>
                 {inboxEl}
 
                 <IconBtn
@@ -519,16 +664,28 @@ export function ChatHeader({
                                 t("Command palette"),
                                 () => client.setOverlay("palette"),
                             )}
-                            {projectId && (
-                                <>
-                                    <div className={shellStyles.topbarMobileMenuDivider} />
-                                    {mobileMenuItem(
-                                        "proj",
-                                        <SettingsIcon size={14} />,
-                                        t("Project Settings"),
-                                        openProjSettings,
-                                    )}
-                                </>
+                            <div className={shellStyles.topbarMobileMenuDivider} />
+                            {isBotSession &&
+                                mobileMenuItem(
+                                    "bot-settings",
+                                    <BotIcon size={14} />,
+                                    t("Bot Session Settings"),
+                                    openBotSessionSettings,
+                                    { badge: botBindingCount },
+                                )}
+                            {projectId &&
+                                !projectIsScratch &&
+                                mobileMenuItem(
+                                    "proj",
+                                    <FolderIcon size={14} />,
+                                    t("Project Settings"),
+                                    openProjSettings,
+                                )}
+                            {mobileMenuItem(
+                                "global-settings",
+                                <SettingsIcon size={14} />,
+                                t("Global Settings"),
+                                () => openSettings("general"),
                             )}
                         </div>
                     </details>

@@ -353,7 +353,9 @@ function ApprovalInteractionCard({
                         {interaction.toolName || interaction.title || t("Approval required")}
                     </span>
                     {interaction.description && (
-                        <span className={styles.bannerSummaryText}>{interaction.description}</span>
+                        <span className={styles.bannerSummaryText}>
+                            {` · ${interaction.description}`}
+                        </span>
                     )}
                 </div>
                 <div className={styles.bannerCardActions}>

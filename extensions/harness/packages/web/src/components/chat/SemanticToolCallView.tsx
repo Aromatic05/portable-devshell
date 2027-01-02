@@ -342,6 +342,11 @@ function buildCategoryRows(
     } else if (category === "channel") {
         push(t("Channel"), f("channelId", "bindingId", "botId"), true);
         push(t("Chat"), f("chatId", "externalChatId"), true);
+        if (input.asForward === true) push(t("Mode"), t("Forward Nodes (QQ)"));
+        else if (input.asImage === true) push(t("Mode"), t("PNG Card Image"));
+        else push(t("Delivery"), f("deliveryMode"));
+        push(t("Emoji"), f("emoji"));
+        push(t("Caption"), f("caption"));
         push(t("Message"), f("text", "message"));
     }
     return rows;

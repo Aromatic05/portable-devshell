@@ -580,15 +580,17 @@ export const Sidebar = memo(function Sidebar({ onCollapse, onCloseMobile }: Side
                         >
                             <Ic.PlusIcon size={13} />
                         </button>
-                        <button
-                            type="button"
-                            className={`${s.projectActionBtn} ${s.projectGearBtn}`}
-                            aria-label={t("Project settings for {name}", { name })}
-                            title={t("Project settings for {name}", { name })}
-                            onClick={() => openSettings("projects", project.id)}
-                        >
-                            <Ic.SettingsIcon size={13} />
-                        </button>
+                        {!project.isScratch && (
+                            <button
+                                type="button"
+                                className={`${s.projectActionBtn} ${s.projectGearBtn}`}
+                                aria-label={t("Project settings for {name}", { name })}
+                                title={t("Project settings for {name}", { name })}
+                                onClick={() => openSettings("projects", project.id)}
+                            >
+                                <Ic.SettingsIcon size={13} />
+                            </button>
+                        )}
                         <button
                             type="button"
                             className={s.projectActionBtn}
